@@ -3,6 +3,7 @@ name: Windows (Rust)
 on:
   push:
     branches: ["**"]
+    paths-ignore: ["docs/**", "*.md"]
   pull_request:
     branches: ["**"]
 
@@ -15,7 +16,8 @@ concurrency:
 
 jobs:
   windows:
-    runs-on: windows-latest
+    # Not windows-latest: its C++ headers need a newer Clang than it has.
+    runs-on: windows-2022
     timeout-minutes: 240
     env:
       # A short path: the engine's build files exceed Windows' limit otherwise.
@@ -23,20 +25,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --check
-      - uses: actions/cache@v4
+      # Cargo rebuilds the engine when these files look newer than the last build.
+      - run: |
+          Get-ChildItem vendor -Recurse -File | ForEach-Object { $_.LastWriteTime = '2020-01-01' }
+          "CACHE=servo-2022-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**') }}" >> $env:GITHUB_ENV
+      - uses: actions/cache/restore@v4
+        id: cache
         with:
           path: |
             ~/.cargo/registry
             C:\t
-          key: servo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ env.CACHE }}-success
+          restore-keys: |
+            ${{ env.CACHE }}-
+            servo-2022-
       # GitHub's machines have no graphics driver the engine can use, so it is built
       # with ANGLE, which can draw in software. Releases use Windows' own OpenGL.
       - run: cargo build --release --locked --all-targets --features angle 2>&1 | Tee-Object log.txt
       - run: cargo clippy --release --locked --all-targets --features angle -- -D warnings 2>&1 | Tee-Object log.txt
+        id: clippy
+      # Also after a failure, so that the next run continues where this one stopped.
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            C:\t
+          key: ${{ env.CACHE }}-${{ steps.clippy.outcome }}
       - name: Unit tests
         run: cargo test --release --locked --features angle --lib 2>&1 | Tee-Object log.txt
       - name: Rules in the running engine
         run: |
+          # Lets the sandboxed page processes load ANGLE, which releases do not have.
+          icacls C:\t\release\deps /grant '*S-1-15-2-1:(OI)(CI)RX' /Q
           Get-ChildItem C:\t\release\build -Recurse -Include libEGL.dll, libGLESv2.dll | Copy-Item -Destination C:\t\release\deps
           cargo test --release --locked --features angle --test live 2>&1 | Tee-Object log.txt
       # Shown on the run's page, which can be read without signing in.
