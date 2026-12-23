@@ -31,6 +31,7 @@ use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::audit::Entry;
+use crate::cell::{self, Cell, Kind};
 use crate::downloads::{self, Saved};
 use crate::engine::{Config, Engine, Event, parse_address, site_of};
 use crate::handoff::{self, Outcome};
@@ -77,8 +78,12 @@ enum Panel {
     },
     HandOff {
         url: Url,
+        targets: Vec<Cell>,
     },
-    Presets,
+    Cells {
+        named: Vec<Cell>,
+        name: String,
+    },
     Audit {
         check: Result<(), String>,
         newest: Vec<Entry>,
@@ -112,8 +117,10 @@ enum Do {
     Forget(usize),
     SetCleaner(bool),
     SetSweepDays(u32),
-    HandOff(&'static Preset, Url),
-    OpenPreset(&'static Preset),
+    HandOff(Cell, Url),
+    /// Opens the window with this id.
+    OpenCell(String),
+    SetColor(usize),
     WipeLog,
     Accept,
     Dismiss,
@@ -153,7 +160,7 @@ struct Browser {
 }
 
 struct App {
-    preset: &'static Preset,
+    cell: Cell,
     profile: Option<Profile>,
     first: Url,
     downloads_dir: PathBuf,
@@ -164,14 +171,14 @@ struct App {
 
 /// Opens the browser and returns when its window closes.
 pub fn run(
-    preset: &'static Preset,
+    cell: Cell,
     profile: Profile,
     first: Url,
     downloads_dir: PathBuf,
 ) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::with_user_event().build()?;
     let mut app = App {
-        preset,
+        cell,
         profile: Some(profile),
         first,
         downloads_dir,
@@ -187,7 +194,7 @@ impl App {
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Browser, Box<dyn Error>> {
         let window = event_loop.create_window(
             Window::default_attributes()
-                .with_title(format!("Aegis {}", self.preset.label))
+                .with_title(format!("Aegis {}", self.cell.label()))
                 .with_inner_size(LogicalSize::new(1200.0, 800.0))
                 .with_min_inner_size(LogicalSize::new(480.0, 360.0)),
         )?;
@@ -208,7 +215,7 @@ impl App {
         egui.egui_ctx
             .options_mut(|options| options.zoom_with_keyboard = false);
         let engine = Engine::new(Config {
-            preset: self.preset,
+            cell: self.cell.clone(),
             profile: self
                 .profile
                 .take()
@@ -466,7 +473,7 @@ impl Browser {
                 Event::Arrived(arrival) => {
                     // Dropping it tells the other window that nothing opened.
                     if self.tabs.len() < MAX_TABS {
-                        let from = arrival.from.label;
+                        let from = arrival.from.label();
                         let scale = self.window.scale_factor() as f32;
                         if let Some(webview) = self.engine().receive(arrival, scale) {
                             self.add_arrived(webview);
@@ -476,7 +483,7 @@ impl Browser {
                     }
                 }
                 Event::HandedOff(to, outcome) => {
-                    let to = to.label;
+                    let to = to.label();
                     self.notice = Some(match outcome {
                         Outcome::Accepted => format!("The page is open in your {to} window."),
                         Outcome::Refused(why) => format!("Not opened in {to}. {}", why.message()),
@@ -553,7 +560,7 @@ impl Browser {
 
     fn update_title(&mut self) {
         let Some(tab) = self.tab() else { return };
-        let label = self.engine().preset().label;
+        let label = self.engine().cell().label();
         let title = match tab_label(tab) {
             Some(title) => format!("{title} - Aegis {label}"),
             None => format!("Aegis {label}"),
@@ -817,20 +824,25 @@ impl Browser {
             }
             Do::HandOff(to, url) => {
                 self.panel = None;
-                self.notice = Some(format!("Opening the page in {}...", to.label));
+                self.notice = Some(format!("Opening the page in {}...", to.label()));
                 let program = std::env::current_exe().ok();
                 self.engine().hand_off(to, url, program);
                 self.next_question();
             }
-            Do::OpenPreset(preset) => {
-                self.panel = None;
-                let started =
-                    std::env::current_exe().and_then(|program| handoff::start(&program, preset));
-                self.notice = started
-                    .err()
-                    .map(|e| format!("Could not open {}: {e}", preset.label));
-                self.next_question();
+            Do::OpenCell(id) => {
+                let started = Cell::parse(&id).and_then(|cell| {
+                    std::env::current_exe()
+                        .and_then(|program| handoff::start(&program, &cell))
+                        .map_err(|e| format!("Could not open {}: {e}", cell.label()))
+                });
+                self.notice = started.err();
+                // A refused name stays, so that it can be corrected.
+                if self.notice.is_none() {
+                    self.panel = None;
+                    self.next_question();
+                }
             }
+            Do::SetColor(color) => self.change_settings(|p| p.settings.cell_color = color),
             Do::WipeLog => {
                 if let Err(e) = self.engine().with_profile(|p| p.audit.wipe()) {
                     self.notice = Some(format!("Could not clear the whole audit log: {e}"));
@@ -884,7 +896,10 @@ impl Browser {
                 None
             }
             (Action::Posture, _) => Some(Panel::Posture),
-            (Action::OpenPreset, _) => Some(Panel::Presets),
+            (Action::OpenCell, _) => Some(Panel::Cells {
+                named: cell::named(&self.engine().base()),
+                name: String::new(),
+            }),
             (Action::AuditLog, _) => Some(self.audit_panel()),
             (Action::SweepSites, _) => Some(Panel::Sweep {
                 sites: self.engine().sweep_preview(),
@@ -915,7 +930,10 @@ impl Browser {
                 Some(Panel::Xray { url, result: None })
             }
             (Action::DownloadAddress, Some(url)) => Some(Panel::Offer { url }),
-            (Action::OpenStricter, Some(url)) => Some(Panel::HandOff { url }),
+            (Action::HandOver, Some(url)) => Some(Panel::HandOff {
+                url,
+                targets: self.engine().cell().targets(&self.engine().base()),
+            }),
         };
         self.next_question();
     }
@@ -938,12 +956,10 @@ impl Browser {
         let mut page = egui::Rect::NOTHING;
         let blit = self.page_context.render_to_parent_callback().map(Arc::new);
         // `run` borrows the interface, so the rest of the browser is lent apart.
+        let cell = self.engine().cell().clone();
         let mut view = View {
-            preset: self
-                .engine
-                .as_ref()
-                .expect("the engine runs until shut_down")
-                .preset(),
+            preset: cell.preset,
+            cell,
             settings: self.engine().with_profile(|p| p.settings.clone()),
             tabs: &self.tabs,
             active: self.active,
@@ -1045,6 +1061,7 @@ fn shorten(text: &str, limit: usize) -> String {
 /// Everything the interface shows, borrowed for one frame.
 struct View<'a> {
     preset: &'static Preset,
+    cell: Cell,
     settings: crate::profile::Settings,
     tabs: &'a [WebView],
     active: usize,
@@ -1058,12 +1075,28 @@ struct View<'a> {
     actions: &'a mut Vec<Do>,
 }
 
+/// Dark enough for white text, and unlike the colors of the presets.
+const CELL_COLORS: [(&str, Color32); 6] = [
+    ("Blue", Color32::from_rgb(0x1d, 0x4e, 0xd8)),
+    ("Pink", Color32::from_rgb(0xbe, 0x18, 0x5d)),
+    ("Olive", Color32::from_rgb(0x4d, 0x6b, 0x0f)),
+    ("Red", Color32::from_rgb(0xb9, 0x1c, 0x1c)),
+    ("Black", Color32::from_rgb(0x1f, 0x29, 0x37)),
+    ("Brown", Color32::from_rgb(0x85, 0x4d, 0x0e)),
+];
+
+fn white(text: &str) -> RichText {
+    RichText::new(text).strong().color(Color32::WHITE)
+}
+
 impl View<'_> {
     fn accent(&self) -> Color32 {
-        match self.preset.name {
-            "banking" => Color32::from_rgb(0x1b, 0x7f, 0x4b),
-            "guarded" => Color32::from_rgb(0x1f, 0x6f, 0x9f),
-            "research_tor" => Color32::from_rgb(0x7d, 0x46, 0x98),
+        match (&self.cell.kind, self.preset.name) {
+            (Kind::Named(_), _) => CELL_COLORS[self.settings.cell_color % CELL_COLORS.len()].1,
+            (Kind::Disposable(_), _) => Color32::from_rgb(0xc2, 0x41, 0x0c),
+            (_, "banking") => Color32::from_rgb(0x1b, 0x7f, 0x4b),
+            (_, "guarded") => Color32::from_rgb(0x1f, 0x6f, 0x9f),
+            (_, "research_tor") => Color32::from_rgb(0x7d, 0x46, 0x98),
             _ => Color32::from_rgb(0x5b, 0x60, 0x70),
         }
     }
@@ -1104,6 +1137,13 @@ impl View<'_> {
     fn tabs(&mut self, ui: &mut Ui) {
         egui::ScrollArea::horizontal().show(ui, |ui| {
             ui.horizontal(|ui| {
+                // Pages cannot see this name, so they cannot imitate it.
+                if let Some(name) = self.cell.name() {
+                    let mark = white(name).background_color(self.accent());
+                    ui.label(mark)
+                        .on_hover_text("All tabs here belong to this Cell");
+                    ui.separator();
+                }
                 for (index, tab) in self.tabs.iter().enumerate() {
                     let label = tab_label(tab).unwrap_or_else(|| "New tab".into());
                     let button = ui.selectable_label(index == self.active, shorten(&label, 24));
@@ -1151,9 +1191,10 @@ impl View<'_> {
             if ui.button("Reload").clicked() {
                 self.actions.push(Do::Reload);
             }
-            let badge = RichText::new(self.preset.label.to_uppercase())
-                .strong()
-                .color(Color32::WHITE);
+            let badge = white(&match self.cell.name() {
+                Some(name) => format!("{name}: {}", self.preset.label.to_uppercase()),
+                None => self.preset.label.to_uppercase(),
+            });
             let badge = ui
                 .add(egui::Button::new(badge).fill(self.accent()))
                 .on_hover_text("What this preset protects, and its settings");
@@ -1297,12 +1338,29 @@ impl View<'_> {
                 }
             }
             Panel::Posture => {
-                ui.heading(format!("{} preset", self.preset.label));
-                for (on, text) in self.preset.posture() {
+                ui.heading(match self.cell.name() {
+                    Some(name) => format!("{name}: {} preset", self.preset.label),
+                    None => format!("{} preset", self.preset.label),
+                });
+                for (on, text) in self.preset.posture(self.cell.keeps_data()) {
                     ui.label(if on {
                         format!("On:  {text}")
                     } else {
                         format!("Off:  {text}")
+                    });
+                }
+                if matches!(self.cell.kind, Kind::Named(_)) {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Color of this Cell:");
+                        for (index, (name, color)) in CELL_COLORS.iter().enumerate() {
+                            if ui
+                                .add(egui::Button::new(white(name)).fill(*color))
+                                .clicked()
+                            {
+                                actions.push(Do::SetColor(index));
+                            }
+                        }
                     });
                 }
                 if self.preset.has_modules() {
@@ -1397,17 +1455,17 @@ impl View<'_> {
                     "Cancel",
                 );
             }
-            Panel::HandOff { url } => {
+            Panel::HandOff { url, targets } => {
                 ui.label(format!(
-                    "Open this page of {} in a stricter window?",
+                    "Open this page of {} in another window?",
                     site_of(url).unwrap_or_default()
                 ));
                 ui.label("The full address goes there. Your sign-in and what you typed stay here.");
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    for preset in self.preset.stricter() {
-                        if ui.button(format!("Open in {}", preset.label)).clicked() {
-                            actions.push(Do::HandOff(preset, url.clone()));
+                ui.horizontal_wrapped(|ui| {
+                    for target in targets.iter() {
+                        if ui.button(format!("Open in {}", target.label())).clicked() {
+                            actions.push(Do::HandOff(target.clone(), url.clone()));
                         }
                     }
                     if ui.button("Cancel").clicked() {
@@ -1415,29 +1473,52 @@ impl View<'_> {
                     }
                 });
             }
-            Panel::Presets => {
+            Panel::Cells { named, name } => {
                 ui.label("Open a separate window. It has its own cookies and settings.");
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    for preset in PRESETS {
-                        if preset.blocked.is_none()
-                            && preset != self.preset
-                            && ui.button(preset.label).clicked()
-                        {
-                            actions.push(Do::OpenPreset(preset));
+                let startable = PRESETS.iter().filter(|p| p.blocked.is_none());
+                ui.horizontal_wrapped(|ui| {
+                    for cell in startable.map(Cell::main).chain(named.iter().cloned()) {
+                        if cell != self.cell && ui.button(cell.label()).clicked() {
+                            actions.push(Do::OpenCell(cell.id()));
                         }
                     }
-                    if ui.button("Cancel").clicked() {
-                        actions.push(Do::Dismiss);
-                    }
                 });
+                // Tor windows have no Cells.
+                if !self.preset.uses_tor() {
+                    let preset = self.preset;
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("New Cell in {}:", preset.label));
+                        let field = ui.add(
+                            TextEdit::singleline(name)
+                                .hint_text("Name, such as Work")
+                                .desired_width(160.0),
+                        );
+                        let entered =
+                            field.lost_focus() && ui.input(|i| i.key_pressed(EguiKey::Enter));
+                        if ui.button("Create").clicked() || entered {
+                            actions.push(Do::OpenCell(format!("{}+{}", preset.name, name.trim())));
+                        }
+                        if ui
+                            .button("Disposable")
+                            .on_hover_text(
+                                "Keeps nothing when it closes, except files you download",
+                            )
+                            .clicked()
+                        {
+                            actions.push(Do::OpenCell(format!("{}~", preset.name)));
+                        }
+                    });
+                }
+                buttons(ui, actions, None, "Cancel");
             }
             Panel::Audit {
                 check,
                 newest,
                 total,
             } => {
-                ui.heading(format!("Audit log of {}", self.preset.label));
+                ui.heading(format!("Audit log of {}", self.cell.label()));
                 match check {
                     Ok(()) => ui.label(format!(
                         "{total} entries. The check found none changed or missing. The log holds site names, never full addresses."

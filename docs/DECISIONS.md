@@ -908,3 +908,27 @@ nothing, so each one compiled the engine again.
 
 **Limit:** a change to `Cargo.lock` or `vendor/` compiles the changed parts again, and GitHub
 deletes a kept engine that is not used for seven days.
+
+## D-034 — 2026-12-23 — A Cell is a process with its own folder
+
+**Decision:** a Cell belongs to a preset and works as presets already do: one process, one
+window, one folder. It is written `standard+Work`, or `standard~` for a disposable one
+(`src/cell.rs`). A page may now move between Cells of the same preset, but still never to a
+weaker preset, to Banking, or out of Tor.
+
+**Why:** Servo has one cookie jar and one set of storage for each running engine, and one
+engine for each process. Tabs of different Cells in one window would need engine changes, and
+one failure in that code would mix the Cells. With processes, Windows keeps them apart.
+
+**Differences from the design (Part 6):**
+- Cells are windows, not groups of tabs in one window. Each needs memory for an engine.
+- "Session" and "ephemeral" Cells are one kind, disposable: nothing is written, so there is
+  nothing left to clear.
+- Research (Tor) has no Cells. A disposable one would choose new Tor entry points each time,
+  which weakens Tor.
+
+**Alternatives:** changing Servo to keep a cookie jar for each tab; one folder with a list of
+Cells (a second place that could mix them).
+
+**Not built:** Anchored Cells, rules that send a site to its Cell, the Lab Cell (Scope Guard)
+and the Detonation Cell; also deleting a Cell and changing its name in the window.

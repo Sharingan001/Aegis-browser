@@ -11,7 +11,8 @@ version was removed (D-029).
 | `network_enforce_tls_enabled` refuses unencrypted pages; `network_enforce_tls_localhost = false` exempts this computer | `http_refused_*`, `http_allowed_in_standard` |
 | The certificate error page cannot be passed | `certificate_override_refused_*` |
 | Preferences for location, permissions, notifications and storage requests remove those features | `nothing_can_ask_for_permission_*` |
-| `config_dir` keeps cookies apart for each preset | `cookies_stay_in_their_preset` |
+| `config_dir` keeps cookies and storage apart for each preset and Cell | `nothing_crosses_cells`; fails when Cells share a folder |
+| Without `config_dir`, no file names a visited site, also after a crash | `disposable_cells_leave_nothing`; fails when `config_dir` is set |
 | `load_web_resource` sees pages and frames before they are requested | `link_cleaner_*` |
 | `clear_site_data` clears one site's cookies | `session_sweeper` |
 | Pages, images, scripts, frames and workers connect only through the proxy preferences | `no_name_leaks_*`; fails when the proxy is removed |
@@ -34,8 +35,10 @@ version was removed (D-029).
 - Quad9 refuses HTTP/1.1 (error 505, seen 2026-12-23), so the relay uses HTTP/2.
 - `arti-client` 0.49.0 contains no local name lookup, and by default refuses addresses on
   this computer and private networks. Its folder permission checks do nothing on Windows.
-- Without `config_dir`, Servo keeps cookies and local storage in memory, but its client
-  storage in a temporary folder that it deletes on closing.
+- Without `config_dir`, Servo keeps cookies and local storage in memory. Its client storage
+  makes a database in a temporary folder, but only IndexedDB and the cache store write in it,
+  and both are off by default. Turning one on needs a place that is cleaned after a crash;
+  `nothing_crosses_cells` fails as a reminder.
 - Servo's default Windows graphics needs `WGL_NV_DX_interop`, which only real graphics
   drivers offer (`surfman` 0.14.0). GitHub's build uses the `angle` feature instead, so
   it does not test the graphics path users get.
@@ -54,10 +57,9 @@ version was removed (D-029).
 | Servo contacts nothing by itself when idle | Project rule: no telemetry. Not measured yet | 4 |
 | WebSockets from shared workers are refused | They belong to no tab. The rule covers them, but no test opens one | 4 |
 | Tor lost while a page is open | The relay has no other route, and starting without Tor is tested, but not losing it midway | 4 |
-| GitHub's build with software graphics | It has not compiled there yet, so the engine tests have only passed on the developer's PC | 4 |
 | No unencrypted DNS on the wire | Read from Servo's source and tested with a trap name; not measured with a network capture, which needs administrator rights | 4 |
 | A message the browser sends itself, on a channel that then moves to a page | The page could not fetch handles in it and would stop loading. Not seen in any test | 5 |
 | The sandbox on Windows 10 | Only Windows 11 was tried | 7 |
-| Clearing one site's IndexedDB | Servo 0.9.0 offers no way | 5 |
+| Clearing one site's IndexedDB | Servo 0.9.0 offers no way. It is off now | 5 |
 | Everyday sites work well enough | Only simple pages were tried | 7 |
 | All keyboard shortcuts, by hand | Not covered by the tests | 7 |

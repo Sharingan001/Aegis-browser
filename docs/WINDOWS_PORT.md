@@ -29,7 +29,7 @@ removed in phase 3 (decision D-026) and from the Git history in phase 4 (D-029).
 | **2. Browser, extensions and Banking** (done) | Standard, Guarded and Banking open in our own window; the five extensions are built in | Every rule has a test against the running engine |
 | **3. Several presets at once** (done) | Link hand-off between windows, with Banking receiving none; audit log | The Python launcher's tests have passing Rust versions |
 | **4. Network** (done) | Encrypted DNS; Tor with fail-closed start and stop | Leak tests pass with real Tor |
-| **5. Isolation** (sandbox done) | Page code in a Windows sandbox; Cells; disposable profiles | A page process cannot read the user's files; no data crosses Cells |
+| **5. Isolation** (done) | Page code in a Windows sandbox; Cells; disposable profiles | A page process cannot read the user's files; no data crosses Cells |
 | **6. Link Guard and Trust Ledger** | Phishing checks and explained decisions | Each rule is tested; false positives are measured |
 | **7. Release** | Installer, signed updates, license file | Clean-machine install works; outside security review is done |
 
@@ -53,8 +53,8 @@ the engine cannot keep their promises yet.
 
 | Rule | Standard | Guarded | Banking |
 |---|---|---|---|
-| Can hand a page to | Guarded | Nothing yet (Strict cannot start) | Nothing |
-| Can receive a page from | Nothing | Standard | Nothing; it does not listen |
+| Can hand a page to | Its other Cells; Guarded | Its other Cells (Strict cannot start yet) | Nothing |
+| Can receive a page from | Its other Cells | Its other Cells; Standard | Nothing; it does not listen |
 | Keeps an audit log, or does not open | Yes | Yes | Yes |
 
 - Addresses on this computer or a private network, onion addresses and addresses with a
@@ -98,7 +98,7 @@ The same relay passes every name to Tor, which looks it up and connects (D-030).
 - No page can be handed out of this window or into it.
 - A warning must be accepted at each start, because sites may recognise this browser.
 
-## What phase 5 enforces so far: the sandbox
+## What phase 5 enforces: the sandbox
 
 In every preset, page code runs in processes of its own (D-032).
 
@@ -110,10 +110,31 @@ In every preset, page code runs in processes of its own (D-032).
 **What the sandbox does not stop**, if a page takes over its process through an engine bug:
 
 - It can ask the browser for what any page may use, including cookies of other sites in the
-  same window, and text on the clipboard. Cells are meant to limit this.
+  same window, and text on the clipboard. Cells limit this to the sites of one Cell.
 - It can read what Windows shows to every app: system files, installed programs, fonts.
 - It can make the browser stop responding or crash.
 - One process can hold several pages of the same site, and Windows itself can have bugs.
+
+## What phase 5 enforces: Cells
+
+A Cell is a window of its own process with a folder of its own (D-034). Standard, Guarded and
+Banking can have any number; Research (Tor) has none, because it already forgets everything.
+
+- **Nothing is shared:** cookies, storage, settings, visit times, audit log, connections and
+  page processes. A Cell's downloads go to a folder such as `Downloads\Aegis Work (Standard)`.
+- The name and color are in the tab strip and beside the address, where no page can see or
+  draw them. Links and new tabs stay in the Cell.
+- Moving a page to another Cell takes a command and a choice. The address goes; cookies do
+  not. Banking takes no page, also not from its own Cells.
+- **A disposable Cell** keeps cookies, storage and visits in memory, and its log leaves out
+  site names. Its folder is deleted on closing, or at the next start after a crash.
+- A new Cell starts with the settings of its preset, but without the lists that name sites.
+- A name has 1 to 24 letters, digits, spaces, `-` or `_`, because it is also a folder name.
+
+**What Cells do not do:** sites see the same IP address in every Cell outside Tor, and can
+recognise the browser. Memory that Windows moves to disk, and files you save, are not cleaned.
+There is no button to delete a Cell or change its name yet: close it and delete its folder in
+`%LOCALAPPDATA%\Aegis\browser`.
 
 ## Compared with the design
 
@@ -130,7 +151,8 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 | N3 bridges, a check of the real route | Not built |
 | Tier 1 modules | Done |
 | Audit log (Flight Recorder) | Done, with fewer events than designed |
-| Cells, Anchored Cells, Scope Guard | Next step of phase 5. Until then each preset is one compartment |
+| Cells: storage, settings, log, downloads, name and color | Done, as windows instead of tabs side by side |
+| Rules that send a site to its Cell, Anchored Cells, Scope Guard, Detonation Cell | Not built |
 | Link Guard, Trust Ledger | Phase 6 |
 | Signed updates, outside review | Phase 7 |
 
@@ -153,8 +175,8 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - **Research (Tor) is not Tor Browser.** It hides the IP address, but sites can tell this
   browser from others and may recognise it again. A tracker used by two sites sees the
   same Tor exit for both. There are no bridges for networks that block Tor.
-- For a few kinds of site data, Servo uses a folder in Windows' temporary files even in
-  Research (Tor). It is deleted on closing, but can remain after a crash.
+- In Research (Tor) and disposable Cells, Servo makes an empty database in Windows' temporary
+  files. It holds no site names, but can remain after a crash.
 - **No fingerprinting protection yet.** The I3 level of the running presets is therefore
   not met. The preset panel says so.
 - **Encrypted DNS hides names from the local network's DNS, not from everyone.** The DNS
@@ -173,7 +195,7 @@ Windows ones; the roadmap in Part 13 numbers them differently.
   it. The page sees that click twice.
 - Site X-ray sends one extra request, without cookies. The answer can differ from
   what a signed-in visitor receives.
-- Session Sweeper clears cookies, local storage and session storage. Servo offers
-  no way to clear a single site's IndexedDB.
+- Session Sweeper clears cookies, local storage and session storage. IndexedDB, service
+  workers and the cache store are off in this version of Servo, so some sites do not work.
 - Not built yet: right-click menus, typing through an input method (such as for
   Japanese), color pickers, browser sign-in dialogs, bookmarks and history.

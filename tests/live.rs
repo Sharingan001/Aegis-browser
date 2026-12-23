@@ -17,11 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use aegis::cell::{self, Cell};
 use aegis::downloads::Saved;
 use aegis::engine::{Config, Engine, Event};
 use aegis::handoff::{self, Outcome, Refusal};
-use aegis::preset::Preset;
-use aegis::profile::{Profile, now};
+use aegis::profile::now;
 use aegis::xray::Finding;
 use arti_client::config::{TorClientConfigBuilder, dir::FallbackDir};
 use http_body_util::{BodyExt, Full};
@@ -74,7 +74,11 @@ const SCENARIOS: &[Scenario] = &[
     ),
     ("site_xray", site_xray),
     ("session_sweeper", session_sweeper),
-    ("cookies_stay_in_their_preset", cookies_stay_in_their_preset),
+    ("nothing_crosses_cells", nothing_crosses_cells),
+    (
+        "disposable_cells_leave_nothing",
+        disposable_cells_leave_nothing,
+    ),
     ("handoff_between_two_windows", handoff_between_two_windows),
     (
         "handoff_never_reaches_banking",
@@ -420,24 +424,21 @@ const HOSTS: &str = "127.0.0.1 leak.test\n";
 
 impl Browser {
     fn start(preset: &str, dir: &Path) -> Self {
-        Self::start_in(preset, dir, &dir.join(preset))
+        Self::start_with(preset, dir, TorClientConfigBuilder::default())
     }
 
-    fn start_in(preset: &str, dir: &Path, profile: &Path) -> Self {
-        Self::start_with(preset, dir, profile, TorClientConfigBuilder::default())
-    }
-
-    fn start_with(preset: &str, dir: &Path, profile: &Path, tor: TorClientConfigBuilder) -> Self {
+    fn start_with(id: &str, dir: &Path, tor: TorClientConfigBuilder) -> Self {
+        let cell = Cell::parse(id).unwrap();
         let host_file = dir.join("hosts");
         fs::write(&host_file, HOSTS).unwrap();
         let (sender, woken) = channel();
         let context =
             SoftwareRenderingContext::new(winit::dpi::PhysicalSize::new(800, 600)).unwrap();
         let dns = Dns::start();
-        let mut profile = Profile::open(profile).unwrap();
+        let mut profile = cell.open(dir).unwrap();
         profile.settings.dns_resolver = dns.url.clone();
         let engine = Engine::new(Config {
-            preset: Preset::startable(preset).unwrap(),
+            cell,
             profile,
             dns_roots: dns.roots.clone(),
             tor,
@@ -993,64 +994,109 @@ fn session_sweeper(dir: &Path) {
     }
 }
 
-/// The engine starts once per process, so each visit is a process of its own.
-fn cookies_stay_in_their_preset(dir: &Path) {
+/// Says in its title what an earlier visit left, then leaves the same itself.
+const REMEMBERS: &str = "<title>loading</title><script>
+    const found = [];
+    if (document.cookie.includes('seen')) found.push('cookie');
+    if (localStorage.seen) found.push('storage');
+    document.cookie = 'seen=1; Max-Age=9999';
+    localStorage.seen = 1;
+    // Off in this engine. Once on, they need a test here, also of what they leave
+    // in the folder for temporary files.
+    if (window.indexedDB || window.caches || navigator.serviceWorker) found.push('untested');
+    document.title = 'found [' + found.join(' ') + ']';
+    </script>";
+
+/// Runs `scenario` again as a process of its own, because the engine starts only
+/// once in each, and has it open `url` in the Cell `id`.
+fn visit(scenario: &str, dir: &Path, id: &str, url: &Url) -> std::process::ExitStatus {
+    Command::new(std::env::current_exe().unwrap())
+        .args(["--scenario", scenario])
+        .arg(dir)
+        .env("AEGIS_TEST_VISIT", format!("{url} {id}"))
+        .status()
+        .unwrap()
+}
+
+fn nothing_crosses_cells(dir: &Path) {
     if let Ok(visit) = std::env::var("AEGIS_TEST_VISIT") {
-        let (preset, url) = visit.split_once(' ').unwrap();
-        let mut b = Browser::start(preset, dir);
+        let (url, id) = visit.split_once(' ').unwrap();
+        let expected = Url::parse(url).unwrap().query().unwrap().replace('+', " ");
+        let mut b = Browser::start(id, dir);
         b.engine.navigate(&b.tab, Url::parse(url).unwrap());
-        b.wait_title("done");
+        b.wait_title(&format!("found [{expected}]"));
         b.close();
         return;
     }
-    let server = Server::start(|path| {
-        page(
-            if path == "/set" {
-                "Set-Cookie: sid=1; Max-Age=9999\r\n"
-            } else {
-                ""
-            },
-            "<title>done</title>",
-        )
-    });
-    for (preset, path) in [
-        ("standard", "/set"),
-        ("standard", "/again"),
-        ("banking", "/bank"),
+    let server = Server::start(|_| page("", REMEMBERS));
+    let all = "cookie+storage";
+    for (id, found) in [
+        ("standard+Work", ""),
+        ("standard+Work", all),
+        ("standard+Shop", ""),
+        ("standard", ""),
+        ("standard", all),
+        ("standard~", ""),
+        ("guarded+Work", ""),
+        ("banking", ""),
+        ("standard+Work", all),
     ] {
-        let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--scenario", "cookies_stay_in_their_preset"])
-            .arg(dir)
-            .env(
-                "AEGIS_TEST_VISIT",
-                format!("{preset} {}", server.url("127.0.0.1", path)),
-            )
-            .status()
-            .unwrap();
-        assert!(status.success(), "{preset} {path}: {status}");
+        let url = server.url("127.0.0.1", &format!("/?{found}"));
+        let status = visit("nothing_crosses_cells", dir, id, &url);
+        assert!(status.success(), "{id} should have found '{found}'");
     }
-    let sent = |path: &str| {
-        server
-            .asked_for(path)
-            .unwrap()
-            .to_lowercase()
-            .contains("cookie: sid=1")
-    };
-    assert!(sent("/again"), "Standard did not keep its own cookie");
-    assert!(!sent("/bank"), "Banking received Standard's cookie");
+    // The engine keeps cookies in memory until it closes, so ask the server too.
+    for (path, cookie) in [("/?", false), (&format!("/?{all}"), true)] {
+        let asked = server.asked_for(path).unwrap().to_lowercase();
+        assert_eq!(asked.contains("cookie: seen=1"), cookie, "{path}");
+    }
 }
 
-// ---- Hand-off and audit log ----
+fn disposable_cells_leave_nothing(dir: &Path) {
+    // Where the engine would put its files by itself.
+    let outside = dir.join("outside");
+    if let Ok(visit) = std::env::var("AEGIS_TEST_VISIT") {
+        let (url, id) = visit.split_once(' ').unwrap();
+        // SAFETY: always sound on Windows.
+        unsafe { std::env::set_var("TMP", &outside) };
+        let mut b = Browser::start(id, dir);
+        b.engine.navigate(&b.tab, Url::parse(url).unwrap());
+        b.wait_title("found []");
+        b.engine.record("test", "");
+        assert!(b.log().iter().all(|entry| !entry.contains("127.0.0.1")));
+        if url.ends_with("crash") {
+            std::process::exit(3);
+        }
+        b.close();
+        return;
+    }
+    fs::create_dir(&outside).unwrap();
+    let server = Server::start(|_| page("", REMEMBERS));
+    let id = "standard~0123456789abcdef";
+    let run = |path| {
+        let url = server.url("127.0.0.1", path);
+        visit("disposable_cells_leave_nothing", dir, id, &url).code()
+    };
+    assert_eq!(run("/"), Some(0));
+    assert!(!dir.join(id).exists(), "the folder is still there");
+    assert_eq!(run("/crash"), Some(3));
+    assert!(dir.join(id).exists(), "the crash left nothing to test with");
+    forgets(&dir.join(id), "127.0.0.1");
+    cell::remove_leftovers(dir);
+    assert!(!dir.join(id).exists(), "the crash left the folder");
+    // The engine leaves an empty database here.
+    forgets(&outside, "127.0.0.1");
+}
 
-fn preset(name: &str) -> &'static Preset {
-    Preset::startable(name).unwrap()
+fn cell(id: &str) -> Cell {
+    Cell::parse(id).unwrap()
 }
 
 /// Asks the window of `dir` to open `url`, as Standard would, while `b` runs.
 fn send_while_running(b: &mut Browser, dir: &Path, url: &Url) -> Outcome {
     let (dir, url) = (dir.to_owned(), url.clone());
-    let to = b.engine.preset();
-    let sending = thread::spawn(move || handoff::send(&dir, preset("standard"), to, &url, None));
+    let to = b.engine.cell().clone();
+    let sending = thread::spawn(move || handoff::send(&dir, &cell("standard"), &to, &url, None));
     b.wait("the sender", |_| sending.is_finished());
     sending.join().unwrap()
 }
@@ -1075,7 +1121,7 @@ fn handoff_between_two_windows(dir: &Path) {
     let server = Server::start(|_| page("", "<title>plain</title>"));
     let mut b = Browser::start("standard", dir);
     let url = server.url("plain.test", "/private?token=SECRET");
-    b.engine.hand_off(preset("guarded"), url.clone(), None);
+    b.engine.hand_off(cell("guarded"), url.clone(), None);
     b.wait("the first answer", |b| !b.outcomes.is_empty());
     assert!(matches!(b.outcomes.remove(0), Outcome::NotSent(_)));
 
@@ -1087,7 +1133,7 @@ fn handoff_between_two_windows(dir: &Path) {
         .unwrap();
     let mut tries = 0;
     loop {
-        b.engine.hand_off(preset("guarded"), url.clone(), None);
+        b.engine.hand_off(cell("guarded"), url.clone(), None);
         b.wait("the answer", |b| !b.outcomes.is_empty());
         tries += 1;
         match b.outcomes.remove(0) {
@@ -1152,7 +1198,7 @@ fn handoff_never_reaches_banking(dir: &Path) {
         ("standard", Refusal::Direction),
         ("banking", Refusal::Banking),
     ] {
-        b.engine.hand_off(preset(to), url.clone(), None);
+        b.engine.hand_off(cell(to), url.clone(), None);
         b.wait("the answer", |b| !b.outcomes.is_empty());
         assert_eq!(b.outcomes.remove(0), Outcome::Refused(why));
     }
@@ -1419,7 +1465,7 @@ fn tor_fails_closed(dir: &Path) {
     let mut tor = TorClientConfigBuilder::default();
     tor.tor_network().set_fallback_caches(vec![only_entrance]);
     let profile = dir.join("research_tor");
-    let mut b = Browser::start_with("research_tor", dir, &profile, tor);
+    let mut b = Browser::start_with("research_tor", dir, tor);
 
     let port = server.port;
     b.js(&format!(

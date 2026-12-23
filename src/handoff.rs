@@ -1,6 +1,6 @@
-//! Hand-off: opening an address in another preset's window.
+//! Hand-off: opening an address in the window of another preset or Cell.
 //!
-//! Each preset is a process of its own and listens on a named pipe that only
+//! Each window is a process of its own and listens on a named pipe that only
 //! this Windows user can open. Both ends check that the other one is the same
 //! Aegis program, and both apply [`check`]; neither trusts the other's answer.
 //! See `docs/protocols/handoff-v2.md`.
@@ -46,7 +46,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
-use crate::preset::{PRESETS, Preset};
+use crate::cell::Cell;
 
 const VERSION: u64 = 2;
 const MAX_FRAME: usize = 65_536;
@@ -95,23 +95,26 @@ impl Refusal {
             }
             Self::Onion => "Onion addresses open only in Research (Tor). Type the address there.",
             Self::Direction => {
-                "A page can only be handed to a stricter preset, and never from Tor to a window without it."
+                "A page can only go to another Cell of the same preset or to a stricter preset, and never from Tor to a window without it."
             }
             Self::Banking => {
                 "Banking takes no links from other windows. Type your bank's address there."
             }
-            Self::WrongWindow => "The other window has a different preset.",
+            Self::WrongWindow => "The other window is a different preset or Cell.",
             Self::Unavailable => "The other window could not take the page.",
         }
     }
 }
 
 /// The rules, applied by the sender and again by the receiver.
-pub fn check(from: &Preset, to: &Preset, url: &Url) -> Result<(), Refusal> {
-    if to.is_banking() {
+pub fn check(from: &Cell, to: &Cell, url: &Url) -> Result<(), Refusal> {
+    if to.preset.is_banking() {
         return Err(Refusal::Banking);
     }
-    if to.surface <= from.surface || (from.uses_tor() && !to.uses_tor()) {
+    let other_cell = to.preset == from.preset && to != from;
+    if !(other_cell || to.preset.surface > from.preset.surface)
+        || (from.preset.uses_tor() && !to.preset.uses_tor())
+    {
         return Err(Refusal::Direction);
     }
     if !matches!(url.scheme(), "http" | "https") {
@@ -240,7 +243,7 @@ fn read_message(stream: &mut impl Read) -> io::Result<Message> {
 
 /// An address another window handed over, already checked. Dropping it refuses.
 pub struct Arrival {
-    pub from: &'static Preset,
+    pub from: Cell,
     pub url: Url,
     answer: Sender<()>,
 }
@@ -253,7 +256,7 @@ impl Arrival {
     }
 }
 
-fn receive(message: Message, own: &Preset) -> Result<(&'static Preset, Url), Refusal> {
+fn receive(message: Message, own: &Cell) -> Result<(Cell, Url), Refusal> {
     let Message::Open {
         from,
         to,
@@ -262,20 +265,17 @@ fn receive(message: Message, own: &Preset) -> Result<(&'static Preset, Url), Ref
     else {
         return Err(Refusal::Address);
     };
-    if to != own.name {
+    if to != own.id() {
         return Err(Refusal::WrongWindow);
     }
-    let from = PRESETS
-        .iter()
-        .find(|p| p.name == from)
-        .ok_or(Refusal::Direction)?;
+    let from = Cell::parse(&from).map_err(|_| Refusal::Direction)?;
     // A sender writes addresses in their one standard form. Anything else could
     // be read differently by another parser.
     let url = Url::parse(&text)
         .ok()
         .filter(|url| url.as_str() == text)
         .ok_or(Refusal::Address)?;
-    check(from, own, &url)?;
+    check(&from, own, &url)?;
     Ok((from, url))
 }
 
@@ -283,7 +283,7 @@ fn receive(message: Message, own: &Preset) -> Result<(&'static Preset, Url), Ref
 /// another program already took the name.
 pub fn listen(
     dir: &Path,
-    own: &'static Preset,
+    own: Cell,
     deliver: impl Fn(Arrival) + Send + Sync + 'static,
 ) -> io::Result<()> {
     let name = pipe_name(dir)?;
@@ -303,16 +303,16 @@ pub fn listen(
                     }
                 };
                 let client = std::mem::replace(&mut pipe, next);
-                let deliver = deliver.clone();
+                let (own, deliver) = (own.clone(), deliver.clone());
                 if connected {
-                    thread::spawn(move || serve(client, own, &*deliver));
+                    thread::spawn(move || serve(client, &own, &*deliver));
                 }
             }
         })?;
     Ok(())
 }
 
-fn serve(mut pipe: File, own: &'static Preset, deliver: &dyn Fn(Arrival)) {
+fn serve(mut pipe: File, own: &Cell, deliver: &dyn Fn(Arrival)) {
     let mut client = 0;
     // SAFETY: the handle is an open pipe and `client` is a valid place to write.
     let known = unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut client) } != 0;
@@ -354,15 +354,9 @@ pub enum Outcome {
     Unknown(String),
 }
 
-/// Hands `url` to the window of preset `to`, whose profile is in `dir`. Starts
+/// Hands `url` to the window of `to`, whose profile is in `dir`. Starts
 /// that window with `program` if it is not open. Blocks; call from a worker.
-pub fn send(
-    dir: &Path,
-    from: &'static Preset,
-    to: &'static Preset,
-    url: &Url,
-    program: Option<&Path>,
-) -> Outcome {
+pub fn send(dir: &Path, from: &Cell, to: &Cell, url: &Url, program: Option<&Path>) -> Outcome {
     if let Err(refusal) = check(from, to, url) {
         return Outcome::Refused(refusal);
     }
@@ -377,8 +371,8 @@ pub fn send(
         return Outcome::NotSent("another program is answering in its place".into());
     }
     let message = Message::Open {
-        from: from.name.into(),
-        to: to.name.into(),
+        from: from.id(),
+        to: to.id(),
         url: url.as_str().into(),
     };
     let (answer, answered) = channel();
@@ -396,7 +390,7 @@ pub fn send(
     }
 }
 
-fn connect(dir: &Path, to: &Preset, program: Option<&Path>) -> io::Result<File> {
+fn connect(dir: &Path, to: &Cell, program: Option<&Path>) -> io::Result<File> {
     let name = pipe_name(dir)?;
     let mut deadline = Instant::now() + Duration::from_secs(3);
     let mut program = program;
@@ -429,10 +423,10 @@ fn connect(dir: &Path, to: &Preset, program: Option<&Path>) -> io::Result<File> 
     }
 }
 
-/// Opens a preset's window as a process of its own.
-pub fn start(program: &Path, preset: &Preset) -> io::Result<()> {
+/// Opens a preset's or Cell's window as a process of its own.
+pub fn start(program: &Path, cell: &Cell) -> io::Result<()> {
     Command::new(program)
-        .arg(preset.name)
+        .arg(cell.id())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -561,20 +555,25 @@ fn program_of(id: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preset::PRESETS;
 
-    fn preset(name: &str) -> &'static Preset {
-        PRESETS.iter().find(|p| p.name == name).unwrap()
+    /// Also finds presets that cannot start yet.
+    fn cell(id: &str) -> Cell {
+        match PRESETS.iter().find(|p| p.name == id) {
+            Some(preset) => Cell::main(preset),
+            None => Cell::parse(id).unwrap(),
+        }
     }
 
     fn rule(url: &str) -> Result<(), Refusal> {
         let url = Url::parse(url).map_err(|_| Refusal::Address)?;
-        check(preset("standard"), preset("guarded"), &url)
+        check(&cell("standard"), &cell("guarded"), &url)
     }
 
     #[test]
     fn only_stricter_presets_receive_and_banking_never_does() {
         let url = Url::parse("https://example.com/").unwrap();
-        let go = |from: &str, to: &str| check(preset(from), preset(to), &url);
+        let go = |from: &str, to: &str| check(&cell(from), &cell(to), &url);
         assert_eq!(go("standard", "guarded"), Ok(()));
         assert_eq!(go("standard", "strict"), Ok(()));
         assert_eq!(go("guarded", "strict"), Ok(()));
@@ -586,8 +585,24 @@ mod tests {
         assert_eq!(go("research_tor", "guarded"), Err(Refusal::Direction));
         assert_eq!(go("research_tor", "strict"), Err(Refusal::Direction));
         assert_eq!(go("standard", "research_tor"), Err(Refusal::Direction));
+        // Between Cells of one preset nothing gets weaker.
+        assert_eq!(go("standard", "standard+Work"), Ok(()));
+        assert_eq!(go("standard+Work", "standard"), Ok(()));
+        assert_eq!(go("standard+Work", "standard+Shop"), Ok(()));
+        assert_eq!(go("standard+Work", "guarded~0123456789abcdef"), Ok(()));
+        for (from, to) in [
+            ("standard+Work", "standard+Work"),
+            ("guarded+Work", "standard+Work"),
+            ("guarded~0123456789abcdef", "standard"),
+            ("research_tor", "standard+Work"),
+            ("banking+Bank", "guarded+Work"),
+        ] {
+            assert_eq!(go(from, to), Err(Refusal::Direction), "{from} {to}");
+        }
         for from in PRESETS {
-            assert_eq!(go(from.name, "banking"), Err(Refusal::Banking));
+            for to in ["banking", "banking+Bank"] {
+                assert_eq!(go(from.name, to), Err(Refusal::Banking));
+            }
         }
     }
 
@@ -702,8 +717,12 @@ mod tests {
 
     #[test]
     fn the_receiver_checks_for_itself() {
-        let own = preset("guarded");
-        let ask = |from: &str, to: &str, url: &str| receive(open(from, to, url), own).map(|_| ());
+        let own = cell("guarded");
+        let ask = |from: &str, to: &str, url: &str| receive(open(from, to, url), &own).map(|_| ());
+        assert_eq!(
+            ask("guarded+Work", "guarded", "https://example.com/"),
+            Ok(())
+        );
         assert_eq!(ask("standard", "guarded", "https://example.com/"), Ok(()));
         for (from, to, url, refusal) in [
             (
@@ -723,6 +742,18 @@ mod tests {
                 "guarded",
                 "https://example.com/",
                 Refusal::Direction,
+            ),
+            (
+                r"guarded+..\x",
+                "guarded",
+                "https://example.com/",
+                Refusal::Direction,
+            ),
+            (
+                "standard",
+                "guarded+Work",
+                "https://example.com/",
+                Refusal::WrongWindow,
             ),
             (
                 "standard",
@@ -747,10 +778,10 @@ mod tests {
         ] {
             assert_eq!(ask(from, to, url), Err(refusal), "{from} {to} {url}");
         }
-        assert!(receive(Message::Accepted {}, own).is_err());
+        assert!(receive(Message::Accepted {}, &own).is_err());
         let banking = open("standard", "banking", "https://example.com/");
         assert_eq!(
-            receive(banking, preset("banking")).unwrap_err(),
+            receive(banking, &cell("banking")).unwrap_err(),
             Refusal::Banking
         );
     }
@@ -815,21 +846,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (guarded, url) = (dir.path().join("guarded"), "https://example.com/x");
         let url = Url::parse(url).unwrap();
-        let (from, to) = (preset("standard"), preset("guarded"));
+        let (from, to) = (&cell("standard"), &cell("guarded"));
         assert!(matches!(
             send(&guarded, from, to, &url, None),
             Outcome::NotSent(_)
         ));
         let (arrived, arrivals) = channel();
-        listen(&guarded, to, move |a| {
+        listen(&guarded, to.clone(), move |a| {
             // Refuses the first by dropping it, and accepts the others.
             if a.url.path() != "/drop" {
                 assert!(a.accept());
-                arrived.send((a.from.name, a.url.clone())).unwrap();
+                arrived.send((a.from.id(), a.url.clone())).unwrap();
             }
         })
         .unwrap();
-        assert!(listen(&guarded, to, |_| {}).is_err());
+        assert!(listen(&guarded, to.clone(), |_| {}).is_err());
         let dropped = url.join("/drop").unwrap();
         assert_eq!(
             send(&guarded, from, to, &dropped, None),
@@ -837,7 +868,7 @@ mod tests {
         );
         for _ in 0..20 {
             assert_eq!(send(&guarded, from, to, &url, None), Outcome::Accepted);
-            assert_eq!(arrivals.recv().unwrap(), ("standard", url.clone()));
+            assert_eq!(arrivals.recv().unwrap(), ("standard".into(), url.clone()));
         }
     }
 }

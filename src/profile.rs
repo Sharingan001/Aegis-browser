@@ -1,4 +1,4 @@
-//! A preset's own folder: settings, visit times and the engine's site data.
+//! A Cell's own folder: settings, visit times and the engine's site data.
 //! Everything here stays on this computer.
 
 use std::collections::BTreeMap;
@@ -23,7 +23,12 @@ pub struct Settings {
     pub sweep_keep: Vec<String>,
     /// The encrypted DNS server. Its address must be a number.
     pub dns_resolver: String,
+    /// Which of the window's colors marks this Cell.
+    pub cell_color: usize,
 }
+
+/// Held open while a window uses the folder.
+pub const LOCK: &str = "in-use.lock";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -33,6 +38,7 @@ impl Default for Settings {
             sweep_after_days: 14,
             sweep_keep: Vec::new(),
             dns_resolver: DEFAULT_RESOLVER.into(),
+            cell_color: 0,
         }
     }
 }
@@ -66,11 +72,11 @@ impl Profile {
             .create(true)
             .truncate(false)
             .share_mode(0)
-            .open(dir.join("in-use.lock"))
+            .open(dir.join(LOCK))
             .map_err(|e| match e.raw_os_error() {
                 Some(32) => io::Error::new(
                     ErrorKind::ResourceBusy,
-                    "this preset is already open in another Aegis window",
+                    "it is already open in another Aegis window",
                 ),
                 _ => e,
             })?;

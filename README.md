@@ -22,7 +22,11 @@ in a Windows sandbox, but nobody outside the project has reviewed it.
 - Page code runs in a sandbox that cannot open your files, use the network or start programs.
 - Each preset is a separate process with its own cookies, storage and settings. They
   can be open at the same time.
-- **Open This Page in a Stricter Window** hands a page from Standard to Guarded.
+- **Cells** divide a preset further, for example into Work and Shopping. Each has its own
+  name, color, cookies, settings, log and downloads folder. A **disposable** Cell keeps
+  nothing when it closes, except files you download.
+- **Open This Page in Another Cell** hands a page to another Cell or a stricter preset,
+  without your sign-in.
 - **Audit log:** what Aegis blocked, handed over or changed, sealed so that edits show.
   It holds site names, never full addresses, and one click clears it.
 - Strict, Research strict and Detonation refuse to start until the browser can keep
@@ -37,6 +41,7 @@ in a Windows sandbox, but nobody outside the project has reviewed it.
   browser, and a site you sign in to knows who you are.
 - Outside Tor, names are looked up over encrypted DNS only. Quad9 sees them instead of your network,
   which can still see the sites you connect to.
+- Cells keep data apart, but outside Tor sites still see the same IP address in all of them.
 - An encrypted page is not a trustworthy page. No warning does not mean safe.
 - Servo is young: some sites look wrong or do not work, and video does not play.
 
@@ -49,6 +54,8 @@ build downloads about 270 MB and compiles the whole engine; later builds only co
 cargo build --release
 .\target\release\aegis.exe
 .\target\release\aegis.exe banking https://example.com
+.\target\release\aegis.exe "standard+Work"    # a Cell called Work
+.\target\release\aegis.exe standard~          # a disposable Cell
 ```
 
 If linking fails with `LNK1104`, the folder path is too long: set `CARGO_TARGET_DIR`

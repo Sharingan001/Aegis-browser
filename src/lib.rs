@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 pub mod audit;
+pub mod cell;
 pub mod downloads;
 pub mod engine;
 pub mod handoff;

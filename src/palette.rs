@@ -10,8 +10,8 @@ pub enum Action {
     SweepSites,
     Posture,
     DownloadAddress,
-    OpenStricter,
-    OpenPreset,
+    HandOver,
+    OpenCell,
     AuditLog,
 }
 
@@ -29,8 +29,8 @@ enum Needs {
     Nothing,
     /// Belongs to a module that Banking switches off.
     Modules,
-    /// A stricter preset that can take a page from this one.
-    Stricter,
+    /// Pages may leave this preset for another window.
+    Pages,
 }
 
 impl Needs {
@@ -38,7 +38,7 @@ impl Needs {
         match self {
             Self::Nothing => true,
             Self::Modules => preset.has_modules(),
-            Self::Stricter => !preset.stricter().is_empty(),
+            Self::Pages => preset.takes_pages(),
         }
     }
 }
@@ -57,10 +57,10 @@ const COMMANDS: &[Command] = &[
         keywords: &["tier", "surface", "identity", "network", "preset"], category: "Aegis Core", needs: Needs::Nothing },
     Command { action: Action::DownloadAddress, title: "Download Current Address", description: "Save the current page's address as a file, after checking it",
         keywords: &["save", "file"], category: "Downloads", needs: Needs::Nothing },
-    Command { action: Action::OpenStricter, title: "Open This Page in a Stricter Window", description: "Hand the address to a preset with more protection, without your sign-in",
-        keywords: &["hand", "handoff", "guarded", "send", "move"], category: "Security", needs: Needs::Stricter },
-    Command { action: Action::OpenPreset, title: "Open Another Preset", description: "Open a separate window with its own cookies, such as Banking",
-        keywords: &["banking", "guarded", "standard", "window", "switch"], category: "Aegis Core", needs: Needs::Nothing },
+    Command { action: Action::HandOver, title: "Open This Page in Another Cell", description: "Hand the address to another Cell or a stricter preset, without your sign-in",
+        keywords: &["hand", "handoff", "guarded", "send", "move", "disposable"], category: "Security", needs: Needs::Pages },
+    Command { action: Action::OpenCell, title: "Open or Create a Cell", description: "Open a separate window with its own cookies, such as Work, Banking or a disposable one",
+        keywords: &["banking", "guarded", "standard", "window", "switch", "preset", "new", "private"], category: "Aegis Core", needs: Needs::Nothing },
     Command { action: Action::AuditLog, title: "View Audit Log", description: "Show what Aegis blocked, handed over or changed in this preset",
         keywords: &["history", "events", "record", "flight", "recorder"], category: "Security", needs: Needs::Nothing },
 ];
@@ -130,7 +130,8 @@ mod tests {
         assert_eq!(found("clean", "standard")[0], Action::CleanUrl);
         assert_eq!(found("  HSTS ", "standard")[0], Action::SiteXray);
         assert_eq!(found("purge cookies", "standard")[0], Action::SweepSites);
-        assert_eq!(found("guarded", "standard")[0], Action::OpenStricter);
+        assert_eq!(found("guarded", "standard")[0], Action::HandOver);
+        assert_eq!(found("create cell", "standard")[0], Action::OpenCell);
         assert_eq!(found("audit log", "standard")[0], Action::AuditLog);
         assert!(found("purge banana", "standard").is_empty());
         assert_eq!(found("", "standard").len(), COMMANDS.len());
@@ -144,11 +145,11 @@ mod tests {
                 Action::NewTab,
                 Action::Posture,
                 Action::DownloadAddress,
-                Action::OpenPreset,
+                Action::OpenCell,
                 Action::AuditLog
             ]
         );
         assert!(found("hsts", "banking").is_empty());
-        assert!(!found("", "guarded").contains(&Action::OpenStricter));
+        assert!(!found("", "research_tor").contains(&Action::HandOver));
     }
 }

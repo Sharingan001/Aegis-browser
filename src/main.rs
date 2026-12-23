@@ -1,13 +1,13 @@
-//! `aegis [preset] [address]` opens the browser. The default preset is Standard.
+//! `aegis [preset or Cell] [address]` opens the browser. The default is Standard.
 
 use std::error::Error;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use aegis::cell::{self, Cell, Kind};
 use aegis::engine::parse_address;
-use aegis::preset::{PRESETS, Preset};
-use aegis::profile::Profile;
+use aegis::preset::PRESETS;
 use aegis::{sandbox, window};
 
 fn folder(variable: &str) -> Result<PathBuf, String> {
@@ -32,22 +32,23 @@ It does not make you anonymous:
 
 Open it?";
 
+/// Shows a message box and returns the number of the button that closed it.
+fn message(text: &str, title: &str, kind: u32) -> i32 {
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let (text, title) = (wide(text), wide(title));
+    // SAFETY: both strings end in zero and outlive the call.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), kind) }
+}
+
 /// Asks before each start. Nothing connects until the user agrees.
 fn accepts_tor_limits() -> bool {
     const YES_NO_WARNING_DEFAULT_NO: u32 = 0x4 | 0x30 | 0x100;
     const YES: i32 = 6;
-    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
-    let (text, title) = (wide(TOR_WARNING), wide("Aegis Research (Tor)"));
-    // SAFETY: both strings end in zero and outlive the call.
-    let answer = unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            title.as_ptr(),
-            YES_NO_WARNING_DEFAULT_NO,
-        )
-    };
-    answer == YES
+    message(
+        TOR_WARNING,
+        "Aegis Research (Tor)",
+        YES_NO_WARNING_DEFAULT_NO,
+    ) == YES
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
@@ -63,7 +64,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         arguments.first().map(String::as_str),
         Some("help" | "--help" | "-h")
     ) {
-        println!("Usage: aegis [preset] [address]\n\nPresets:");
+        println!(
+            "Usage: aegis [preset] [address]\n       aegis \"preset+Cell name\" [address]\n       aegis preset~ [address]    (a disposable Cell)\n\nPresets:"
+        );
         for preset in PRESETS {
             println!(
                 "  {:18}{}",
@@ -75,24 +78,23 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         return Ok(());
     }
-    let preset = Preset::startable(arguments.first().map_or("standard", String::as_str))?;
+    let cell = Cell::parse(arguments.first().map_or("standard", String::as_str))?;
     let address = arguments.get(1).map_or("about:blank", String::as_str);
     let first = parse_address(address, false).ok_or(format!("'{address}' is not a web address"))?;
-    if preset.uses_tor() && !accepts_tor_limits() {
+    if cell.preset.uses_tor() && !accepts_tor_limits() {
         return Ok(());
     }
-    let profile = Profile::open(
-        &folder("LOCALAPPDATA")?
-            .join("Aegis")
-            .join("browser")
-            .join(preset.name),
-    )?;
-    window::run(
-        preset,
-        profile,
-        first,
-        folder("USERPROFILE")?.join("Downloads"),
-    )
+    let base = folder("LOCALAPPDATA")?.join("Aegis").join("browser");
+    cell::remove_leftovers(&base);
+    let cell = cell::as_spelled(cell, &base);
+    let profile = cell
+        .open(&base)
+        .map_err(|e| format!("{} could not be opened: {e}", cell.label()))?;
+    let mut downloads = folder("USERPROFILE")?.join("Downloads");
+    if matches!(cell.kind, Kind::Named(_)) {
+        downloads.push(format!("Aegis {}", cell.label()));
+    }
+    window::run(cell, profile, first, downloads)
 }
 
 fn main() -> ExitCode {
@@ -103,6 +105,9 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("aegis: {e}");
+            // A window opened from another one has nowhere else to say this.
+            const ERROR: u32 = 0x10;
+            message(&e.to_string(), "Aegis", ERROR);
             ExitCode::FAILURE
         }
     }

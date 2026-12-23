@@ -49,6 +49,7 @@ are checked against this version. Re-run every check before changing it.
 - Code: `src/`. Tests against the running engine: `tests/live.rs`.
 - Set `CARGO_TARGET_DIR` to a short path first, or linking can fail with LNK1104.
 - Build: `cargo build --release`. Run: `aegis.exe [standard|guarded|banking|research_tor] [address]`.
+  A Cell is `"standard+Name"`, a disposable one `standard~` (D-034).
 - Checks: `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`,
   `cargo test --release`.
 - Tests use servers on this computer only, except `real_tor`, which runs only when named.

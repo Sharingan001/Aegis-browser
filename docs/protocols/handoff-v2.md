@@ -5,8 +5,8 @@ Version 1 used an inherited Linux socket and is gone.
 
 ## Rules
 
-A page moves only to a preset with a higher surface level (S1 < S2 < S3 < S4), and never
-to Banking. Banking does not listen at all. The address must be `http` or `https`, without
+A page moves only to another Cell of the same preset, or to a preset or Cell with a higher
+surface level (S1 < S2 < S3 < S4), and never to Banking. Banking does not listen at all. The address must be `http` or `https`, without
 a user name or password, and must not name this computer, a private network, a
 documentation or test range, or an onion service. Both ends apply these rules; the
 receiver does not rely on the sender. The receiver also refuses any address that is not
@@ -31,7 +31,7 @@ Unknown fields, types or versions close the connection without an answer.
 
 | Type | From | Fields |
 |---|---|---|
-| `open` | Sender | `from` and `to` (preset names), `url` |
+| `open` | Sender | `from` and `to` (`standard`, `standard+Work` or `standard~` and 16 digits), `url` |
 | `accepted` | Receiver | none |
 | `refused` | Receiver | `reason` |
 

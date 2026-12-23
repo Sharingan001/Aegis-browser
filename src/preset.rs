@@ -22,7 +22,7 @@ pub struct Preset {
 
 const NEEDS_IDENTITY: &str =
     "it needs a uniform browser fingerprint, which the new engine does not provide yet";
-const NEEDS_SANDBOX: &str = "it needs an isolated sandbox, which is not built yet";
+const NEEDS_S4: &str = "it needs the strictest surface level and a protected browser fingerprint, which are not built yet";
 
 #[rustfmt::skip]
 pub const PRESETS: &[Preset] = &[
@@ -32,8 +32,8 @@ pub const PRESETS: &[Preset] = &[
     Preset { name: "strict",           label: "Strict",           surface: Surface::S3, identity: "I2", network: "N1", blocked: Some(NEEDS_IDENTITY) },
     Preset { name: "research_tor",     label: "Research (Tor)",   surface: Surface::S1, identity: "I2", network: "N2", blocked: None },
     Preset { name: "research_strict",  label: "Research strict",  surface: Surface::S3, identity: "I2", network: "N2", blocked: Some(NEEDS_IDENTITY) },
-    Preset { name: "detonation",       label: "Detonation",       surface: Surface::S4, identity: "I2", network: "N2", blocked: Some(NEEDS_SANDBOX) },
-    Preset { name: "detonation_local", label: "Detonation local", surface: Surface::S4, identity: "I4", network: "N1", blocked: Some(NEEDS_SANDBOX) },
+    Preset { name: "detonation",       label: "Detonation",       surface: Surface::S4, identity: "I2", network: "N2", blocked: Some(NEEDS_S4) },
+    Preset { name: "detonation_local", label: "Detonation local", surface: Surface::S4, identity: "I4", network: "N1", blocked: Some(NEEDS_S4) },
 ];
 
 impl Preset {
@@ -72,6 +72,11 @@ impl Preset {
         !self.is_banking()
     }
 
+    /// Whether other windows may hand pages to this one.
+    pub fn takes_pages(&self) -> bool {
+        !self.is_banking() && !self.uses_tor()
+    }
+
     /// Presets a page of this one can be handed to: stricter ones that can start.
     /// A page opened through Tor never moves to a window without it.
     pub fn stricter(&self) -> Vec<&'static Preset> {
@@ -82,8 +87,9 @@ impl Preset {
             .collect()
     }
 
-    /// Plain statements about this preset, for the posture panel.
-    pub fn posture(&self) -> Vec<(bool, &'static str)> {
+    /// Plain statements about this preset, for the posture panel. `keeps_data` is
+    /// false in a window that forgets everything when it closes.
+    pub fn posture(&self, keeps_data: bool) -> Vec<(bool, &'static str)> {
         vec![
             (
                 self.https_only(),
@@ -104,16 +110,13 @@ impl Preset {
             ),
             (
                 true,
-                if self.uses_tor() {
-                    "Cookies, site data and visits are forgotten when this window closes"
+                if keeps_data {
+                    "Cookies and storage are separate from every other preset and Cell"
                 } else {
-                    "Separate cookies and storage for this preset"
+                    "Cookies, site data and visits are forgotten when this window closes (downloaded files stay)"
                 },
             ),
-            (
-                self.is_banking() || self.uses_tor(),
-                "No other window can send a page here",
-            ),
+            (!self.takes_pages(), "No other window can send a page here"),
             (
                 true,
                 if self.uses_tor() {
@@ -139,7 +142,14 @@ impl Preset {
                 false,
                 "Fingerprinting protection (not built yet, so sites may recognise this browser)",
             ),
-            (false, "Page code kept in a Windows sandbox (not built yet)"),
+            (
+                true,
+                "Page code runs in a Windows sandbox that cannot open your files",
+            ),
+            (
+                self.uses_tor(),
+                "Your IP address is hidden from sites (without Tor, sites can tell that your Cells share one address)",
+            ),
         ]
     }
 }
