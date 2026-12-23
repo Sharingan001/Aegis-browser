@@ -6,6 +6,7 @@ license = "MPL-2.0"
 publish = false
 
 [dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 content-security-policy = "=0.9.0"
 egui = "0.34.3"
 egui-winit = { version = "0.34.3", default-features = false, features = ["clipboard"] }
@@ -29,6 +30,14 @@ servo = { version = "=0.9.0", default-features = false, features = [
 sha2 = "0.10"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 url = "2.5"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
 winit = "0.30.13"
 
 [dev-dependencies]

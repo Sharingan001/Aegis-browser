@@ -2,8 +2,10 @@
 
 #![cfg(windows)]
 
+pub mod audit;
 pub mod downloads;
 pub mod engine;
+pub mod handoff;
 pub mod links;
 pub mod palette;
 pub mod preset;

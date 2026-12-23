@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::audit::AuditLog;
 use crate::links::KeepMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +40,7 @@ pub struct Profile {
     pub dir: PathBuf,
     pub settings: Settings,
     pub visits: Visits,
+    pub audit: AuditLog,
     /// Files that could not be read. They were set aside, not overwritten.
     pub problems: Vec<String>,
     _lock: File,
@@ -68,11 +70,16 @@ impl Profile {
                 ),
                 _ => e,
             })?;
-        let mut problems = Vec::new();
+        // A window that cannot keep its audit log does not open.
+        let (audit, problem) = AuditLog::open(dir).map_err(|e| {
+            io::Error::new(e.kind(), format!("the audit log cannot be opened: {e}"))
+        })?;
+        let mut problems = Vec::from_iter(problem);
         Ok(Self {
             settings: load(dir, "settings.json", &mut problems)?,
             visits: load(dir, "visits.json", &mut problems)?,
             dir: dir.to_owned(),
+            audit,
             problems,
             _lock: lock,
         })
@@ -190,5 +197,13 @@ mod tests {
         assert_eq!(profile.settings, Settings::default());
         assert_eq!(profile.problems.len(), 1);
         assert!(dir.path().join("settings.json.unreadable").exists());
+    }
+
+    #[test]
+    fn a_profile_without_a_working_audit_log_does_not_open() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("audit.key")).unwrap();
+        let error = Profile::open(dir.path()).err().expect("opened anyway");
+        assert!(error.to_string().contains("audit log"), "{error}");
     }
 }

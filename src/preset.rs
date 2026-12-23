@@ -67,6 +67,14 @@ impl Preset {
         !self.is_banking()
     }
 
+    /// Presets a page of this one can be handed to: stricter ones that can start.
+    pub fn stricter(&self) -> Vec<&'static Preset> {
+        PRESETS
+            .iter()
+            .filter(|p| p.blocked.is_none() && !p.is_banking() && p.surface > self.surface)
+            .collect()
+    }
+
     /// Plain statements about this preset, for the posture panel.
     pub fn posture(&self) -> Vec<(bool, &'static str)> {
         vec![
@@ -84,6 +92,8 @@ impl Preset {
                 "Features that need a site permission are off (location, camera, notifications)",
             ),
             (true, "Separate cookies and storage for this preset"),
+            (self.is_banking(), "No other window can send a page here"),
+            (true, "Blocks and changes are written to a sealed audit log"),
             (
                 true,
                 "Downloads are checked and marked as coming from the internet",
@@ -121,5 +131,17 @@ mod tests {
         assert!(banking.https_only());
         assert!(!banking.has_modules());
         assert!(!Preset::startable("standard").unwrap().https_only());
+    }
+
+    #[test]
+    fn pages_go_only_to_stricter_presets_that_can_start() {
+        let names = |from: &str| {
+            let preset = Preset::startable(from).unwrap();
+            let names: Vec<_> = preset.stricter().iter().map(|p| p.name).collect();
+            names
+        };
+        assert_eq!(names("standard"), ["guarded"]);
+        assert!(names("guarded").is_empty());
+        assert!(names("banking").is_empty());
     }
 }

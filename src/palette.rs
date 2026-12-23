@@ -1,5 +1,7 @@
 //! Command Palette: the list of commands and how a search ranks them.
 
+use crate::preset::Preset;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     NewTab,
@@ -8,6 +10,9 @@ pub enum Action {
     SweepSites,
     Posture,
     DownloadAddress,
+    OpenStricter,
+    OpenPreset,
+    AuditLog,
 }
 
 pub struct Command {
@@ -16,24 +21,48 @@ pub struct Command {
     pub description: &'static str,
     keywords: &'static [&'static str],
     category: &'static str,
+    needs: Needs,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Needs {
+    Nothing,
     /// Belongs to a module that Banking switches off.
-    module: bool,
+    Modules,
+    /// A stricter preset that can take a page from this one.
+    Stricter,
+}
+
+impl Needs {
+    fn met(self, preset: &Preset) -> bool {
+        match self {
+            Self::Nothing => true,
+            Self::Modules => preset.has_modules(),
+            Self::Stricter => !preset.stricter().is_empty(),
+        }
+    }
 }
 
 #[rustfmt::skip]
 const COMMANDS: &[Command] = &[
     Command { action: Action::NewTab, title: "New Tab", description: "Open an empty tab",
-        keywords: &["open"], category: "Tabs", module: false },
+        keywords: &["open"], category: "Tabs", needs: Needs::Nothing },
     Command { action: Action::CleanUrl, title: "Clean Current URL", description: "Reload this page without tracking parameters (utm_*, fbclid, etc.)",
-        keywords: &["url", "clean", "tracking", "sanitize", "strip"], category: "Privacy", module: true },
+        keywords: &["url", "clean", "tracking", "sanitize", "strip"], category: "Privacy", needs: Needs::Modules },
     Command { action: Action::SiteXray, title: "Inspect Site Security Posture", description: "Request this page once more, without your cookies, and review its headers",
-        keywords: &["xray", "headers", "security", "hsts", "csp", "audit"], category: "Security", module: true },
+        keywords: &["xray", "headers", "security", "hsts", "csp", "audit"], category: "Security", needs: Needs::Modules },
     Command { action: Action::SweepSites, title: "Purge Expired Site Data", description: "Preview and clear cookies and storage of sites you no longer visit",
-        keywords: &["sweep", "session", "cookies", "cache", "purge", "clear"], category: "Storage", module: true },
+        keywords: &["sweep", "session", "cookies", "cache", "purge", "clear"], category: "Storage", needs: Needs::Modules },
     Command { action: Action::Posture, title: "View Active Tier Posture", description: "Show what this preset protects and what it does not",
-        keywords: &["tier", "surface", "identity", "network", "preset"], category: "Aegis Core", module: false },
+        keywords: &["tier", "surface", "identity", "network", "preset"], category: "Aegis Core", needs: Needs::Nothing },
     Command { action: Action::DownloadAddress, title: "Download Current Address", description: "Save the current page's address as a file, after checking it",
-        keywords: &["save", "file"], category: "Downloads", module: false },
+        keywords: &["save", "file"], category: "Downloads", needs: Needs::Nothing },
+    Command { action: Action::OpenStricter, title: "Open This Page in a Stricter Window", description: "Hand the address to a preset with more protection, without your sign-in",
+        keywords: &["hand", "handoff", "guarded", "send", "move"], category: "Security", needs: Needs::Stricter },
+    Command { action: Action::OpenPreset, title: "Open Another Preset", description: "Open a separate window with its own cookies, such as Banking",
+        keywords: &["banking", "guarded", "standard", "window", "switch"], category: "Aegis Core", needs: Needs::Nothing },
+    Command { action: Action::AuditLog, title: "View Audit Log", description: "Show what Aegis blocked, handed over or changed in this preset",
+        keywords: &["history", "events", "record", "flight", "recorder"], category: "Security", needs: Needs::Nothing },
 ];
 
 fn score(command: &Command, query: &str) -> u32 {
@@ -71,9 +100,9 @@ fn score(command: &Command, query: &str) -> u32 {
 }
 
 /// Commands matching `query`, best first. An empty query lists them all.
-pub fn search(query: &str, modules: bool) -> Vec<&'static Command> {
+pub fn search(query: &str, preset: &Preset) -> Vec<&'static Command> {
     let query = query.trim().to_lowercase();
-    let available = COMMANDS.iter().filter(|c| modules || !c.module);
+    let available = COMMANDS.iter().filter(|c| c.needs.met(preset));
     if query.is_empty() {
         return available.collect();
     }
@@ -89,22 +118,37 @@ pub fn search(query: &str, modules: bool) -> Vec<&'static Command> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn ranks_by_relevance_and_needs_every_word() {
-        assert_eq!(search("clean", true)[0].action, Action::CleanUrl);
-        assert_eq!(search("  HSTS ", true)[0].action, Action::SiteXray);
-        assert_eq!(search("purge cookies", true)[0].action, Action::SweepSites);
-        assert!(search("purge banana", true).is_empty());
-        assert_eq!(search("", true).len(), COMMANDS.len());
+    fn found(query: &str, preset: &str) -> Vec<Action> {
+        search(query, Preset::startable(preset).unwrap())
+            .iter()
+            .map(|c| c.action)
+            .collect()
     }
 
     #[test]
-    fn banking_offers_no_module_commands() {
-        let actions: Vec<_> = search("", false).iter().map(|c| c.action).collect();
+    fn ranks_by_relevance_and_needs_every_word() {
+        assert_eq!(found("clean", "standard")[0], Action::CleanUrl);
+        assert_eq!(found("  HSTS ", "standard")[0], Action::SiteXray);
+        assert_eq!(found("purge cookies", "standard")[0], Action::SweepSites);
+        assert_eq!(found("guarded", "standard")[0], Action::OpenStricter);
+        assert_eq!(found("audit log", "standard")[0], Action::AuditLog);
+        assert!(found("purge banana", "standard").is_empty());
+        assert_eq!(found("", "standard").len(), COMMANDS.len());
+    }
+
+    #[test]
+    fn banking_offers_no_modules_and_hands_nothing_over() {
         assert_eq!(
-            actions,
-            [Action::NewTab, Action::Posture, Action::DownloadAddress]
+            found("", "banking"),
+            [
+                Action::NewTab,
+                Action::Posture,
+                Action::DownloadAddress,
+                Action::OpenPreset,
+                Action::AuditLog
+            ]
         );
-        assert!(search("hsts", false).is_empty());
+        assert!(found("hsts", "banking").is_empty());
+        assert!(!found("", "guarded").contains(&Action::OpenStricter));
     }
 }

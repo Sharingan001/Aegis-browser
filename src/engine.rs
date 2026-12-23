@@ -1,9 +1,10 @@
 //! Runs the Servo engine under a preset's rules. The window (or a test) owns the
 //! tabs and reacts to [`Event`]s; every rule is applied here, below the window.
 
-use std::cell::RefCell;
-use std::path::PathBuf;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
@@ -18,6 +19,7 @@ use servo::{
 use url::Url;
 
 use crate::downloads::{self, Fetch, Saved};
+use crate::handoff::{self, Arrival, Outcome};
 use crate::links;
 use crate::preset::{Preset, Surface};
 use crate::profile::{Profile, now, stale_sites};
@@ -40,6 +42,10 @@ pub enum Event {
     Notice(String),
     Downloaded(usize, Result<Saved, String>),
     Xray(Url, Result<Vec<Finding>, String>),
+    /// Another window hands over a page. Give it to [`Engine::receive`].
+    Arrived(Arrival),
+    /// How handing a page to another window ended.
+    HandedOff(&'static Preset, Outcome),
 }
 
 /// What a worker thread sends back. Events can hold tabs, which must stay on the
@@ -47,7 +53,13 @@ pub enum Event {
 enum Finished {
     Download(usize, Result<Saved, String>),
     Xray(Url, Result<Vec<Finding>, String>),
+    Arrived(Arrival),
+    HandedOff(&'static Preset, String, Outcome),
 }
+
+/// How many entries pages may cause in the audit log each minute, so that no
+/// page can fill the disk or bury an entry the user looks for.
+const PAGE_ENTRIES: u32 = 20;
 
 pub struct Config {
     pub preset: &'static Preset,
@@ -65,6 +77,8 @@ struct Rules {
     context: Rc<dyn RenderingContext>,
     events: RefCell<Vec<Event>>,
     wanted: RefCell<Vec<Wanted>>,
+    /// The current minute, and how many entries pages caused in it.
+    page_entries: Cell<(u64, u32)>,
 }
 
 /// An address the user asked for that the engine has not started on. Servo
@@ -172,6 +186,31 @@ impl Rules {
         self.events.borrow_mut().push(event);
     }
 
+    /// Writes to the audit log. When this fails, the user is told, and whatever
+    /// had to be recorded must not happen.
+    fn record(&self, event: &str, site: &str, detail: &str) -> bool {
+        let result = self.profile.borrow_mut().audit.append(event, site, detail);
+        if let Err(e) = &result {
+            self.push(Event::Notice(format!(
+                "The audit log could not be written ({e}). Restart Aegis."
+            )));
+        }
+        result.is_ok()
+    }
+
+    /// Records something a page caused, up to a limit.
+    fn record_page(&self, event: &str, site: &str, detail: &str) {
+        let minute = now() / 60;
+        let (last, count) = self.page_entries.get();
+        let count = if last == minute { count + 1 } else { 1 };
+        self.page_entries.set((minute, count));
+        if count <= PAGE_ENTRIES {
+            self.record(event, site, detail);
+        } else if count == PAGE_ENTRIES + 1 {
+            self.record("entries-skipped", "", "a page caused too many this minute");
+        }
+    }
+
     /// The cleaned form of `url`, when Link Cleaner is on and has work to do.
     fn cleaned(&self, url: &Url) -> Option<Url> {
         let profile = self.profile.borrow();
@@ -245,7 +284,7 @@ impl WebViewDelegate for Rules {
         self.push(Event::Notice(format!("This page crashed: {reason}")));
     }
 
-    fn request_navigation(&self, _: WebView, request: NavigationRequest) {
+    fn request_navigation(&self, webview: WebView, request: NavigationRequest) {
         let url = request.url.clone();
         if downloads::is_download(&url) {
             request.deny();
@@ -257,6 +296,9 @@ impl WebViewDelegate for Rules {
             request.allow();
         } else {
             request.deny();
+            let page = webview.url().and_then(|u| site_of(&u)).unwrap_or_default();
+            let scheme: String = url.scheme().chars().take(32).collect();
+            self.record_page("link-blocked", &page, &scheme);
             self.push(Event::Notice(format!(
                 "Blocked a link to a '{}:' address.",
                 url.scheme()
@@ -274,6 +316,12 @@ impl WebViewDelegate for Rules {
         // button does nothing in Servo 0.9.0; this keeps it so if Servo repairs it.
         if url.scheme() == "chrome" && url.path() == "allowcert" {
             load.intercept(WebResourceResponse::new(url)).cancel();
+            let site = webview.url().and_then(|u| site_of(&u));
+            self.record_page(
+                "certificate-override-refused",
+                &site.unwrap_or_default(),
+                "",
+            );
             self.push(Event::Notice(
                 "Aegis does not allow continuing past a certificate error.".into(),
             ));
@@ -318,6 +366,8 @@ impl WebViewDelegate for Rules {
     fn request_permission(&self, webview: WebView, request: PermissionRequest) {
         if self.preset.is_banking() {
             request.deny();
+            let site = webview.url().and_then(|u| site_of(&u));
+            self.record_page("permission-refused", &site.unwrap_or_default(), "");
         } else {
             self.push(Event::Permission(webview, request));
         }
@@ -354,7 +404,7 @@ impl Engine {
             .preferences(prefs)
             .event_loop_waker(config.waker.clone_box())
             .build();
-        let events = config
+        let mut events: Vec<_> = config
             .profile
             .problems
             .iter()
@@ -362,15 +412,36 @@ impl Engine {
             .map(Event::Notice)
             .collect();
         let (sender, receiver) = channel();
+        // Banking does not listen at all, so nothing can reach it.
+        if !config.preset.is_banking() {
+            let arrived = (Mutex::new(config.waker.clone_box()), sender.clone());
+            let listening = handoff::listen(&config.profile.dir, config.preset, move |arrival| {
+                let (waker, sender) = &arrived;
+                // Fails while closing. The arrival is then dropped and refused.
+                if sender.send(Finished::Arrived(arrival)).is_ok()
+                    && let Ok(waker) = waker.lock()
+                {
+                    waker.wake();
+                }
+            });
+            if let Err(e) = listening {
+                events.push(Event::Notice(format!(
+                    "This window cannot take pages from other windows: {e}"
+                )));
+            }
+        }
+        let rules = Rules {
+            preset: config.preset,
+            profile: RefCell::new(config.profile),
+            context: config.context,
+            events: RefCell::new(events),
+            wanted: RefCell::default(),
+            page_entries: Cell::default(),
+        };
+        rules.record("window-opened", "", config.preset.name);
         Self {
             servo,
-            rules: Rc::new(Rules {
-                preset: config.preset,
-                profile: RefCell::new(config.profile),
-                context: config.context,
-                events: RefCell::new(events),
-                wanted: RefCell::default(),
-            }),
+            rules: Rc::new(rules),
             waker: config.waker,
             user_agent,
             sender,
@@ -422,12 +493,97 @@ impl Engine {
                 wanted.webview.load(wanted.url.clone());
             }
         }
-        let mut events = self.rules.events.take();
-        events.extend(self.receiver.try_iter().map(|finished| match finished {
-            Finished::Download(id, result) => Event::Downloaded(id, result),
-            Finished::Xray(url, result) => Event::Xray(url, result),
-        }));
-        events
+        for finished in self.receiver.try_iter() {
+            let event = match finished {
+                Finished::Download(id, result) => {
+                    if let Ok(saved) = &result
+                        && saved.quarantined
+                    {
+                        let why = saved.report.flags.join("; ");
+                        self.rules.record("download-held", "", &why);
+                    }
+                    Event::Downloaded(id, result)
+                }
+                Finished::Xray(url, result) => Event::Xray(url, result),
+                Finished::Arrived(arrival) => Event::Arrived(arrival),
+                Finished::HandedOff(to, site, outcome) => {
+                    self.record_outcome(to, &site, &outcome);
+                    Event::HandedOff(to, outcome)
+                }
+            };
+            self.rules.push(event);
+        }
+        self.rules.events.take()
+    }
+
+    /// Asks the window of preset `to` to open `url`, and starts that window with
+    /// `program` if needed. Ends in [`Event::HandedOff`]. The attempt is on
+    /// record before the address leaves this process, or it does not leave.
+    pub fn hand_off(&self, to: &'static Preset, url: Url, program: Option<PathBuf>) {
+        let from = self.preset();
+        let site = site_of(&url).unwrap_or_default();
+        let early = if let Err(refusal) = handoff::check(from, to, &url) {
+            Some(Outcome::Refused(refusal))
+        } else if !self.rules.record("handoff-started", &site, to.name) {
+            Some(Outcome::NotSent("it could not be recorded".into()))
+        } else {
+            None
+        };
+        if let Some(outcome) = early {
+            self.record_outcome(to, &site, &outcome);
+            self.rules.push(Event::HandedOff(to, outcome));
+            return;
+        }
+        let dir = self.preset_dir(to);
+        self.spawn(move || {
+            let outcome = handoff::send(&dir, from, to, &url, program.as_deref());
+            Finished::HandedOff(to, site, outcome)
+        });
+    }
+
+    /// The profile folder of another preset, beside this one.
+    fn preset_dir(&self, preset: &Preset) -> PathBuf {
+        let profile = self.rules.profile.borrow();
+        profile
+            .dir
+            .parent()
+            .unwrap_or(Path::new(""))
+            .join(preset.name)
+    }
+
+    fn record_outcome(&self, to: &Preset, site: &str, outcome: &Outcome) {
+        let (event, detail) = match outcome {
+            Outcome::Accepted => ("handoff-accepted", String::new()),
+            Outcome::Refused(why) => ("handoff-refused", format!(": {}", why.code())),
+            Outcome::NotSent(_) => ("handoff-not-sent", String::new()),
+            Outcome::Unknown(_) => ("handoff-unknown", String::new()),
+        };
+        self.rules
+            .record(event, site, &format!("{}{detail}", to.name));
+    }
+
+    /// Opens a page another window handed over, in a new tab. Nothing opens
+    /// unless it is on record and the sender still waits for the answer.
+    pub fn receive(&self, arrival: Arrival, scale: f32) -> Option<WebView> {
+        let site = site_of(&arrival.url).unwrap_or_default();
+        let from = arrival.from.name;
+        if !self.rules.record("handoff-received", &site, from) {
+            return None;
+        }
+        if !arrival.accept() {
+            self.rules.record("handoff-expired", &site, from);
+            return None;
+        }
+        if downloads::is_download(&arrival.url) {
+            self.rules.push(Event::OfferDownload(arrival.url));
+            return None;
+        }
+        Some(self.open(arrival.url, scale))
+    }
+
+    /// Notes a decision the user made in the window.
+    pub fn record(&self, event: &str, detail: &str) -> bool {
+        self.rules.record(event, "", detail)
     }
 
     fn fetch(&self, url: Url, cookies: Option<String>) -> Fetch {
@@ -503,6 +659,9 @@ impl Engine {
             .clear_site_data(&names, StorageType::all());
         let mut profile = self.rules.profile.borrow_mut();
         profile.visits.retain(|site, _| !sites.contains(site));
+        drop(profile);
+        let count = format!("{} site(s)", sites.len());
+        self.rules.record("site-data-cleared", "", &count);
     }
 
     /// Reads or changes this preset's settings and visit times.

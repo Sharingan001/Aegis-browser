@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use aegis::downloads::Saved;
 use aegis::engine::{Config, Engine, Event};
+use aegis::handoff::{self, Outcome, Refusal};
 use aegis::preset::Preset;
 use aegis::profile::{Profile, now};
 use aegis::xray::Finding;
@@ -64,6 +65,17 @@ const SCENARIOS: &[Scenario] = &[
     ("site_xray", site_xray),
     ("session_sweeper", session_sweeper),
     ("cookies_stay_in_their_preset", cookies_stay_in_their_preset),
+    ("handoff_between_two_windows", handoff_between_two_windows),
+    (
+        "handoff_never_reaches_banking",
+        handoff_never_reaches_banking,
+    ),
+    (
+        "handoff_refuses_hostile_input",
+        handoff_refuses_hostile_input,
+    ),
+    ("handoff_needs_the_audit_log", handoff_needs_the_audit_log),
+    ("audit_log_records_blocks", audit_log_records_blocks),
 ];
 
 fn main() -> ExitCode {
@@ -270,6 +282,8 @@ struct Browser {
     notices: Vec<String>,
     downloaded: Vec<Result<Saved, String>>,
     findings: Vec<Result<Vec<Finding>, String>>,
+    received: Vec<WebView>,
+    outcomes: Vec<Outcome>,
 }
 
 /// Local names the engine resolves to this computer, so that the rules for
@@ -306,6 +320,8 @@ impl Browser {
             notices: Vec::new(),
             downloaded: Vec::new(),
             findings: Vec::new(),
+            received: Vec::new(),
+            outcomes: Vec::new(),
         };
         browser.wait("the empty tab", |b| {
             b.tab.load_status() == LoadStatus::Complete
@@ -322,6 +338,10 @@ impl Browser {
                 Event::Notice(text) => self.notices.push(text),
                 Event::Downloaded(_, result) => self.downloaded.push(result),
                 Event::Xray(_, result) => self.findings.push(result),
+                Event::Arrived(arrival) => {
+                    self.received.extend(self.engine.receive(arrival, 1.0));
+                }
+                Event::HandedOff(_, outcome) => self.outcomes.push(outcome),
                 _ => {}
             }
         }
@@ -370,9 +390,26 @@ impl Browser {
             .unwrap_or_else(|e| panic!("{script}: {e:?}"))
     }
 
+    /// The audit log as `event site detail` lines, after checking its seals.
+    fn log(&self) -> Vec<String> {
+        self.engine.with_profile(|p| {
+            p.audit.verify().unwrap();
+            p.audit
+                .entries()
+                .iter()
+                .map(|e| format!("{} {} {}", e.event, e.site, e.detail))
+                .collect()
+        })
+    }
+
     fn close(self) {
-        let Self { engine, tab, .. } = self;
-        drop(tab);
+        let Self {
+            engine,
+            tab,
+            received,
+            ..
+        } = self;
+        drop((tab, received));
         engine.close().unwrap();
     }
 }
@@ -736,4 +773,272 @@ fn cookies_stay_in_their_preset(dir: &Path) {
     };
     assert!(sent("/again"), "Standard did not keep its own cookie");
     assert!(!sent("/bank"), "Banking received Standard's cookie");
+}
+
+// ---- Hand-off and audit log ----
+
+fn preset(name: &str) -> &'static Preset {
+    Preset::startable(name).unwrap()
+}
+
+/// Asks the window of `dir` to open `url`, as Standard would, while `b` runs.
+fn send_while_running(b: &mut Browser, dir: &Path, url: &Url) -> Outcome {
+    let (dir, url) = (dir.to_owned(), url.clone());
+    let to = b.engine.preset();
+    let sending = thread::spawn(move || handoff::send(&dir, preset("standard"), to, &url, None));
+    b.wait("the sender", |_| sending.is_finished());
+    sending.join().unwrap()
+}
+
+/// Standard and Guarded as two processes, as when the user runs them.
+fn handoff_between_two_windows(dir: &Path) {
+    let stop = dir.join("stop");
+    if std::env::var_os("AEGIS_TEST_RECEIVER").is_some() {
+        let mut b = Browser::start("guarded", dir);
+        b.wait("the end of the test", |_| stop.exists());
+        assert_eq!(b.received.len(), 1);
+        assert_eq!(
+            b.log(),
+            [
+                "window-opened  guarded",
+                "handoff-received plain.test standard"
+            ]
+        );
+        b.close();
+        return;
+    }
+    let server = Server::start(|_| page("", "<title>plain</title>"));
+    let mut b = Browser::start("standard", dir);
+    let url = server.url("plain.test", "/private?token=SECRET");
+    b.engine.hand_off(preset("guarded"), url.clone(), None);
+    b.wait("the first answer", |b| !b.outcomes.is_empty());
+    assert!(matches!(b.outcomes.remove(0), Outcome::NotSent(_)));
+
+    let mut receiver = Command::new(std::env::current_exe().unwrap())
+        .args(["--scenario", "handoff_between_two_windows"])
+        .arg(dir)
+        .env("AEGIS_TEST_RECEIVER", "1")
+        .spawn()
+        .unwrap();
+    let mut tries = 0;
+    loop {
+        b.engine.hand_off(preset("guarded"), url.clone(), None);
+        b.wait("the answer", |b| !b.outcomes.is_empty());
+        tries += 1;
+        match b.outcomes.remove(0) {
+            Outcome::Accepted => break,
+            Outcome::NotSent(why) if tries < 5 => eprintln!("not up yet: {why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    b.wait("Guarded's connection", |_| !server.requests().is_empty());
+    b.settle();
+    // Guarded turned the address into HTTPS, and Standard did not load it.
+    assert!(server.requests().iter().all(|r| r == "TLS"));
+    assert_eq!(b.tab.url().unwrap().as_str(), "about:blank");
+    fs::write(&stop, "").unwrap();
+    assert!(receiver.wait().unwrap().success());
+
+    let log = b.log();
+    assert_eq!(
+        &log[..3],
+        [
+            "window-opened  standard",
+            "handoff-started plain.test guarded",
+            "handoff-not-sent plain.test guarded"
+        ]
+    );
+    assert_eq!(log.last().unwrap(), "handoff-accepted plain.test guarded");
+    for preset in ["standard", "guarded"] {
+        let text = fs::read_to_string(dir.join(preset).join("audit.jsonl")).unwrap();
+        assert!(text.contains("plain.test"));
+        assert!(!text.contains("SECRET") && !text.contains("private"));
+    }
+}
+
+fn is_listening(profile: &Path) -> bool {
+    let name = handoff::pipe_name(profile).unwrap();
+    let name = name.rsplit('\\').next().unwrap();
+    fs::read_dir(r"\\.\pipe\")
+        .unwrap()
+        .flatten()
+        .any(|pipe| pipe.file_name() == name)
+}
+
+fn handoff_never_reaches_banking(dir: &Path) {
+    if std::env::var_os("AEGIS_TEST_CONTROL").is_some() {
+        let _b = Browser::start("guarded", dir);
+        assert!(
+            is_listening(&dir.join("guarded")),
+            "the check does not work"
+        );
+        return;
+    }
+    let server = Server::start(|_| page("", "<title>plain</title>"));
+    let mut b = Browser::start("banking", dir);
+    assert!(!is_listening(&dir.join("banking")));
+    let url = server.url("plain.test", "/");
+    assert_eq!(
+        send_while_running(&mut b, &dir.join("banking"), &url),
+        Outcome::Refused(Refusal::Banking)
+    );
+    for (to, why) in [
+        ("guarded", Refusal::Direction),
+        ("standard", Refusal::Direction),
+        ("banking", Refusal::Banking),
+    ] {
+        b.engine.hand_off(preset(to), url.clone(), None);
+        b.wait("the answer", |b| !b.outcomes.is_empty());
+        assert_eq!(b.outcomes.remove(0), Outcome::Refused(why));
+    }
+    b.settle();
+    assert!(b.received.is_empty() && server.requests().is_empty());
+    assert_eq!(
+        b.log().last().unwrap(),
+        "handoff-refused plain.test banking: banking"
+    );
+    let control = Command::new(std::env::current_exe().unwrap())
+        .args(["--scenario", "handoff_never_reaches_banking"])
+        .arg(dir)
+        .env("AEGIS_TEST_CONTROL", "1")
+        .status()
+        .unwrap();
+    assert!(control.success());
+}
+
+fn frame(body: &str) -> Vec<u8> {
+    [&(body.len() as u32).to_be_bytes(), body.as_bytes()].concat()
+}
+
+fn handoff_refuses_hostile_input(dir: &Path) {
+    let server = Server::start(|_| page("", "<title>plain</title>"));
+    let mut b = Browser::start("guarded", dir);
+    let profile = dir.join("guarded");
+    let name = handoff::pipe_name(&profile).unwrap();
+    let url = server.url("plain.test", "/");
+    let open = |from: &str, to: &str, url: &str| {
+        frame(&format!(
+            r#"{{"v":2,"type":"open","from":"{from}","to":"{to}","url":"{url}"}}"#
+        ))
+    };
+
+    // Another program sends a perfect request, and hears nothing back.
+    let good = open("standard", "guarded", url.as_str());
+    let bytes: Vec<String> = good.iter().map(u8::to_string).collect();
+    let script = format!(
+        "$p = New-Object IO.Pipes.NamedPipeClientStream('.', '{}', 'InOut'); $p.Connect(5000); \
+         try {{ $b = [byte[]]({}); $p.Write($b, 0, $b.Length); if ($p.ReadByte() -ge 0) {{ exit 3 }} }} \
+         catch [IO.IOException] {{ }}; exit 7",
+        name.rsplit('\\').next().unwrap(),
+        bytes.join(",")
+    );
+    let mut other = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .spawn()
+        .unwrap();
+    b.wait("the other program", |_| other.try_wait().unwrap().is_some());
+    assert_eq!(other.wait().unwrap().code(), Some(7));
+
+    // Aegis itself, taken over, sends rubbish and forbidden requests.
+    let refused = |reason: &str| Some(format!(r#""reason":"{reason}""#));
+    for (bytes, answer) in [
+        (vec![0; 4], None),
+        (vec![0xff; 32], None),
+        (65_537u32.to_be_bytes().to_vec(), None),
+        (frame("not json"), None),
+        (frame(r#"{"v":1,"type":"open"}"#), None),
+        (frame(r#"{"v":2,"type":"shutdown"}"#), None),
+        (
+            open("standard", "guarded", "http://127.0.0.1/"),
+            refused("private-address"),
+        ),
+        (
+            open("standard", "guarded", "file:///C:/"),
+            refused("scheme"),
+        ),
+        (
+            open("guarded", "guarded", url.as_str()),
+            refused("direction"),
+        ),
+        (
+            open("standard", "banking", url.as_str()),
+            refused("wrong-window"),
+        ),
+    ] {
+        let name = name.clone();
+        let sent = bytes.clone();
+        let client = thread::spawn(move || {
+            let mut pipe = loop {
+                match fs::OpenOptions::new().read(true).write(true).open(&name) {
+                    Ok(pipe) => break pipe,
+                    Err(_) => thread::sleep(Duration::from_millis(20)),
+                }
+            };
+            let _ = pipe.write_all(&sent);
+            let mut reply = Vec::new();
+            let _ = pipe.read_to_end(&mut reply);
+            String::from_utf8_lossy(&reply).into_owned()
+        });
+        b.wait("the client", |_| client.is_finished());
+        let reply = client.join().unwrap();
+        match answer {
+            Some(reason) => assert!(reply.contains(&reason), "{reply}"),
+            None => assert_eq!(reply, "", "{bytes:?}"),
+        }
+    }
+    b.settle();
+    assert!(b.received.is_empty() && server.requests().is_empty());
+    // It still works for a proper request afterwards.
+    assert_eq!(
+        send_while_running(&mut b, &profile, &url),
+        Outcome::Accepted
+    );
+    b.wait("the connection", |_| !server.requests().is_empty());
+}
+
+fn handoff_needs_the_audit_log(dir: &Path) {
+    let server = Server::start(|_| page("", "<title>plain</title>"));
+    let mut b = Browser::start("guarded", dir);
+    let profile = dir.join("guarded");
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .open(profile.join("audit.jsonl"))
+        .unwrap();
+    log.write_all(b"{}\n").unwrap();
+    let url = server.url("plain.test", "/");
+    // The receiver cannot record it, so it opens nothing.
+    assert_eq!(
+        send_while_running(&mut b, &profile, &url),
+        Outcome::Refused(Refusal::Unavailable)
+    );
+    b.settle();
+    assert!(b.received.is_empty() && server.requests().is_empty());
+    assert!(b.notices.iter().any(|n| n.contains("audit log")));
+}
+
+fn audit_log_records_blocks(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>links</title><a id=a href='evil:run?token=SECRET'>x</a>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("links");
+    b.js("document.getElementById('a').click()");
+    b.wait("the block", |b| !b.notices.is_empty());
+    assert_eq!(
+        b.log(),
+        ["window-opened  standard", "link-blocked plain.test evil"]
+    );
+    for _ in 0..60 {
+        b.js("document.getElementById('a').click()");
+    }
+    b.wait("every block", |b| b.notices.len() == 61);
+    let log = b.log();
+    // Two minutes at most were touched, each with its own limit.
+    assert!(log.len() <= 1 + 2 * 21, "{}", log.len());
+    assert!(log.iter().any(|l| l.starts_with("entries-skipped")));
+    b.close();
 }

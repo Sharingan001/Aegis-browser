@@ -30,11 +30,13 @@ use winit::keyboard::{
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{CursorIcon, Window, WindowId};
 
+use crate::audit::Entry;
 use crate::downloads::{self, Saved};
 use crate::engine::{Config, Engine, Event, parse_address, site_of};
+use crate::handoff::{self, Outcome};
 use crate::palette::{self, Action};
-use crate::preset::Preset;
-use crate::profile::Profile;
+use crate::preset::{PRESETS, Preset};
+use crate::profile::{Profile, now};
 use crate::xray::{Finding, Severity};
 
 const MAX_TABS: usize = 50;
@@ -73,6 +75,15 @@ enum Panel {
     Offer {
         url: Url,
     },
+    HandOff {
+        url: Url,
+    },
+    Presets,
+    Audit {
+        check: Result<(), String>,
+        newest: Vec<Entry>,
+        total: usize,
+    },
     Dialog {
         origin: String,
         dialog: SimpleDialog,
@@ -101,6 +112,9 @@ enum Do {
     Forget(usize),
     SetCleaner(bool),
     SetSweepDays(u32),
+    HandOff(&'static Preset, Url),
+    OpenPreset(&'static Preset),
+    WipeLog,
     Accept,
     Dismiss,
     ClearNotice,
@@ -323,6 +337,19 @@ impl Browser {
         self.focus_address = focus_address;
     }
 
+    /// Adds a page from another window. It takes the place of an unused tab.
+    fn add_arrived(&mut self, webview: WebView) {
+        let unused = self.tabs.len() == 1
+            && !self.editing
+            && self
+                .tab()
+                .is_some_and(|t| t.url().is_none_or(|u| u.as_str() == "about:blank"));
+        self.add_tab(webview, false);
+        if unused {
+            self.close_tab(0);
+        }
+    }
+
     fn show_tab(&mut self, index: usize) {
         self.active = index.min(self.tabs.len().saturating_sub(1));
         for (i, tab) in self.tabs.iter().enumerate() {
@@ -433,6 +460,31 @@ impl Browser {
                     if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
                         d.result = Some(result);
                     }
+                }
+                Event::Arrived(arrival) => {
+                    // Dropping it tells the other window that nothing opened.
+                    if self.tabs.len() < MAX_TABS {
+                        let from = arrival.from.label;
+                        let scale = self.window.scale_factor() as f32;
+                        if let Some(webview) = self.engine().receive(arrival, scale) {
+                            self.add_arrived(webview);
+                            self.notice = Some(format!("Opened a page from your {from} window."));
+                        }
+                        self.window.focus_window();
+                    }
+                }
+                Event::HandedOff(to, outcome) => {
+                    let to = to.label;
+                    self.notice = Some(match outcome {
+                        Outcome::Accepted => format!("The page is open in your {to} window."),
+                        Outcome::Refused(why) => format!("Not opened in {to}. {}", why.message()),
+                        Outcome::NotSent(why) => {
+                            format!("Not opened in {to}. The address was not sent: {why}.")
+                        }
+                        Outcome::Unknown(why) => format!(
+                            "It is not known whether {to} opened the page ({why}). Look at that window."
+                        ),
+                    });
                 }
                 Event::Xray(url, findings) => {
                     if let Some(Panel::Xray { url: shown, result }) = &mut self.panel
@@ -736,6 +788,10 @@ impl Browser {
                     result: Some(Ok(saved)),
                     ..
                 }) = self.downloads.iter_mut().find(|d| d.id == id)
+                    && self
+                        .engine
+                        .as_ref()
+                        .is_some_and(|e| e.record("download-kept-anyway", ""))
                 {
                     match downloads::release(&saved.path) {
                         Ok(path) => {
@@ -747,7 +803,38 @@ impl Browser {
                 }
             }
             Do::Forget(id) => self.downloads.retain(|d| d.id != id),
-            Do::SetCleaner(on) => self.change_settings(|p| p.settings.link_cleaner = on),
+            Do::SetCleaner(on) => {
+                let detail = if on {
+                    "Link Cleaner on"
+                } else {
+                    "Link Cleaner off"
+                };
+                if self.engine().record("setting-changed", detail) {
+                    self.change_settings(|p| p.settings.link_cleaner = on);
+                }
+            }
+            Do::HandOff(to, url) => {
+                self.panel = None;
+                self.notice = Some(format!("Opening the page in {}...", to.label));
+                let program = std::env::current_exe().ok();
+                self.engine().hand_off(to, url, program);
+                self.next_question();
+            }
+            Do::OpenPreset(preset) => {
+                self.panel = None;
+                let started =
+                    std::env::current_exe().and_then(|program| handoff::start(&program, preset));
+                self.notice = started
+                    .err()
+                    .map(|e| format!("Could not open {}: {e}", preset.label));
+                self.next_question();
+            }
+            Do::WipeLog => {
+                if let Err(e) = self.engine().with_profile(|p| p.audit.wipe()) {
+                    self.notice = Some(format!("Could not clear the whole audit log: {e}"));
+                }
+                self.panel = Some(self.audit_panel());
+            }
             Do::SetSweepDays(days) => self.change_settings(|p| p.settings.sweep_after_days = days),
             Do::Accept | Do::Dismiss => {
                 let accept = matches!(action, Do::Accept);
@@ -776,6 +863,14 @@ impl Browser {
         }
     }
 
+    fn audit_panel(&self) -> Panel {
+        self.engine().with_profile(|p| Panel::Audit {
+            check: p.audit.verify(),
+            newest: p.audit.entries().iter().rev().take(200).cloned().collect(),
+            total: p.audit.entries().len(),
+        })
+    }
+
     fn run_command(&mut self, action: Action) {
         let url = self
             .tab()
@@ -787,6 +882,8 @@ impl Browser {
                 None
             }
             (Action::Posture, _) => Some(Panel::Posture),
+            (Action::OpenPreset, _) => Some(Panel::Presets),
+            (Action::AuditLog, _) => Some(self.audit_panel()),
             (Action::SweepSites, _) => Some(Panel::Sweep {
                 sites: self.engine().sweep_preview(),
             }),
@@ -816,6 +913,7 @@ impl Browser {
                 Some(Panel::Xray { url, result: None })
             }
             (Action::DownloadAddress, Some(url)) => Some(Panel::Offer { url }),
+            (Action::OpenStricter, Some(url)) => Some(Panel::HandOff { url }),
         };
         self.next_question();
     }
@@ -924,6 +1022,15 @@ fn tab_label(tab: &WebView) -> Option<String> {
                 .filter(|u| u.as_str() != "about:blank")
                 .map(String::from)
         })
+}
+
+fn ago(seconds: u64) -> String {
+    match seconds {
+        0..60 => "just now".into(),
+        60..3_600 => format!("{} min ago", seconds / 60),
+        3_600..86_400 => format!("{} h ago", seconds / 3_600),
+        _ => format!("{} days ago", seconds / 86_400),
+    }
 }
 
 fn shorten(text: &str, limit: usize) -> String {
@@ -1172,7 +1279,7 @@ impl View<'_> {
                 if !field.has_focus() {
                     field.request_focus();
                 }
-                let found = palette::search(query, self.preset.has_modules());
+                let found = palette::search(query, self.preset);
                 for (index, command) in found.iter().enumerate() {
                     let row = ui
                         .selectable_label(index == 0, command.title)
@@ -1285,6 +1392,72 @@ impl View<'_> {
                     Some(("Download", Do::Download(url.clone()))),
                     "Cancel",
                 );
+            }
+            Panel::HandOff { url } => {
+                ui.label(format!(
+                    "Open this page of {} in a stricter window?",
+                    site_of(url).unwrap_or_default()
+                ));
+                ui.label("The full address goes there. Your sign-in and what you typed stay here.");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    for preset in self.preset.stricter() {
+                        if ui.button(format!("Open in {}", preset.label)).clicked() {
+                            actions.push(Do::HandOff(preset, url.clone()));
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        actions.push(Do::Dismiss);
+                    }
+                });
+            }
+            Panel::Presets => {
+                ui.label("Open a separate window. It has its own cookies and settings.");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    for preset in PRESETS {
+                        if preset.blocked.is_none()
+                            && preset != self.preset
+                            && ui.button(preset.label).clicked()
+                        {
+                            actions.push(Do::OpenPreset(preset));
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        actions.push(Do::Dismiss);
+                    }
+                });
+            }
+            Panel::Audit {
+                check,
+                newest,
+                total,
+            } => {
+                ui.heading(format!("Audit log of {}", self.preset.label));
+                match check {
+                    Ok(()) => ui.label(format!(
+                        "{total} entries. No entry was changed or removed. It holds site names, never full addresses."
+                    )),
+                    Err(e) => ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        format!("The log failed its check: {e}."),
+                    ),
+                };
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for entry in newest.iter() {
+                            ui.label(format!(
+                                "{}  {}  {}  {}",
+                                ago(now().saturating_sub(entry.time)),
+                                entry.event.replace('-', " "),
+                                entry.site,
+                                entry.detail
+                            ));
+                        }
+                    });
+                buttons(ui, actions, Some(("Clear log", Do::WipeLog)), "Close");
             }
             Panel::Dialog { origin, dialog } => {
                 ui.strong(format!("{origin} says:"));
