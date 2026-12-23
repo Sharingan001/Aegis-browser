@@ -1,7 +1,11 @@
 # Aegis Browser: project rules (read first, every session)
 
-Project: "Aegis Browser", a desktop browser on Gecko (Firefox ESR base) with multi-level
-security, isolated Cells, phishing protection, and modules.
+Project: "Aegis Browser", our own desktop browser for Windows, written in Rust on the
+Servo engine (decision D-025), with multi-level security, isolated Cells, phishing
+protection, and modules. It is not based on Firefox.
+Phases, what is enforced, and known limits: docs/WINDOWS_PORT.md.
+The older Linux version (Python and shell, configures Firefox ESR) is reference only.
+Where the spec describes Firefox or Gecko, D-025 wins.
 Spec: docs/spec/INDEX.md lists one file per Part of the master blueprint. Read only the
 Parts the current phase needs (see docs/PHASE_READING.md). Full text: docs/MASTER.md.
 Prototype code and tests: prototypes/ (run: python3 -m unittest test_aegis).
@@ -9,8 +13,9 @@ Prototype code and tests: prototypes/ (run: python3 -m unittest test_aegis).
 ## Hard constraints
 1. No Chromium, Blink, Electron, CEF, or Chromium WebView.
 2. No custom browser engine, TLS, cryptography, or password vault.
-3. Order of preference: enterprise policies/locked prefs -> built-in WebExtensions ->
-   chrome UI -> engine patches (numbered in upstream/patches/, each with reason + test).
+3. Order of preference: Servo preferences -> Servo's embedding API -> built-in Rust
+   modules and Aegis UI -> engine patches (numbered in upstream/patches/, each with
+   reason + test). Servo is used unmodified today.
 4. Web content is untrusted; never expose privileged APIs to it. Services consume
    structured events only.
 5. Fail closed. Never silently fall back (especially in Tor mode).
@@ -21,7 +26,8 @@ Prototype code and tests: prototypes/ (run: python3 -m unittest test_aegis).
 10. Warnings and trust indicators live in Aegis chrome, never in page space.
 11. No exploit, attack, evasion, or malware functionality. Lab modules observe, scope, document.
 12. Never browse live phishing/malicious sites to test. Use offline datasets, local mock pages.
-13. Verify every Firefox pref/policy/API name against the pinned ESR version; mark VERIFY.
+13. Verify every Servo preference/API name and behavior against the pinned version's
+    source; mark VERIFY.
 
 ## Working rules
 - One phase per session. Start by stating the goal, files to change, open questions.
@@ -34,15 +40,20 @@ Prototype code and tests: prototypes/ (run: python3 -m unittest test_aegis).
 - End every step with: what you did, files changed, tests + results, not tested, decisions
   needed, next step.
 
-## Pinned ESR version
-Firefox ESR **153.5.1** (confirmed 2026-10-23 from https://www.mozilla.org/en-US/firefox/organizations/all/)
-All VERIFY items are checked against this version.
+## Pinned engine version
+Servo **0.9.0** (exact version in Cargo.toml). All VERIFY items for the Windows browser
+are checked against this version. Re-run every check before changing it.
 
-## Fast-path setup (Phase 0)
-- Firefox ESR tarball extracted to `firefox-esr/` (NOT installed system-wide).
-- Profile launched with: `firefox-esr/firefox -profile profiles/aegis-fastpath --no-remote`
-- Policies file: `firefox-esr/distribution/policies.json`
-- Autoconfig: `firefox-esr/defaults/pref/autoconfig.js` + `firefox-esr/aegis.cfg`
+## Build and test (Windows)
+- Code: `src/`. Tests against the running engine: `tests/live.rs`.
+- Set `CARGO_TARGET_DIR` to a short path first, or linking can fail with LNK1104.
+- Build: `cargo build --release`. Run: `aegis.exe [standard|guarded|banking] [address]`.
+- Checks: `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`,
+  `cargo test --release`.
+- Tests use servers on this computer only.
+
+## Linux reference version
+- Pinned to Firefox ESR **153.5.1**, extracted to `firefox-esr/` (NOT installed system-wide).
 - Do NOT replace or modify system Firefox 156.
 
 ## Output format (every step)
