@@ -8,10 +8,11 @@ Work goes one phase at a time, and a phase is done when its checks pass on Windo
 
 - **Ours:** everything in `src/`: the window, presets, Link Cleaner, Download
   Inspector, Site X-ray, Session Sweeper, Command Palette, downloads, hand-off between
-  windows and the audit log.
+  windows, the audit log, Link Guard and the Trust Ledger.
 - **The engine is [Servo](https://servo.org) 0.9.0**, an independent engine written
-  in Rust. It is used unmodified, as a library. It draws pages and runs their code.
-- **Tor connections are made by Arti 0.49.0**, the Tor Project's own Rust version, also
+  in Rust. It is used as a library, with one changed line (D-035). It draws pages and
+  runs their code.
+- **Tor connections are made by Arti 0.49.0**, the Tor Project's own Rust version,
   used unmodified. Two helper libraries are changed copies: one so that Servo and Arti
   compile together (D-031), one so that pages can run in a sandbox (D-032).
 - **Servo runs JavaScript with SpiderMonkey**, a C++ component made by Mozilla. No
@@ -30,7 +31,7 @@ removed in phase 3 (decision D-026) and from the Git history in phase 4 (D-029).
 | **3. Several presets at once** (done) | Link hand-off between windows, with Banking receiving none; audit log | The Python launcher's tests have passing Rust versions |
 | **4. Network** (done) | Encrypted DNS; Tor with fail-closed start and stop | Leak tests pass with real Tor |
 | **5. Isolation** (done) | Page code in a Windows sandbox; Cells; disposable profiles | A page process cannot read the user's files; no data crosses Cells |
-| **6. Link Guard and Trust Ledger** | Phishing checks and explained decisions | Each rule is tested; false positives are measured |
+| **6. Link Guard and Trust Ledger** (done) | Phishing checks and explained decisions | Each rule is tested; false positives are measured |
 | **7. Release** | Installer, signed updates, license file | Clean-machine install works; outside security review is done |
 
 ## What phase 2 enforces
@@ -136,9 +137,81 @@ recognise the browser. Memory that Windows moves to disk, and files you save, ar
 There is no button to delete a Cell or change its name yet: close it and delete its folder in
 `%LOCALAPPDATA%\Aegis\browser`.
 
+## What phase 6 enforces: Link Guard
+
+In every preset, Aegis looks for signs of phishing on this computer only (`src/linkguard.rs`).
+It asks no service about the sites you open. Pages on this computer or a private network
+are left alone.
+
+**Before a page is requested**, its address is checked, whether it was typed, clicked, opened
+by a script or a new tab, handed over, or reached through a redirect. Not even its name is
+looked up before the check.
+
+| Points together | What happens |
+|---|---|
+| 0 to 1 | Nothing. That does not mean the site is safe |
+| 2 to 4 | "Warning signs" beside the address, with the reasons |
+| 5 to 9 | The page is not requested. You can go on, use a disposable Cell, or turn off cautions for the site |
+| 10 or more | The same, but going on takes an extra step, and cautions cannot be turned off there |
+
+| Sign in the address | Points |
+|---|---|
+| Not encrypted; and it was on an earlier visit | 2; 5 more |
+| Text before `@` that looks like the site | 5 |
+| Only a number instead of a name; an unusual port | 3; 1 |
+| A link shortener; a link that can send you on; very long; many parts | 2; 1; 1; 1 |
+| Letters of different alphabets, or another alphabet that looks Latin | 6 |
+| A famous address inside another one (`paypal.com.login.example`) | 8 |
+| Written to look like a famous name (`paypa1`, `rnicrosoft`) | 8 |
+| A famous name with words such as "login" (`paypal-login.example`) | 6 |
+| One letter away from a famous name of 8 or more letters | 5 |
+| A famous name on another site | 3 |
+| Looks like a site you have visited | 5 |
+| The text of the link names another site | 4 |
+
+**On an open page**, more signs can be added:
+
+| Sign | Points |
+|---|---|
+| A password field gets the keyboard on an unencrypted page | 10 |
+| The same after wording that is typical of scams; on a site that is new to you | 3; 2 |
+| The wording itself (prizes, threats, KYC, "press Windows + R") | 1 to 4, so it never stops a page alone |
+| A form sends a password to another site. It is stopped before it leaves | 6 |
+
+- While a warning about the open page is on screen, nothing you type reaches the page.
+- **Commands for the clipboard** (PowerShell, `mshta`, `curl ... | sh` and similar) are held
+  back until you have seen them. This also asks when you copy such a command yourself.
+- A page that is written into the link itself (`data:`) does not open.
+
+**Measured false alarms:** of 166,958 names of real sites (the encryption list that Servo
+ships), 5 are stopped, and some of those may not be harmless. More than 10 fail a test. This
+measures names only: whole addresses, page texts and unencrypted sites would give more.
+
+## What phase 6 enforces: Trust Ledger
+
+- When an open page reaches 5 points, or you go on to a blocked page, Aegis raises the site.
+  From the next page on, any sign of 2 points or more stops there and asks.
+- Only you can lower it, under "View Warning Signs and Trust Ledger" in the Command Palette.
+  Every raised site is listed with its reasons. A lowered site is raised again in the same
+  session only by a warning of 10 points or more.
+- "Never raise or caution here" does what it says, but blocks still show.
+- Each decision is in the audit log with the names of the rules, never the address.
+- The ledger is kept for each Cell (`ledger.json`). Research (Tor) and disposable Cells keep
+  it in memory only.
+
+**What Link Guard does not do:**
+
+- It does not know which sites are fraudulent. A new name without any of these signs shows
+  nothing. How much phishing it finds was not measured: that needs a list of real cases.
+- The list of famous names is short (36), and the wording is English only.
+- A page can hide its text and links from the check, or draw a password field that is not one.
+- Frames inside a page are not checked, and scripts can send away what you typed.
+- Fake windows, OAuth and device-code tricks, passkeys and full-screen tricks are not looked
+  for. There is no online list of known fraud.
+
 ## Compared with the design
 
-Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13). The phases here are the
+Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13; Part 7 again in phase 6). The phases here are the
 Windows ones; the roadmap in Part 13 numbers them differently.
 
 | Design | State |
@@ -153,7 +226,10 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 | Audit log (Flight Recorder) | Done, with fewer events than designed |
 | Cells: storage, settings, log, downloads, name and color | Done, as windows instead of tabs side by side |
 | Rules that send a site to its Cell, Anchored Cells, Scope Guard, Detonation Cell | Not built |
-| Link Guard, Trust Ledger | Phase 6 |
+| Link Guard: address, link, wording, password and clipboard checks | Done |
+| Link Guard: known-fraud lists, sign-in and window tricks, other languages | Not built |
+| Trust Ledger | Done, with one effect: a raised site is asked about at any sign. Raising a whole site to S2 or S3 is not possible, because the engine has these settings for the whole window |
+| Watching what scripts do (tripwires) | Not built |
 | Signed updates, outside review | Phase 7 |
 
 ## Known limits
@@ -171,6 +247,10 @@ Windows ones; the roadmap in Part 13 numbers them differently.
   copy of the whole folder. When the log passes 2 MB it continues in a new file at the
   next start, and only one older file is kept.
 - The log does not show refused unencrypted pages, because Servo does not report them.
+- A stopped page leaves the tab on the page it showed. Tabs therefore start with an empty page,
+  which "Back" can reach.
+- "Encrypted to" names the site of the address, also on an error page that connected to nothing.
+- Continuing past a caution on a stopped form keeps what you typed, but you must send it again.
 - Pages can cause at most 20 log entries a minute; the log says when some were skipped.
 - **Research (Tor) is not Tor Browser.** It hides the IP address, but sites can tell this
   browser from others and may recognise it again. A tracker used by two sites sees the

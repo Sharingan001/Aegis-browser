@@ -932,3 +932,35 @@ Cells (a second place that could mix them).
 
 **Not built:** Anchored Cells, rules that send a site to its Cell, the Lab Cell (Scope Guard)
 and the Detonation Cell; also deleting a Cell and changing its name in the window.
+
+## D-035 — 2026-12-23 — Link Guard, the Trust Ledger, and one changed line in Servo
+
+**Decision:** readable rules give points, and the sum decides between nothing, a mark, a
+question and a block (`src/linkguard.rs`). The check runs in the engine's callback for every
+request of a page, so no way of opening one passes it by. A stopped request is answered with
+status 204, which makes Servo stay on the page it shows. A tab without any page would stop
+working after that, so every tab starts with an empty one.
+
+**A changed copy of `servo-net` 0.9.0** (`vendor/servo-net`, engine patch 1): after a redirect
+Servo told the browser the first address, not the next one. A harmless link could therefore
+lead anywhere unchecked. One line is changed; tests were removed.
+Test: `link_guard_follows_every_way_in`, which fails without the change.
+
+**Differences from the prototype and the design (Part 7):**
+- The points were set again. "Block" starts at 10 instead of 12, because an unencrypted page
+  that asks for a password must reach it alone.
+- Wording counts at most 4 points, because articles about scams use the same words.
+- Famous names count alone, with words about accounts, or when imitated. The prototype gave 5
+  points to every name that contained one.
+- The Trust Ledger has one effect: on a raised site Link Guard asks at any sign, which covers
+  "HTTP needs an explicit click" of S2. Everything else in S2 and S3 is set for the whole engine.
+- The user can turn off cautions and raising for a site together, with one choice. Blocks stay.
+- The first-visit, downgrade and earlier-warning signals are used. Certificate problems cannot be
+  passed anyway. Third-party counts and long redirect chains are not used: ordinary sites have
+  both.
+
+**Alternatives:** checking redirects in the relay (it cannot tell a page from a picture, or see
+encrypted addresses); checking after the page opened (too late); a machine-learned score (cannot
+be explained); an online list (tells someone which sites you open).
+
+**Not built:** see "What Link Guard does not do" in WINDOWS_PORT.md.

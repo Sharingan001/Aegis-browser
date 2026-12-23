@@ -13,11 +13,11 @@ use egui::{Align, Color32, Key as EguiKey, Layout, RichText, TextEdit, Ui};
 use egui_glow::EguiGlow;
 use euclid::{Point2D, Rect, Size2D};
 use servo::{
-    Code, Cursor, DevicePoint, EmbedderControl, InputEvent, Key, KeyState, KeyboardEvent,
-    LoadStatus, Location, Modifiers, MouseButton as PageButton, MouseButtonAction,
-    MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, NamedKey, OffscreenRenderingContext,
-    PermissionRequest, RenderingContext, SelectElement, SelectElementOptionOrOptgroup,
-    SimpleDialog, WebView, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
+    Code, Cursor, DevicePoint, EmbedderControl, InputEvent, Key, KeyState, KeyboardEvent, Location,
+    Modifiers, MouseButton as PageButton, MouseButtonAction, MouseButtonEvent,
+    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, OffscreenRenderingContext, PermissionRequest,
+    RenderingContext, SelectElement, SelectElementOptionOrOptgroup, SimpleDialog, WebView,
+    WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -33,8 +33,10 @@ use winit::window::{CursorIcon, Window, WindowId};
 use crate::audit::Entry;
 use crate::cell::{self, Cell, Kind};
 use crate::downloads::{self, Saved};
-use crate::engine::{Config, Engine, Event, parse_address, site_of};
+use crate::engine::{Config, Engine, Event, Warning, parse_address, site_of};
 use crate::handoff::{self, Outcome};
+use crate::ledger::{Change, Site};
+use crate::linkguard::{Finding as Sign, Level, level};
 use crate::palette::{self, Action};
 use crate::preset::{PRESETS, Preset};
 use crate::profile::{Profile, now};
@@ -75,6 +77,22 @@ enum Panel {
     },
     Offer {
         url: Url,
+        signs: Vec<Sign>,
+    },
+    Guard {
+        warning: Warning,
+        /// The extra step before going on to a blocked page.
+        sure: bool,
+    },
+    Command {
+        origin: String,
+        text: String,
+        sign: Sign,
+    },
+    Trust {
+        site: String,
+        signs: Vec<Sign>,
+        sites: Vec<(String, Site)>,
     },
     HandOff {
         url: Url,
@@ -121,6 +139,9 @@ enum Do {
     /// Opens the window with this id.
     OpenCell(String),
     SetColor(usize),
+    /// Goes on in spite of a warning, and may turn off cautions for the site.
+    Proceed(bool),
+    Trust(String, Change),
     WipeLog,
     Accept,
     Dismiss,
@@ -371,7 +392,7 @@ impl Browser {
             }
         }
         self.editing = false;
-        self.page_has_keys = true;
+        self.page_has_keys = !self.is_warned();
         self.fit_page();
         self.window.request_redraw();
     }
@@ -379,7 +400,8 @@ impl Browser {
     fn close_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
             let tab = self.tabs.remove(index);
-            self.engine().forget(&tab);
+            self.engine().closed(&tab);
+            self.drop_warning(&tab);
             let next = if index < self.active {
                 self.active - 1
             } else {
@@ -419,6 +441,56 @@ impl Browser {
         self.next_question();
     }
 
+    /// Whether a warning about the page in front is on screen. Until it is
+    /// answered, nothing typed reaches the page.
+    fn is_warned(&self) -> bool {
+        matches!(&self.panel, Some(Panel::Guard { warning, .. }) if self.tab() == Some(&warning.webview))
+    }
+
+    /// Shows a warning before any other question. One that is there already stays,
+    /// unless the new one is stronger, so no page can swap it under the pointer.
+    fn warn(&mut self, warning: Warning) {
+        let same = |p: &Panel| matches!(p, Panel::Guard { warning: w, .. } if w.webview == warning.webview);
+        let weaker =
+            |p: &Panel| matches!(p, Panel::Guard { warning: w, .. } if w.level < warning.level);
+        if let Some(there) = self.panel.iter().chain(&self.waiting).find(|p| same(p)) {
+            if !weaker(there) {
+                return;
+            }
+            let tab = warning.webview.clone();
+            self.drop_warning(&tab);
+        }
+        let panel = Panel::Guard {
+            warning,
+            sure: false,
+        };
+        match &self.panel {
+            Some(Panel::Guard { .. }) => self.waiting.push_front(panel),
+            _ => self.waiting.extend(self.panel.replace(panel)),
+        }
+        if self.is_warned() {
+            self.page_has_keys = false;
+        }
+        self.window.request_redraw();
+    }
+
+    /// Forgets a warning about `tab`, because the user went elsewhere.
+    fn drop_warning(&mut self, tab: &WebView) {
+        let about =
+            |p: &Panel| matches!(p, Panel::Guard { warning, .. } if warning.webview == *tab);
+        self.waiting.retain(|p| !about(p));
+        if self.panel.as_ref().is_some_and(about) {
+            self.panel = None;
+            self.next_question();
+        }
+    }
+
+    fn drop_own_warning(&mut self) {
+        if let Some(tab) = self.tab().cloned() {
+            self.drop_warning(&tab);
+        }
+    }
+
     fn next_question(&mut self) {
         if self.panel.is_none() {
             self.panel = self.waiting.pop_front();
@@ -442,7 +514,16 @@ impl Browser {
                         self.close_tab(index);
                     }
                 }
-                Event::OfferDownload(url) => self.ask(Panel::Offer { url }),
+                Event::OfferDownload(url) => {
+                    let signs = self.engine().check(&url);
+                    self.ask(Panel::Offer { url, signs });
+                }
+                Event::Warning(warning) => self.warn(warning),
+                Event::Command(webview, text, sign) => self.ask(Panel::Command {
+                    origin: origin_of(&webview),
+                    text,
+                    sign,
+                }),
                 Event::Permission(webview, request) => {
                     self.ask(Panel::Permission {
                         origin: origin_of(&webview),
@@ -624,7 +705,7 @@ impl Browser {
                     _ => {}
                 }
                 if pressed {
-                    self.page_has_keys = self.over_page();
+                    self.page_has_keys = self.over_page() && !self.is_warned();
                 }
                 if self.over_page() {
                     let button = match button {
@@ -742,7 +823,9 @@ impl Browser {
                 let banking = self.engine().preset().is_banking();
                 match (parse_address(&text, !banking), self.tab()) {
                     (Some(url), Some(tab)) => {
-                        self.engine().navigate(tab, url);
+                        let tab = tab.clone();
+                        self.drop_warning(&tab);
+                        self.engine().navigate(&tab, url);
                         self.editing = false;
                         self.page_has_keys = true;
                     }
@@ -750,16 +833,19 @@ impl Browser {
                 }
             }
             Do::Back => {
+                self.drop_own_warning();
                 if let Some(tab) = self.tab().filter(|t| t.can_go_back()) {
                     tab.go_back(1);
                 }
             }
             Do::Forward => {
+                self.drop_own_warning();
                 if let Some(tab) = self.tab().filter(|t| t.can_go_forward()) {
                     tab.go_forward(1);
                 }
             }
             Do::Reload => {
+                self.drop_own_warning();
                 if let Some(tab) = self.tab() {
                     tab.reload();
                 }
@@ -843,6 +929,26 @@ impl Browser {
                 }
             }
             Do::SetColor(color) => self.change_settings(|p| p.settings.cell_color = color),
+            Do::Proceed(quiet) => {
+                if let Some(Panel::Guard { warning, .. }) = self.panel.take() {
+                    let site = site_of(&warning.url).unwrap_or_default();
+                    if self.engine().proceed(&warning) {
+                        if quiet {
+                            self.change_trust(&site, Change::Quiet);
+                        }
+                        if warning.form {
+                            self.notice =
+                                Some("Nothing was sent. Send the form again to go on.".into());
+                        }
+                    }
+                }
+                self.page_has_keys = true;
+                self.next_question();
+            }
+            Do::Trust(site, change) => {
+                self.change_trust(&site, change);
+                self.panel = Some(self.trust_panel());
+            }
             Do::WipeLog => {
                 if let Err(e) = self.engine().with_profile(|p| p.audit.wipe()) {
                     self.notice = Some(format!("Could not clear the whole audit log: {e}"));
@@ -853,6 +959,12 @@ impl Browser {
             Do::Accept | Do::Dismiss => {
                 let accept = matches!(action, Do::Accept);
                 match self.panel.take() {
+                    // Closing the warning leaves the page. Before it opened, there is nothing to leave.
+                    Some(Panel::Guard { warning, .. }) if warning.open => {
+                        let blank = Url::parse("about:blank").expect("about:blank is valid");
+                        self.engine().navigate(&warning.webview, blank);
+                    }
+                    Some(Panel::Command { text, .. }) if accept => self.engine().copy(text),
                     Some(Panel::Dialog { dialog, .. }) if accept => dialog.confirm(),
                     Some(Panel::Dialog { dialog, .. }) => dialog.dismiss(),
                     Some(Panel::Permission { request, .. }) if accept => request.allow(),
@@ -874,6 +986,29 @@ impl Browser {
         });
         if let Err(e) = saved {
             self.notice = Some(format!("Could not save settings: {e}"));
+        }
+    }
+
+    fn change_trust(&mut self, site: &str, change: Change) {
+        if let Err(e) = self.engine().change_trust(site, change) {
+            self.notice = Some(format!("Could not save the Trust Ledger: {e}"));
+        }
+    }
+
+    fn trust_panel(&self) -> Panel {
+        let tab = self.tab();
+        Panel::Trust {
+            site: tab
+                .and_then(WebView::url)
+                .and_then(|u| site_of(&u))
+                .unwrap_or_default(),
+            signs: tab.map_or(Vec::new(), |t| self.engine().signs(t)),
+            sites: self.engine().with_profile(|p| {
+                let sites = p.ledger.sites.iter();
+                sites
+                    .map(|(name, site)| (name.clone(), site.clone()))
+                    .collect()
+            }),
         }
     }
 
@@ -900,6 +1035,7 @@ impl Browser {
                 named: cell::named(&self.engine().base()),
                 name: String::new(),
             }),
+            (Action::Trust, _) => Some(self.trust_panel()),
             (Action::AuditLog, _) => Some(self.audit_panel()),
             (Action::SweepSites, _) => Some(Panel::Sweep {
                 sites: self.engine().sweep_preview(),
@@ -929,7 +1065,10 @@ impl Browser {
                 self.engine().xray(url.clone());
                 Some(Panel::Xray { url, result: None })
             }
-            (Action::DownloadAddress, Some(url)) => Some(Panel::Offer { url }),
+            (Action::DownloadAddress, Some(url)) => Some(Panel::Offer {
+                signs: self.engine().check(&url),
+                url,
+            }),
             (Action::HandOver, Some(url)) => Some(Panel::HandOff {
                 url,
                 targets: self.engine().cell().targets(&self.engine().base()),
@@ -957,7 +1096,12 @@ impl Browser {
         let blit = self.page_context.render_to_parent_callback().map(Arc::new);
         // `run` borrows the interface, so the rest of the browser is lent apart.
         let cell = self.engine().cell().clone();
+        let signs = self.tab().map_or(Vec::new(), |t| self.engine().signs(t));
+        let site = self.tab().and_then(WebView::url).and_then(|u| site_of(&u));
         let mut view = View {
+            has_signs: level(&signs, false) >= Level::Notice,
+            loading: self.tab().is_some_and(|t| self.engine().is_loading(t)),
+            raised: site.is_some_and(|s| self.engine().with_profile(|p| p.ledger.is_raised(&s))),
             preset: cell.preset,
             cell,
             settings: self.engine().with_profile(|p| p.settings.clone()),
@@ -1063,6 +1207,9 @@ struct View<'a> {
     preset: &'static Preset,
     cell: Cell,
     settings: crate::profile::Settings,
+    has_signs: bool,
+    raised: bool,
+    loading: bool,
     tabs: &'a [WebView],
     active: usize,
     address: &'a mut String,
@@ -1173,12 +1320,6 @@ impl View<'_> {
             let tab = self.tabs.get(self.active);
             let back = tab.is_some_and(WebView::can_go_back);
             let forward = tab.is_some_and(WebView::can_go_forward);
-            let loading = tab.is_some_and(|t| {
-                matches!(
-                    t.load_status(),
-                    LoadStatus::Started | LoadStatus::HeadParsed
-                )
-            });
             if ui.add_enabled(back, egui::Button::new("Back")).clicked() {
                 self.actions.push(Do::Back);
             }
@@ -1205,19 +1346,34 @@ impl View<'_> {
             let transport = tab
                 .and_then(WebView::url)
                 .and_then(|url| match url.scheme() {
-                    "https" => Some("Encrypted"),
-                    "http" if downloads::is_onion(&url) => Some("Encrypted by Tor"),
-                    "http" if downloads::may_connect(&url, true) => Some("This computer"),
-                    "http" => Some("Not encrypted"),
+                    "https" => Some(format!(
+                        "Encrypted to {}",
+                        site_of(&url).unwrap_or_default()
+                    )),
+                    "http" if downloads::is_onion(&url) => Some("Encrypted by Tor".into()),
+                    "http" if downloads::may_connect(&url, true) => Some("This computer".into()),
+                    "http" => Some("Not encrypted".into()),
                     _ => None,
                 });
             if let Some(transport) = transport {
+                let plain = transport == "Not encrypted";
                 let text = RichText::new(transport).small();
-                ui.label(if transport == "Not encrypted" {
+                ui.label(if plain {
                     text.color(ui.visuals().warn_fg_color)
                 } else {
                     text
                 });
+            }
+            let mark = match (self.has_signs, self.raised) {
+                (true, _) => "Warning signs",
+                (false, true) => "Protection raised",
+                _ => "",
+            };
+            if !mark.is_empty() {
+                let text = RichText::new(mark).color(ui.visuals().warn_fg_color);
+                if ui.button(text).on_hover_text("See why").clicked() {
+                    self.actions.push(Do::Run(Action::Trust));
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Commands").on_hover_text("Ctrl+Alt+P").clicked() {
@@ -1228,7 +1384,7 @@ impl View<'_> {
                         });
                     }
                 }
-                if loading {
+                if self.loading {
                     ui.spinner();
                 }
                 let hint = if self.preset.is_banking() {
@@ -1442,12 +1598,131 @@ impl View<'_> {
                     "Cancel",
                 );
             }
-            Panel::Offer { url } => {
+            Panel::Guard { warning, sure } => {
+                let site = site_of(&warning.url).unwrap_or_default();
+                let block = warning.level == Level::Block;
+                ui.heading(match (warning.open, block) {
+                    (false, false) => format!("Look twice before opening {site}"),
+                    (false, true) => format!("Aegis stopped {site}"),
+                    (true, false) => format!("Be careful on {site}"),
+                    (true, true) => format!("Do not type anything on {site}"),
+                });
+                ui.label(shorten(warning.url.as_str(), 160));
+                ui.add_space(6.0);
+                sign_list(ui, &warning.signs);
+                ui.add_space(6.0);
+                ui.label(match (warning.open, warning.form) {
+                    (true, _) => "The page is open. These signs do not prove that it is a fraud.",
+                    (_, true) => {
+                        "What you typed was not sent. These signs do not prove that it is a fraud."
+                    }
+                    _ => {
+                        "This page was not requested. These signs do not prove that it is a fraud."
+                    }
+                });
+                if block {
+                    ui.checkbox(sure, format!("I know {site} and want to go on anyway"));
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let leave = if warning.open {
+                        "Leave this page"
+                    } else {
+                        "Do not open"
+                    };
+                    if ui.button(RichText::new(leave).strong()).clicked() {
+                        actions.push(Do::Dismiss);
+                    }
+                    let elsewhere = !warning.open && !warning.form && self.preset.takes_pages();
+                    if elsewhere
+                        && let Ok(cell) = Cell::parse(&format!("{}~", self.preset.name))
+                        && ui
+                            .button("Open in a disposable Cell")
+                            .on_hover_text(
+                                "A separate window without your cookies. It asks once more.",
+                            )
+                            .clicked()
+                    {
+                        actions.push(Do::HandOff(cell, warning.url.clone()));
+                    }
+                    if ui
+                        .add_enabled(!block || *sure, egui::Button::new("Go on"))
+                        .clicked()
+                    {
+                        actions.push(Do::Proceed(false));
+                    }
+                    if !block
+                        && ui
+                            .button("Go on, no more cautions here")
+                            .on_hover_text(
+                                "You can undo this under \"View Warning Signs and Trust Ledger\"",
+                            )
+                            .clicked()
+                    {
+                        actions.push(Do::Proceed(true));
+                    }
+                });
+            }
+            Panel::Command { origin, text, sign } => {
+                ui.heading(format!("{origin}: a command for your clipboard"));
+                ui.label(sign.text.as_str());
+                egui::ScrollArea::vertical()
+                    .max_height(120.0)
+                    .show(ui, |ui| ui.monospace(shorten(text, 2_000)));
+                buttons(
+                    ui,
+                    actions,
+                    Some(("Copy it anyway", Do::Accept)),
+                    "Do not copy",
+                );
+            }
+            Panel::Trust { site, signs, sites } => {
+                ui.heading("Warning signs and Trust Ledger");
+                if signs.is_empty() {
+                    ui.label("No warning signs on this page. That does not mean it is safe.");
+                } else {
+                    ui.label(format!("On this page of {site}:"));
+                    sign_list(ui, signs);
+                }
+                ui.separator();
+                ui.label("Aegis raises the protection of a site after a strong warning. It then asks before opening a page there with any warning sign. Only you can lower it.");
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        for (name, held) in sites.iter() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(name.as_str());
+                                let mut offer = |ui: &mut Ui, label, change| {
+                                    if ui.button(label).clicked() {
+                                        actions.push(Do::Trust(name.clone(), change));
+                                    }
+                                };
+                                if held.quiet {
+                                    ui.label("no cautions, as you chose");
+                                    offer(ui, "Warn me again", Change::WarnAgain);
+                                } else {
+                                    offer(ui, "Lower", Change::Lower);
+                                    offer(ui, "Never raise or caution here", Change::Quiet);
+                                }
+                            });
+                            for reason in &held.reasons {
+                                let when = ago(now().saturating_sub(reason.time));
+                                ui.label(format!("- {} ({when})", reason.text));
+                            }
+                        }
+                        if sites.is_empty() {
+                            ui.weak("No site is raised.");
+                        }
+                    });
+                buttons(ui, actions, None, "Close");
+            }
+            Panel::Offer { url, signs } => {
                 let from = site_of(url).unwrap_or_default();
                 ui.label(format!(
                     "Download {} from {from}?",
                     shorten(&file_name(url), 80)
                 ));
+                sign_list(ui, signs);
                 buttons(
                     ui,
                     actions,
@@ -1604,6 +1879,12 @@ impl View<'_> {
                 buttons(ui, actions, None, "Done");
             }
         }
+    }
+}
+
+fn sign_list(ui: &mut Ui, signs: &[Sign]) {
+    for sign in signs {
+        ui.colored_label(ui.visuals().warn_fg_color, format!("- {}", sign.text));
     }
 }
 

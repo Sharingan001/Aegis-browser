@@ -101,6 +101,10 @@ impl Preset {
             ),
             (true, "Certificate errors cannot be clicked through"),
             (
+                true,
+                "Link Guard looks for signs of phishing before a page is requested (finding none does not make a site safe)",
+            ),
+            (
                 self.is_banking(),
                 "No optional modules (Link Cleaner, Site X-ray, Session Sweeper)",
             ),

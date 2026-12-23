@@ -7,6 +7,8 @@ pub mod cell;
 pub mod downloads;
 pub mod engine;
 pub mod handoff;
+pub mod ledger;
+pub mod linkguard;
 pub mod links;
 pub mod palette;
 pub mod preset;

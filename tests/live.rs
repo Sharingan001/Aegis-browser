@@ -19,15 +19,20 @@ use std::time::{Duration, Instant};
 
 use aegis::cell::{self, Cell};
 use aegis::downloads::Saved;
-use aegis::engine::{Config, Engine, Event};
+use aegis::engine::{Config, Engine, Event, Warning};
 use aegis::handoff::{self, Outcome, Refusal};
+use aegis::ledger::Change;
+use aegis::linkguard::Level;
 use aegis::profile::now;
 use aegis::xray::Finding;
 use arti_client::config::{TorClientConfigBuilder, dir::FallbackDir};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use servo::{EventLoopWaker, JSValue, LoadStatus, SoftwareRenderingContext, WebView};
+use servo::{
+    ClipboardAction, EventLoopWaker, InputEvent, JSValue, LoadStatus, SoftwareRenderingContext,
+    WebView,
+};
 use url::Url;
 
 type Scenario = (&'static str, fn(&Path));
@@ -90,6 +95,37 @@ const SCENARIOS: &[Scenario] = &[
     ),
     ("handoff_needs_the_audit_log", handoff_needs_the_audit_log),
     ("audit_log_records_blocks", audit_log_records_blocks),
+    (
+        "link_guard_lets_the_user_go_on",
+        link_guard_lets_the_user_go_on,
+    ),
+    ("link_guard_stops_in_standard", |dir| {
+        link_guard_stops("standard", dir)
+    }),
+    ("link_guard_stops_in_guarded", |dir| {
+        link_guard_stops("guarded", dir)
+    }),
+    ("link_guard_stops_in_banking", |dir| {
+        link_guard_stops("banking", dir)
+    }),
+    (
+        "link_guard_follows_every_way_in",
+        link_guard_follows_every_way_in,
+    ),
+    (
+        "link_guard_leaves_ordinary_pages",
+        link_guard_leaves_ordinary_pages,
+    ),
+    ("passwords_are_watched", passwords_are_watched),
+    (
+        "password_forms_stay_on_their_site",
+        password_forms_stay_on_their_site,
+    ),
+    ("clipboard_commands_are_held", clipboard_commands_are_held),
+    (
+        "trust_ledger_outlives_the_window",
+        trust_ledger_outlives_the_window,
+    ),
     ("no_name_leaks_in_standard", |dir| {
         no_name_leaks("standard", dir)
     }),
@@ -415,6 +451,9 @@ struct Browser {
     findings: Vec<Result<Vec<Finding>, String>>,
     received: Vec<WebView>,
     outcomes: Vec<Outcome>,
+    warnings: Vec<Warning>,
+    commands: Vec<String>,
+    opened: Vec<WebView>,
 }
 
 /// A trap. The DNS server says this name does not exist, and the engine reads
@@ -461,6 +500,9 @@ impl Browser {
             findings: Vec::new(),
             received: Vec::new(),
             outcomes: Vec::new(),
+            warnings: Vec::new(),
+            commands: Vec::new(),
+            opened: Vec::new(),
         };
         browser.wait("the empty tab", |b| {
             b.tab.load_status() == LoadStatus::Complete
@@ -481,6 +523,9 @@ impl Browser {
                     self.received.extend(self.engine.receive(arrival, 1.0));
                 }
                 Event::HandedOff(_, outcome) => self.outcomes.push(outcome),
+                Event::Warning(warning) => self.warnings.push(warning),
+                Event::Command(_, text, _) => self.commands.push(text),
+                Event::Opened(webview) => self.opened.push(webview),
                 _ => {}
             }
         }
@@ -516,6 +561,15 @@ impl Browser {
         }
     }
 
+    /// The next warning, with its rules.
+    #[track_caller]
+    fn warning(&mut self) -> (Warning, Vec<&'static str>) {
+        self.wait("a warning", |b| !b.warnings.is_empty());
+        let warning = self.warnings.remove(0);
+        let rules = warning.signs.iter().map(|s| s.rule).collect();
+        (warning, rules)
+    }
+
     #[track_caller]
     fn js(&mut self, script: &str) -> JSValue {
         let answer = Rc::new(RefCell::new(None));
@@ -546,9 +600,11 @@ impl Browser {
             engine,
             tab,
             received,
+            warnings,
+            opened,
             ..
         } = self;
-        drop((tab, received));
+        drop((tab, received, warnings, opened));
         engine.close().unwrap();
     }
 }
@@ -1354,6 +1410,308 @@ fn audit_log_records_blocks(dir: &Path) {
     b.close();
 }
 
+// ---- Link Guard and Trust Ledger ----
+
+fn link_guard_stops(preset: &str, dir: &Path) {
+    let server = Server::start(|_| page("", "<title>bad</title>"));
+    let mut b = Browser::start(preset, dir);
+    let name = "paypal.com.login.test";
+    b.engine
+        .navigate(&b.tab, server.url(name, "/x?token=SECRET"));
+    let (warning, rules) = b.warning();
+    assert!(rules.contains(&"brand.address-inside"), "{rules:?}");
+    assert!(!warning.open);
+    b.settle();
+    // Not even the name was looked up.
+    assert!(server.requests().is_empty());
+    assert!(!b.dns.asked.lock().unwrap().iter().any(|n| n == name));
+    assert_eq!(b.tab.url().unwrap().as_str(), "about:blank");
+    let log = b.log();
+    assert!(
+        log[1].starts_with("link-guard-stopped login.test "),
+        "{log:?}"
+    );
+    assert!(!log[1].contains("SECRET"));
+
+    assert!(b.engine.proceed(&warning));
+    b.wait("the page's server", |_| !server.requests().is_empty());
+    assert!(b.warnings.is_empty());
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.starts_with("link-guard-continued login.test "))
+    );
+}
+
+/// Links, redirects, new tabs, and links whose text lies. The page that led
+/// there stays open and working.
+fn link_guard_follows_every_way_in(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>start</title><a id=a>go</a><a id=lie>www.paypal.com</a>",
+        )
+    });
+    let port = server.port;
+    let there = Server::start(move |path| {
+        match path {
+        "/redirect" => format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://paypal-login.test:{port}/end\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes(),
+        _ => page("", "<title>there</title>"),
+    }
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    let bad = server.url("paypal-login.test", "/end");
+    let redirect = there.url("other.test", "/redirect");
+    for (how, script) in [
+        ("a link", format!("a.href = '{bad}'; a.click(); 0")),
+        ("a script", format!("location.href = '{bad}'; 0")),
+        ("a redirect", format!("location.href = '{redirect}'; 0")),
+        ("a new tab", format!("window.open('{bad}'); 0")),
+    ] {
+        b.js(&script);
+        let (warning, rules) = b.warning();
+        assert!(rules.contains(&"brand.account-words"), "{how}: {rules:?}");
+        assert_eq!(warning.url, bad, "{how}");
+        assert_eq!(b.js("document.title"), text("start"), "{how}");
+        b.wait("the page to be idle", |b| !b.engine.is_loading(&b.tab));
+    }
+    assert!(there.asked_for("/redirect").is_some());
+    // The text of this link names a famous site. With the missing encryption that is enough.
+    let lie = there.url("other.test", "/lie");
+    b.js(&format!("lie.href = '{lie}'; 0"));
+    b.tab.reload();
+    b.settle();
+    b.js(&format!("lie.href = '{lie}'; 0"));
+    // Aegis looks at the links again when a password field gets the keyboard.
+    b.js("const p = document.createElement('input'); p.type = 'password'; document.body.append(p); p.focus(); 0");
+    let (warning, _) = b.warning();
+    assert!(warning.open);
+    b.settle();
+    b.js("lie.click(); 0");
+    let (warning, rules) = b.warning();
+    assert!(rules.contains(&"link.text-differs"), "{rules:?}");
+    assert_eq!(warning.url, lie);
+    // Written into the link: refused without a question.
+    b.js("location.href = 'data:text/html,<title>inside</title>'; 0");
+    b.wait("the notice", |b| {
+        b.notices
+            .iter()
+            .any(|n| n.contains("written into the link"))
+    });
+    b.settle();
+    assert_eq!(b.js("document.title"), text("start"));
+    assert!(server.asked_for("/end").is_none());
+    assert!(there.asked_for("/lie").is_none());
+}
+
+/// A yes works in every kind of tab, also when the stopped page was its first.
+fn link_guard_lets_the_user_go_on(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>start</title><a id=a target=_blank rel=noopener>go</a>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    let go_on = |b: &mut Browser, name: &str, start: &dyn Fn(&mut Browser, &Url)| {
+        let url = server.url(name, &format!("/{name}"));
+        start(b, &url);
+        let (warning, _) = b.warning();
+        assert_eq!(warning.url, url);
+        b.settle();
+        assert!(server.asked_for(url.path()).is_none(), "{name}");
+        assert!(b.engine.proceed(&warning));
+        b.wait(name, |_| {
+            warning.webview.url().as_ref() == Some(&url)
+                && warning.webview.page_title().as_deref() == Some("start")
+        });
+    };
+    go_on(&mut b, "paypal-login.test", &|b, url| {
+        b.js(&format!("window.open('{url}'); 0"));
+    });
+    go_on(&mut b, "paypal-help.test", &|b, url| {
+        b.js(&format!("a.href = '{url}'; a.click(); 0"));
+    });
+    go_on(&mut b, "paypal-secure.test", &|b, url| {
+        let tab = b.engine.open(url.clone(), 1.0);
+        b.received.push(tab);
+    });
+    assert_eq!(b.opened.len(), 2);
+}
+
+fn link_guard_leaves_ordinary_pages(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>shop</title>Act now! <input id=name><input id=pin type=password>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    // On this computer nothing is checked, not even a password.
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("shop");
+    b.js("pin.focus(); 0");
+    b.settle();
+    assert!(b.engine.signs(&b.tab).is_empty());
+    // Elsewhere there are signs, but none of them stops the page.
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait("the wording", |b| {
+        b.engine
+            .signs(&b.tab)
+            .iter()
+            .any(|s| s.rule == "page.scam-wording")
+    });
+    b.js("document.getElementById('name').focus(); 0");
+    b.settle();
+    assert!(b.warnings.is_empty());
+    assert!(b.engine.with_profile(|p| p.ledger.sites.is_empty()));
+}
+
+fn passwords_are_watched(dir: &Path) {
+    let server = Server::start(|_| page("", "<title>sign in</title><input id=pin type=password>"));
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("sign in");
+    b.js("pin.focus(); 0");
+    let (warning, rules) = b.warning();
+    assert!(warning.open && warning.level == Level::Block);
+    assert!(rules.contains(&"password.unencrypted"), "{rules:?}");
+    assert!(b.engine.with_profile(|p| p.ledger.is_raised("plain.test")));
+    assert!(
+        b.log()
+            .iter()
+            .any(|l| l.starts_with("site-raised plain.test "))
+    );
+
+    // The raised site now needs a yes, though one sign did not stop it before.
+    let before = server.requests().len();
+    b.engine
+        .navigate(&b.tab, server.url("plain.test", "/again"));
+    let (warning, rules) = b.warning();
+    assert!(!warning.open);
+    assert_eq!(rules, ["address.unencrypted", "address.port"]);
+    b.settle();
+    assert_eq!(server.requests().len(), before);
+    // Other sites are not affected.
+    b.engine.navigate(&b.tab, server.url("other.test", "/"));
+    b.wait("the other site", |b| {
+        b.tab
+            .url()
+            .is_some_and(|u| u.host_str() == Some("other.test"))
+    });
+    // Only the user lowers it, and that works at once.
+    b.engine.change_trust("plain.test", Change::Lower).unwrap();
+    b.engine
+        .navigate(&b.tab, server.url("plain.test", "/lowered"));
+    b.wait("the lowered site", |_| {
+        server.asked_for("/lowered").is_some()
+    });
+    assert!(b.warnings.is_empty());
+    assert!(b.log().contains(&"site-lowered plain.test ".into()));
+}
+
+fn password_forms_stay_on_their_site(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>form</title><form id=f method=post><input id=pin name=pin type=password></form>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("form");
+    b.js("pin.focus(); pin.value = 'SECRET'; 0");
+    b.warning();
+    let posts = || {
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.starts_with("POST"))
+            .count()
+    };
+    let send = |to: &str| format!("f.action = '{}'; f.submit(); 0", server.url(to, "/post"));
+    b.js(&send("other.test"));
+    let (warning, rules) = b.warning();
+    assert!(
+        warning.form && rules.contains(&"password.sent-elsewhere"),
+        "{rules:?}"
+    );
+    b.settle();
+    assert_eq!(posts(), 0);
+    // What was typed is still there, and after a yes the user can send it.
+    assert_eq!(b.js("pin.value"), text("SECRET"));
+    assert!(b.engine.proceed(&warning));
+    b.settle();
+    assert_eq!(posts(), 0);
+    b.js(&send("other.test"));
+    b.wait("the form", |_| posts() == 1);
+}
+
+fn clipboard_commands_are_held(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>copy</title><p id=p>Press Copy to go on</p><script>
+             document.addEventListener('copy', (e) => {
+                 e.clipboardData.setData('text/plain', 'powershell -w hidden -c calc');
+                 e.preventDefault();
+             });
+             </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("copy");
+    b.js("getSelection().selectAllChildren(p); 0");
+    b.tab
+        .notify_input_event(InputEvent::EditingAction(ClipboardAction::Copy));
+    b.wait("the command", |b| !b.commands.is_empty());
+    assert_eq!(b.commands, ["powershell -w hidden -c calc"]);
+    assert!(
+        b.log()
+            .contains(&"clipboard-command-held plain.test ".into())
+    );
+}
+
+fn trust_ledger_outlives_the_window(dir: &Path) {
+    if let Ok(visit) = std::env::var("AEGIS_TEST_VISIT") {
+        let (url, id) = visit.split_once(' ').unwrap();
+        let url = Url::parse(url).unwrap();
+        let mut b = Browser::start(id, dir);
+        b.engine.navigate(&b.tab, url.clone());
+        if url.path() == "/first" {
+            b.wait_title("sign in");
+            b.js("pin.focus(); 0");
+        }
+        let (warning, _) = b.warning();
+        assert_eq!(warning.open, url.path() == "/first");
+        assert!(b.engine.with_profile(|p| p.ledger.is_raised("plain.test")));
+        drop(warning);
+        b.close();
+        return;
+    }
+    let server = Server::start(|_| page("", "<title>sign in</title><input id=pin type=password>"));
+    let run = |id: &str, path: &str| {
+        let url = server.url("plain.test", path);
+        let status = visit("trust_ledger_outlives_the_window", dir, id, &url);
+        assert!(status.success(), "{id} {path}");
+    };
+    run("standard", "/first");
+    run("standard", "/second");
+    assert!(server.asked_for("/second").is_none());
+    // Another Cell knows nothing of it, and a disposable one leaves nothing.
+    run("standard+Work", "/first");
+    run("standard~0123456789abcdef", "/first");
+    assert!(!dir.join("standard~0123456789abcdef").exists());
+}
+
 // ---- Encrypted DNS ----
 
 fn no_name_leaks(preset: &str, dir: &Path) {
@@ -1531,7 +1889,7 @@ fn real_tor(dir: &Path) {
         b.engine.navigate(&b.tab, Url::parse(address).unwrap());
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            let shown = b.js("location.href + ' ' + document.documentElement.outerHTML");
+            let shown = b.js("location.href + ' ' + document.documentElement?.outerHTML");
             if let JSValue::String(shown) = &shown
                 && shown.starts_with(address)
                 && shown.contains(part)

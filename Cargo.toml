@@ -57,6 +57,7 @@ winit = "0.30.13"
 angle = ["servo/no-wgl"]
 
 [dev-dependencies]
+fst = "0.4"
 hyper = { version = "1", features = ["http2", "server"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 tempfile = "3"
@@ -77,3 +78,5 @@ strip = true
 derive_more = { path = "vendor/derive_more" }
 # Lets the browser talk to a sandboxed page process without giving it any rights (D-032).
 ipc-channel = { path = "vendor/ipc-channel" }
+# Tells the browser where a redirect leads, so that Link Guard can stop it (D-035).
+servo-net = { path = "vendor/servo-net" }

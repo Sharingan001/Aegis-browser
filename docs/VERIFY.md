@@ -25,6 +25,9 @@ version was removed (D-029).
 | Page code runs in an AppContainer that cannot open files, connect or start programs; the same attempts work outside it | `pages_run_in_the_sandbox`; fails without the sandbox |
 | `load_web_resource` sees `file:` addresses before Servo opens them | `pages_cannot_open_local_files`; fails when the rule is removed |
 | Our `ipc-channel` refuses handles a page does not have, and too long shared memory | `cargo test -p ipc-channel --lib` |
+| `load_web_resource` sees every page, redirects and new tabs included, before its name is looked up, and status 204 keeps the page that is open and lets the tab go on | `link_guard_stops_*`, `link_guard_follows_every_way_in`, `link_guard_lets_the_user_go_on`; redirects need our changed `servo-net` |
+| `EmbedderControl::InputMethod` reports a password field that gets the keyboard | `passwords_are_watched` |
+| Everything a page copies passes `ClipboardDelegate::set_text` | `clipboard_commands_are_held` tests the copy event; the other ways were read in the source |
 
 ## Read in the source, not tested
 
@@ -61,5 +64,6 @@ version was removed (D-029).
 | A message the browser sends itself, on a channel that then moves to a page | The page could not fetch handles in it and would stop loading. Not seen in any test | 5 |
 | The sandbox on Windows 10 | Only Windows 11 was tried | 7 |
 | Clearing one site's IndexedDB | Servo 0.9.0 offers no way. It is off now | 5 |
+| How much phishing Link Guard finds | Needs a list of real cases, which is a download to agree on first. Only addresses made for the tests were tried | 7 |
 | Everyday sites work well enough | Only simple pages were tried | 7 |
 | All keyboard shortcuts, by hand | Not covered by the tests | 7 |

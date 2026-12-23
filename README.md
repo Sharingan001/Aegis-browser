@@ -27,6 +27,11 @@ in a Windows sandbox, but nobody outside the project has reviewed it.
   nothing when it closes, except files you download.
 - **Open This Page in Another Cell** hands a page to another Cell or a stricter preset,
   without your sign-in.
+- **Link Guard** looks for signs of phishing before a page is requested, on your computer only,
+  and says exactly what it found. It also watches passwords on unencrypted pages and commands
+  that pages put on your clipboard.
+- **Trust Ledger:** after a strong warning, Aegis is stricter with that site. It lists the
+  reasons, and only you can lower it.
 - **Audit log:** what Aegis blocked, handed over or changed, sealed so that edits show.
   It holds site names, never full addresses, and one click clears it.
 - Strict, Research strict and Detonation refuse to start until the browser can keep
@@ -42,7 +47,8 @@ in a Windows sandbox, but nobody outside the project has reviewed it.
 - Outside Tor, names are looked up over encrypted DNS only. Quad9 sees them instead of your network,
   which can still see the sites you connect to.
 - Cells keep data apart, but outside Tor sites still see the same IP address in all of them.
-- An encrypted page is not a trustworthy page. No warning does not mean safe.
+- An encrypted page is not a trustworthy page. No warning does not mean safe: Link Guard knows
+  common tricks, not which sites are fraudulent.
 - Servo is young: some sites look wrong or do not work, and video does not play.
 
 ## Build and run
@@ -77,7 +83,7 @@ when named: `cargo test --release --test live -- real_tor`.
 |---|---|
 | `src/` | The browser |
 | `tests/live.rs` | Tests against the running engine |
-| `vendor/` | Two changed libraries (decisions D-031 and D-032) |
+| `vendor/` | Three changed libraries (decisions D-031, D-032 and D-035) |
 | `docs/` | Phases, decisions, open checks, protocols and the full design (`docs/spec/`) |
 | `branding/` | Logo, icons and colors |
 

@@ -134,7 +134,7 @@ pub fn check(from: &Cell, to: &Cell, url: &Url) -> Result<(), Refusal> {
     }
 }
 
-fn private_v4(ip: Ipv4Addr) -> bool {
+pub(crate) fn private_v4(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
     ip.is_loopback()
         || ip.is_private()
@@ -147,7 +147,7 @@ fn private_v4(ip: Ipv4Addr) -> bool {
         || (a == 198 && matches!(b, 18 | 19))
 }
 
-fn private_v6(ip: Ipv6Addr) -> bool {
+pub(crate) fn private_v6(ip: Ipv6Addr) -> bool {
     let s = ip.segments();
     let inner = |high: u16, low: u16| {
         let ([a, b], [c, d]) = (high.to_be_bytes(), low.to_be_bytes());

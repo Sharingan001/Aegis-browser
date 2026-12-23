@@ -2,6 +2,7 @@
 //! tabs and reacts to [`Event`]s; every rule is applied here, below the window.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -13,16 +14,19 @@ use arti_client::config::{CfgPath, TorClientConfigBuilder};
 use content_security_policy::Destination;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use servo::{
-    AuthenticationRequest, CookieSource, CreateNewWebViewRequest, EmbedderControl,
-    EmbedderControlId, EventLoopWaker, NavigationRequest, Opts, PermissionRequest, Preferences,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, StorageType, WebResourceLoad,
-    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, is_reg_domain,
+    AuthenticationRequest, ClipboardDelegate, CookieSource, CreateNewWebViewRequest,
+    EmbedderControl, EmbedderControlId, EventLoopWaker, InputMethodType, JSValue, LoadStatus,
+    NavigationRequest, Opts, PermissionRequest, Preferences, RenderingContext, Servo, ServoBuilder,
+    ServoDelegate, StorageType, StringRequest, WebResourceLoad, WebResourceRequest,
+    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewId, is_reg_domain,
 };
 use url::Url;
 
 use crate::cell::{self, Cell as Compartment, Kind};
 use crate::downloads::{self, Fetch, Saved};
 use crate::handoff::{self, Arrival, Outcome};
+use crate::ledger::Change;
+use crate::linkguard::{self, Finding as Sign, Level};
 use crate::links;
 use crate::preset::{Preset, Surface};
 use crate::profile::{Profile, now, stale_sites};
@@ -50,7 +54,62 @@ pub enum Event {
     Arrived(Arrival),
     /// How handing a page to another window ended.
     HandedOff(Compartment, Outcome),
+    /// Link Guard stopped a page, or found more signs on one that is open.
+    Warning(Warning),
+    /// A page wants to put a command on the clipboard. [`Engine::copy`] allows it.
+    Command(WebView, String, Sign),
 }
+
+pub struct Warning {
+    pub webview: WebView,
+    pub url: Url,
+    pub signs: Vec<Sign>,
+    pub level: Level,
+    /// The page is open already. Otherwise nothing was requested from its site.
+    pub open: bool,
+    /// A form was stopped, so going on means sending it again.
+    pub form: bool,
+}
+
+/// What Link Guard knows about the page in a tab.
+#[derive(Default)]
+struct Watch {
+    site: String,
+    signs: Vec<Sign>,
+    /// Signs of the page on its way, until it takes the place of this one.
+    coming: Option<Vec<Sign>>,
+    /// The first visit of this site.
+    new: bool,
+    password: bool,
+    /// The last page asked for was stopped. Servo goes on calling it loading.
+    halted: bool,
+    /// The highest level the user was told about since the page opened.
+    told: Level,
+    /// Links whose text names another site.
+    links: Vec<(Url, Sign)>,
+    /// The sign of a link that Link Cleaner is just forwarding.
+    forwarded: Option<(Url, Sign)>,
+}
+
+impl Watch {
+    fn all_signs(&self, url: &Url) -> Vec<Sign> {
+        let mut signs = self.signs.clone();
+        if self.password && linkguard::covers(url) {
+            signs.extend(linkguard::check_password(url, &self.signs, !self.new));
+        }
+        signs
+    }
+}
+
+/// Returns the page's text, and the address and text of links that look like
+/// addresses. The page can falsify it, so it may only add signs.
+const LOOK: &str = r"JSON.stringify([
+    (document.body?.innerText ?? '').slice(0, 100000),
+    Array.from(document.links)
+        .map((a) => [a.href, a.textContent.trim()])
+        .filter(([, text]) => text.length < 300 && /^(https?:\/\/)?([\w-]+\.)+[a-z]{2,}([\/?#:]\S*)?$/i.test(text))
+        .slice(0, 200),
+])";
 
 /// What a worker thread sends back. Events can hold tabs, which must stay on the
 /// main thread, so workers have a type of their own.
@@ -90,6 +149,15 @@ struct Rules {
     wanted: RefCell<Vec<Wanted>>,
     /// The current minute, and how many entries pages caused in it.
     page_entries: Cell<(u64, u32)>,
+    watches: RefCell<HashMap<WebViewId, Watch>>,
+    /// Tabs whose page has to be looked at.
+    looks: RefCell<Vec<WebView>>,
+    /// Tabs whose page has been asked and has not answered. A script that kept its
+    /// own tab would keep the engine from closing.
+    looking: RefCell<Vec<WebView>>,
+    /// Sites the user went on to in this session, before or after they opened,
+    /// and the level they accepted.
+    accepted: RefCell<HashMap<(String, bool), Level>>,
 }
 
 /// An address the user asked for that the engine has not started on. Servo
@@ -257,12 +325,18 @@ impl Rules {
         self.push(Event::Changed);
     }
 
-    fn record_visit(&self, url: &Url) {
+    /// Returns whether this is known to be the first visit of the site.
+    fn record_visit(&self, url: &Url) -> bool {
         if !self.cell.keeps_data() {
-            return;
+            return false;
         }
-        let Some(site) = site_of(url) else { return };
+        let Some(site) = site_of(url) else {
+            return false;
+        };
         let mut profile = self.profile.borrow_mut();
+        if url.scheme() == "https" {
+            profile.ledger.encrypted.insert(site.clone());
+        }
         let last = profile.visits.insert(site, now()).unwrap_or(0);
         // Saving hourly is enough for a rule that counts days.
         if now().saturating_sub(last) > 3600
@@ -271,7 +345,172 @@ impl Rules {
             drop(profile);
             self.push(Event::Notice(format!("Could not save visit times: {e}")));
         }
+        last == 0
     }
+}
+
+/// Link Guard. It decides here, below the window, whether a page may be requested.
+impl Rules {
+    fn check(&self, url: &Url) -> Vec<Sign> {
+        let profile = self.profile.borrow();
+        linkguard::check_address(url, &profile.visits, &profile.ledger)
+    }
+
+    /// The level of `signs` on `site`, or `None` when they need no question.
+    fn question(&self, site: &str, signs: &[Sign], open: bool) -> Option<Level> {
+        let profile = self.profile.borrow();
+        let level = linkguard::level(signs, profile.ledger.is_raised(site));
+        let accepted = self.accepted.borrow();
+        let accepted = accepted.get(&(site.to_owned(), open)).copied();
+        let quiet = profile.ledger.is_quiet(site).then_some(Level::Caution);
+        (level >= Level::Caution && Some(level) > accepted.max(quiet)).then_some(level)
+    }
+
+    /// Judges a page before it is requested. A warning means it must not be.
+    fn judge_address(&self, webview: &WebView, request: &WebResourceRequest) -> Option<Warning> {
+        let url = request.url.as_url();
+        let site = site_of(url).unwrap_or_default();
+        let form = request.method != Method::GET;
+        let mut signs = self.check(url);
+        let mut watches = self.watches.borrow_mut();
+        let watch = watches.entry(webview.id()).or_default();
+        let link = watch.links.iter().find(|(to, _)| to == url);
+        let forwarded = watch.forwarded.take().filter(|(to, _)| to == url);
+        signs.extend(
+            forwarded
+                .as_ref()
+                .or(link.filter(|_| !request.is_redirect))
+                .map(|(_, sign)| sign.clone()),
+        );
+        if form && watch.password {
+            signs.extend(linkguard::check_password_target(&watch.site, &site));
+        }
+        let Some(level) = self.question(&site, &signs, false) else {
+            watch.coming = Some(signs);
+            watch.halted = false;
+            return None;
+        };
+        drop(watches);
+        self.record_page("link-guard-stopped", &site, &summary(level, &signs));
+        Some(Warning {
+            webview: webview.clone(),
+            url: url.clone(),
+            signs,
+            level,
+            open: false,
+            form,
+        })
+    }
+
+    /// Notes that `webview` now shows `url`.
+    fn arrived(&self, webview: &WebView, url: &Url, new: bool) {
+        let site = site_of(url).unwrap_or_default();
+        let mut watches = self.watches.borrow_mut();
+        let watch = watches.entry(webview.id()).or_default();
+        let coming = watch.coming.take();
+        // Otherwise only the part of the address that the page may change did.
+        if coming.is_some() || watch.site != site {
+            *watch = Watch {
+                signs: coming.unwrap_or_else(|| self.check(url)),
+                site,
+                new,
+                forwarded: watch.forwarded.take(),
+                ..Watch::default()
+            };
+        }
+    }
+
+    /// Takes in the answer of [`LOOK`], which the page may have falsified.
+    fn looked(&self, id: WebViewId, url: &Url, answer: &str) {
+        let mut looking = self.looking.borrow_mut();
+        let Some(index) = looking.iter().position(|w| w.id() == id) else {
+            return; // the tab has closed
+        };
+        let webview = looking.swap_remove(index);
+        drop(looking);
+        let Ok((text, links)) = serde_json::from_str::<(String, Vec<(Url, String)>)>(answer) else {
+            return;
+        };
+        let mut watches = self.watches.borrow_mut();
+        let Some(watch) = watches.get_mut(&id) else {
+            return;
+        };
+        if site_of(url).as_deref() != Some(&watch.site) {
+            return; // another page has come since
+        }
+        let text: String = text.chars().take(100_000).collect();
+        let wording = linkguard::check_text(&text);
+        // What was once there still counts after the page removes it.
+        if wording.is_some() {
+            watch.signs.retain(|sign| sign.rule != "page.scam-wording");
+            watch.signs.extend(wording);
+        }
+        watch.links = links
+            .into_iter()
+            .take(200)
+            .filter(|(to, _)| site_of(to).as_deref() != Some(&watch.site))
+            .filter_map(|(to, text)| linkguard::check_link_text(&text, &to).map(|sign| (to, sign)))
+            .collect();
+        drop(watches);
+        self.judge_page(&webview);
+    }
+
+    /// Judges the page that is open, once it shows more than its address did.
+    fn judge_page(&self, webview: &WebView) {
+        let Some(url) = webview.url().filter(linkguard::covers) else {
+            return;
+        };
+        let mut watches = self.watches.borrow_mut();
+        let Some(watch) = watches.get_mut(&webview.id()) else {
+            return;
+        };
+        let signs = watch.all_signs(&url);
+        self.push(Event::Changed);
+        let shown = |s: &Sign| s.rule.starts_with("page.") || s.rule.starts_with("password.");
+        if !signs.iter().any(shown) {
+            return; // the address was judged before the page opened
+        }
+        let site = watch.site.clone();
+        let Some(level) = self
+            .question(&site, &signs, true)
+            .filter(|l| *l > watch.told)
+        else {
+            return;
+        };
+        watch.told = level;
+        drop(watches);
+        self.record_page("link-guard-warned", &site, &summary(level, &signs));
+        self.raise(&site, level, &signs);
+        self.push(Event::Warning(Warning {
+            webview: webview.clone(),
+            url,
+            signs,
+            level,
+            open: true,
+            form: false,
+        }));
+    }
+
+    fn raise(&self, site: &str, level: Level, signs: &[Sign]) {
+        let mut profile = self.profile.borrow_mut();
+        if !profile.ledger.raise(site, level, signs, now()) {
+            return;
+        }
+        let saved = profile.save();
+        drop(profile);
+        self.record_page("site-raised", site, &summary(level, signs));
+        if let Err(e) = saved {
+            self.push(Event::Notice(format!(
+                "Could not save the Trust Ledger: {e}"
+            )));
+        }
+    }
+}
+
+/// The rules behind a warning, for the audit log. It holds no address.
+fn summary(level: Level, signs: &[Sign]) -> String {
+    let rules: Vec<_> = signs.iter().map(|s| s.rule).collect();
+    format!("{level:?}: {}", rules.join(", ")).to_lowercase()
 }
 
 impl Rules {
@@ -309,13 +548,95 @@ impl ServoDelegate for Rules {
     }
 }
 
+/// Commands are held back until the user has seen them.
+impl ClipboardDelegate for Rules {
+    fn clear(&self, webview: WebView) {
+        self.set_text(webview, String::new());
+    }
+
+    fn get_text(&self, _: WebView, request: StringRequest) {
+        match clipboard().get() {
+            Some(text) => request.success(text),
+            None => request.failure("there is no text on the clipboard".into()),
+        }
+    }
+
+    fn set_text(&self, webview: WebView, text: String) {
+        match linkguard::check_clipboard(&text) {
+            None => clipboard().set_text(text),
+            Some(sign) => {
+                let site = webview.url().and_then(|u| site_of(&u)).unwrap_or_default();
+                self.record_page("clipboard-command-held", &site, "");
+                self.push(Event::Command(webview, text, sign));
+            }
+        }
+    }
+}
+
+fn clipboard() -> egui_winit::clipboard::Clipboard {
+    egui_winit::clipboard::Clipboard::new(None)
+}
+
+impl Rules {
+    /// Applies the other rules to a request that Link Guard let through.
+    fn load_checked(&self, webview: WebView, load: WebResourceLoad) {
+        let request = load.request();
+        let url = request.url.as_url().clone();
+        // Servo's certificate error page asks this address to accept the site. The
+        // button does nothing in Servo 0.9.0; this keeps it so if Servo repairs it.
+        if url.scheme() == "chrome" && url.path() == "allowcert" {
+            load.intercept(WebResourceResponse::new(url)).cancel();
+            let site = webview.url().and_then(|u| site_of(&u));
+            self.record_page(
+                "certificate-override-refused",
+                &site.unwrap_or_default(),
+                "",
+            );
+            self.push(Event::Notice(
+                "Aegis does not allow continuing past a certificate error.".into(),
+            ));
+            return;
+        }
+        let is_page = matches!(
+            request.destination,
+            Destination::Document | Destination::IFrame | Destination::Frame
+        );
+        if is_page
+            && request.method == Method::GET
+            && let Some(cleaned) = self.cleaned(&url)
+        {
+            // The sign belongs to the cleaned link as well.
+            if let Some(watch) = self.watches.borrow_mut().get_mut(&webview.id())
+                && let Some((_, sign)) = watch.links.iter().find(|(to, _)| *to == url)
+            {
+                watch.forwarded = Some((cleaned.clone(), sign.clone()));
+            }
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "content-type",
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            headers.insert("cache-control", HeaderValue::from_static("no-store"));
+            // Otherwise the next request would name the uncleaned address.
+            headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+            let response = WebResourceResponse::new(url)
+                .headers(headers)
+                .status_code(StatusCode::OK);
+            let mut answer = load.intercept(response);
+            answer.send_body_data(links::forwarding_page(&cleaned).into_bytes());
+            answer.finish();
+        }
+    }
+}
+
 impl WebViewDelegate for Rules {
     fn notify_new_frame_ready(&self, _: WebView) {
         self.push(Event::Redraw);
     }
 
     fn notify_url_changed(&self, webview: WebView, url: Url) {
-        self.record_visit(&url);
+        let new = self.record_visit(&url);
+        self.arrived(&webview, &url, new);
         self.started(&webview, &url);
         self.progressed(&webview);
     }
@@ -324,8 +645,11 @@ impl WebViewDelegate for Rules {
         self.push(Event::Changed);
     }
 
-    fn notify_load_status_changed(&self, webview: WebView, _: servo::LoadStatus) {
+    fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         self.progressed(&webview);
+        if status == LoadStatus::Complete {
+            self.looks.borrow_mut().push(webview);
+        }
     }
 
     fn notify_history_changed(&self, _: WebView, _: Vec<Url>, _: usize) {
@@ -374,51 +698,33 @@ impl WebViewDelegate for Rules {
         let url = request.url.as_url().clone();
         if request.is_for_main_frame {
             self.started(&webview, &url);
-        }
-        // Servo's certificate error page asks this address to accept the site. The
-        // button does nothing in Servo 0.9.0; this keeps it so if Servo repairs it.
-        if url.scheme() == "chrome" && url.path() == "allowcert" {
-            load.intercept(WebResourceResponse::new(url)).cancel();
-            let site = webview.url().and_then(|u| site_of(&u));
-            self.record_page(
-                "certificate-override-refused",
-                &site.unwrap_or_default(),
-                "",
-            );
-            self.push(Event::Notice(
-                "Aegis does not allow continuing past a certificate error.".into(),
-            ));
+            let warning = if url.scheme() == "data" {
+                // Its site has no name, so there is nothing the user could recognise.
+                let site = webview.url().and_then(|u| site_of(&u)).unwrap_or_default();
+                self.record_page("link-blocked", &site, "data");
+                Event::Notice("Blocked a page that was written into the link itself.".into())
+            } else if let Some(warning) = self.judge_address(&webview, request) {
+                Event::Warning(warning)
+            } else {
+                return self.load_checked(webview, load);
+            };
+            let mut watches = self.watches.borrow_mut();
+            watches.entry(webview.id()).or_default().halted = true;
+            drop(watches);
+            // The engine then stays on the page it shows.
+            let answer = WebResourceResponse::new(url).status_code(StatusCode::NO_CONTENT);
+            load.intercept(answer).finish();
+            self.push(warning);
             return;
         }
-        let is_page = matches!(
-            request.destination,
-            Destination::Document | Destination::IFrame | Destination::Frame
-        );
-        if is_page
-            && request.method == Method::GET
-            && let Some(cleaned) = self.cleaned(&url)
-        {
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                "content-type",
-                HeaderValue::from_static("text/html; charset=utf-8"),
-            );
-            headers.insert("cache-control", HeaderValue::from_static("no-store"));
-            // Otherwise the next request would name the uncleaned address.
-            headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-            let response = WebResourceResponse::new(url)
-                .headers(headers)
-                .status_code(StatusCode::OK);
-            let mut answer = load.intercept(response);
-            answer.send_body_data(links::forwarding_page(&cleaned).into_bytes());
-            answer.finish();
-        }
+        self.load_checked(webview, load);
     }
 
     fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
         let webview = request
             .builder(self.context.clone())
             .delegate(parent.delegate())
+            .clipboard_delegate(parent.clipboard_delegate())
             .hidpi_scale_factor(parent.hidpi_scale_factor())
             .build();
         self.push(Event::Opened(webview));
@@ -444,6 +750,16 @@ impl WebViewDelegate for Rules {
     }
 
     fn show_embedder_control(&self, webview: WebView, control: EmbedderControl) {
+        // Comes from the engine when a field gets the keyboard, so no page can hide it.
+        if let EmbedderControl::InputMethod(field) = &control
+            && field.input_method_type() == InputMethodType::Password
+        {
+            if let Some(watch) = self.watches.borrow_mut().get_mut(&webview.id()) {
+                watch.password = true;
+            }
+            self.judge_page(&webview);
+            self.looks.borrow_mut().push(webview.clone());
+        }
         self.push(Event::Control(webview, control));
     }
 
@@ -454,7 +770,8 @@ impl WebViewDelegate for Rules {
 
 impl Engine {
     /// Fails when the preset's only way to the network cannot be set up.
-    pub fn new(config: Config) -> std::io::Result<Self> {
+    pub fn new(mut config: Config) -> std::io::Result<Self> {
+        config.profile.forgets = !config.cell.keeps_data();
         // An error means a provider is already installed, which is just as good.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (sender, receiver) = channel();
@@ -532,6 +849,10 @@ impl Engine {
             events: RefCell::new(events),
             wanted: RefCell::default(),
             page_entries: Cell::default(),
+            watches: RefCell::default(),
+            looks: RefCell::default(),
+            looking: RefCell::default(),
+            accepted: RefCell::default(),
         };
         rules.record("window-opened", "", &id);
         let rules = Rc::new(rules);
@@ -557,11 +878,18 @@ impl Engine {
     }
 
     pub fn open(&self, url: Url, scale: f32) -> WebView {
-        WebViewBuilder::new(&self.servo, self.rules.context.clone())
+        // A tab whose first page is stopped has no page at all, and Servo then
+        // ignores every later address. So each tab starts with an empty one.
+        let webview = WebViewBuilder::new(&self.servo, self.rules.context.clone())
             .delegate(self.rules.clone())
+            .clipboard_delegate(self.rules.clone())
             .hidpi_scale_factor(euclid::Scale::new(scale))
-            .url(url)
-            .build()
+            .url(Url::parse("about:blank").expect("about:blank is valid"))
+            .build();
+        if url.as_str() != "about:blank" {
+            self.navigate(&webview, url);
+        }
+        webview
     }
 
     /// Goes to an address the user gave. Files are offered, not opened.
@@ -580,13 +908,83 @@ impl Engine {
         }
     }
 
-    /// Drops what the user last asked of this tab. Call it when closing one.
-    pub fn forget(&self, webview: &WebView) {
+    /// Drops what the user last asked of this tab.
+    fn forget(&self, webview: &WebView) {
         self.rules
             .wanted
             .borrow_mut()
             .retain(|w| w.webview != *webview);
     }
+
+    /// Call it when closing a tab.
+    pub fn closed(&self, webview: &WebView) {
+        self.forget(webview);
+        self.rules.looks.borrow_mut().retain(|w| w != webview);
+        self.rules.looking.borrow_mut().retain(|w| w != webview);
+        self.rules.watches.borrow_mut().remove(&webview.id());
+    }
+
+    pub fn is_loading(&self, webview: &WebView) -> bool {
+        let watches = self.rules.watches.borrow();
+        webview.load_status() != LoadStatus::Complete
+            && !watches.get(&webview.id()).is_some_and(|w| w.halted)
+    }
+
+    /// Warning signs of an address, before anything is requested.
+    pub fn check(&self, url: &Url) -> Vec<Sign> {
+        self.rules.check(url)
+    }
+
+    /// Warning signs of the page in a tab.
+    pub fn signs(&self, webview: &WebView) -> Vec<Sign> {
+        let watches = self.rules.watches.borrow();
+        match (watches.get(&webview.id()), webview.url()) {
+            (Some(watch), Some(url)) => watch.all_signs(&url),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The user goes on in spite of a warning. It counts for this site until the
+    /// window closes, up to the same level. Nothing happens unless it is on record.
+    pub fn proceed(&self, warning: &Warning) -> bool {
+        let site = site_of(&warning.url).unwrap_or_default();
+        let detail = summary(warning.level, &warning.signs);
+        if !self.rules.record("link-guard-continued", &site, &detail) {
+            return false;
+        }
+        if warning.level == Level::Block {
+            self.rules.raise(&site, warning.level, &warning.signs);
+        }
+        let key = (site, warning.open);
+        self.rules.accepted.borrow_mut().insert(key, warning.level);
+        if !warning.open && !warning.form {
+            self.navigate(&warning.webview, warning.url.clone());
+        }
+        true
+    }
+
+    /// Changes what the Trust Ledger holds about a site, as the user chose.
+    pub fn change_trust(&self, site: &str, change: Change) -> std::io::Result<()> {
+        let event = match change {
+            Change::Lower => "site-lowered",
+            Change::Quiet => "site-warnings-off",
+            Change::WarnAgain => "site-warnings-on",
+        };
+        if !self.rules.record(event, site, "") {
+            return Err(std::io::Error::other("it could not be recorded"));
+        }
+        let mut profile = self.rules.profile.borrow_mut();
+        profile.ledger.change(site, change);
+        profile.save()
+    }
+
+    /// Copies a command that was held back, after the user saw it.
+    pub fn copy(&self, text: String) {
+        if self.rules.record("clipboard-command-copied", "", "") {
+            clipboard().set_text(text);
+        }
+    }
+
     /// Lets the engine work, then returns what happened.
     pub fn pump(&self) -> Vec<Event> {
         self.servo.spin_event_loop();
@@ -594,6 +992,20 @@ impl Engine {
             if std::mem::take(&mut wanted.retry) {
                 wanted.webview.load(wanted.url.clone());
             }
+        }
+        for webview in self.rules.looks.take() {
+            let Some(url) = webview.url().filter(linkguard::covers) else {
+                continue;
+            };
+            let (rules, id) = (self.rules.clone(), webview.id());
+            self.rules.looking.borrow_mut().push(webview.clone());
+            webview.evaluate_javascript(LOOK, move |answer| {
+                let answer = match answer {
+                    Ok(JSValue::String(answer)) => answer,
+                    _ => String::new(),
+                };
+                rules.looked(id, &url, &answer);
+            });
         }
         for finished in self.receiver.try_iter() {
             let event = match finished {
@@ -767,6 +1179,10 @@ impl Engine {
             .clear_site_data(&names, StorageType::all());
         let mut profile = self.rules.profile.borrow_mut();
         profile.visits.retain(|site, _| !sites.contains(site));
+        profile
+            .ledger
+            .encrypted
+            .retain(|site| !sites.contains(site));
         drop(profile);
         let count = format!("{} site(s)", sites.len());
         self.rules.record("site-data-cleared", "", &count);
@@ -782,6 +1198,8 @@ impl Engine {
     pub fn close(self) -> std::io::Result<()> {
         self.rules.events.take();
         self.rules.wanted.take();
+        self.rules.looks.take();
+        self.rules.looking.take();
         let result = self.rules.profile.borrow().save();
         let unwanted = matches!(self.cell().kind, Kind::Disposable(_))
             .then(|| self.rules.profile.borrow().dir.clone());

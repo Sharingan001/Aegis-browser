@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::audit::AuditLog;
+use crate::ledger::Ledger;
 use crate::links::KeepMap;
 use crate::relay::DEFAULT_RESOLVER;
 
@@ -50,6 +51,9 @@ pub struct Profile {
     pub dir: PathBuf,
     pub settings: Settings,
     pub visits: Visits,
+    pub ledger: Ledger,
+    /// Set where nothing about a visit is kept. The ledger then stays in memory.
+    pub forgets: bool,
     pub audit: AuditLog,
     /// Files that could not be read. They were set aside, not overwritten.
     pub problems: Vec<String>,
@@ -88,6 +92,8 @@ impl Profile {
         Ok(Self {
             settings: load(dir, "settings.json", &mut problems)?,
             visits: load(dir, "visits.json", &mut problems)?,
+            ledger: load(dir, "ledger.json", &mut problems)?,
+            forgets: false,
             dir: dir.to_owned(),
             audit,
             problems,
@@ -97,7 +103,11 @@ impl Profile {
 
     pub fn save(&self) -> io::Result<()> {
         store(&self.dir, "settings.json", &self.settings)?;
-        store(&self.dir, "visits.json", &self.visits)
+        store(&self.dir, "visits.json", &self.visits)?;
+        if self.forgets {
+            return Ok(());
+        }
+        store(&self.dir, "ledger.json", &self.ledger)
     }
 }
 
@@ -157,6 +167,7 @@ pub fn stale_sites(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ledger::Change;
 
     #[test]
     fn sweeps_only_old_known_sites_that_are_not_kept() {
@@ -194,12 +205,18 @@ mod tests {
         assert!(Profile::open(dir.path()).is_err_and(|e| e.kind() == ErrorKind::ResourceBusy));
         profile.settings.link_cleaner = false;
         profile.visits.insert("a.example".into(), 5);
+        profile.ledger.change("a.example", Change::Quiet);
+        profile.forgets = true;
+        profile.save().unwrap();
+        assert!(!dir.path().join("ledger.json").exists());
+        profile.forgets = false;
         profile.save().unwrap();
         drop(profile);
 
         let profile = Profile::open(dir.path()).unwrap();
         assert!(!profile.settings.link_cleaner);
         assert_eq!(profile.visits["a.example"], 5);
+        assert!(profile.ledger.is_quiet("a.example"));
         drop(profile);
 
         fs::write(dir.path().join("settings.json"), "{broken").unwrap();

@@ -12,6 +12,7 @@ pub enum Action {
     DownloadAddress,
     HandOver,
     OpenCell,
+    Trust,
     AuditLog,
 }
 
@@ -61,6 +62,8 @@ const COMMANDS: &[Command] = &[
         keywords: &["hand", "handoff", "guarded", "send", "move", "disposable"], category: "Security", needs: Needs::Pages },
     Command { action: Action::OpenCell, title: "Open or Create a Cell", description: "Open a separate window with its own cookies, such as Work, Banking or a disposable one",
         keywords: &["banking", "guarded", "standard", "window", "switch", "preset", "new", "private"], category: "Aegis Core", needs: Needs::Nothing },
+    Command { action: Action::Trust, title: "View Warning Signs and Trust Ledger", description: "Show the signs on this page, and the sites whose protection was raised",
+        keywords: &["link", "guard", "phishing", "warnings", "lower", "raised", "site"], category: "Security", needs: Needs::Nothing },
     Command { action: Action::AuditLog, title: "View Audit Log", description: "Show what Aegis blocked, handed over or changed in this preset",
         keywords: &["history", "events", "record", "flight", "recorder"], category: "Security", needs: Needs::Nothing },
 ];
@@ -146,6 +149,7 @@ mod tests {
                 Action::Posture,
                 Action::DownloadAddress,
                 Action::OpenCell,
+                Action::Trust,
                 Action::AuditLog
             ]
         );
