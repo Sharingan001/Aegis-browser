@@ -776,3 +776,29 @@ real accounts yet. JavaScript still runs in Mozilla's SpiderMonkey.
 **Left out of the build:** WebGL, WebGPU, WebXR, Bluetooth, gamepads, media playback
 and developer tools. Pages draw through Windows' own OpenGL instead of ANGLE, because
 ANGLE needs LLVM installed to build.
+
+## D-026 — 2026-12-23 — Only the Windows browser stays in the repository
+
+**Decision (owner):** the Linux and Firefox files are removed, and the Windows browser on
+`main` is the main build.
+
+**Removed:** the Firefox configuration, extensions, Python launcher, prototypes, their
+tests, the Linux CI job, and the reports about them. Everything is in the Git history up
+to commit `c29be25`. Entries above this one mention files that now exist only there.
+
+**Kept:** the design (`docs/spec`, amendments, master blueprint), this log and the branding.
+
+## D-027 — 2026-12-23 — Hand-off over named pipes, and a lasting audit log
+
+**Hand-off:** Windows has no inherited socket pair like the one version 1 used. Aegis
+uses a named pipe that only the same user can open, and each end checks that the other is
+the same program. **Alternatives:** a local network port (any user or web page could reach
+it); one parent process for all presets (its failure would close Banking too).
+
+**Audit log:** version 1 kept its key in memory, so the log could be checked only until
+the window closed. Now the key is stored locked to the Windows account (DPAPI), and an end
+marker shows entries removed from the end. The seals use HMAC-SHA-256 from AWS-LC, which
+the engine already includes. **Accepted limit:** a program running as the same user can use the key.
+
+**Stricter than version 1:** documentation, test and shared (100.64.0.0/10) address
+ranges, and onion addresses, are refused too.

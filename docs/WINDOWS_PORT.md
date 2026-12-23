@@ -7,23 +7,24 @@ Work goes one phase at a time, and a phase is done when its checks pass on Windo
 ## What is ours and what is not
 
 - **Ours:** everything in `src/`: the window, presets, Link Cleaner, Download
-  Inspector, Site X-ray, Session Sweeper, Command Palette and downloads.
+  Inspector, Site X-ray, Session Sweeper, Command Palette, downloads, hand-off between
+  windows and the audit log.
 - **The engine is [Servo](https://servo.org) 0.9.0**, an independent engine written
   in Rust. It is used unmodified, as a library. It draws pages and runs their code.
 - **Servo runs JavaScript with SpiderMonkey**, a C++ component made by Mozilla. No
   mature JavaScript engine for browsers exists in Rust. This is the one large part
   Aegis shares with Firefox.
 
-The Python and shell version stays as the reference until each part has a Rust
-replacement that passes the same checks. It only works with Firefox on Linux.
+The earlier Python and shell version, which only worked with Firefox on Linux, was
+removed in phase 3 (decision D-026). It is in the Git history up to commit `c29be25`.
 
 ## Phases
 
 | Phase | Result | Done when |
 |---|---|---|
 | **1. Launcher** | Replaced by phase 2; it configured Firefox | Closed by D-025 |
-| **2. Browser, extensions and Banking** | Standard, Guarded and Banking open in our own window; the five extensions are built in | Every rule has a test against the running engine |
-| **3. Several presets at once** | Link hand-off between windows, with Banking receiving none; audit log | The Python launcher's tests have passing Rust versions |
+| **2. Browser, extensions and Banking** (done) | Standard, Guarded and Banking open in our own window; the five extensions are built in | Every rule has a test against the running engine |
+| **3. Several presets at once** (done) | Link hand-off between windows, with Banking receiving none; audit log | The Python launcher's tests have passing Rust versions |
 | **4. Network** | Encrypted DNS, then Tor with fail-closed start and stop | Leak tests pass with real Tor |
 | **5. Isolation** | Page code in a Windows sandbox; Cells; disposable profiles | A page process cannot read the user's files; no data crosses Cells |
 | **6. Link Guard and Trust Ledger** | Phishing checks and explained decisions | Each rule is tested; false positives are measured |
@@ -45,11 +46,37 @@ suspicious files are held back, and saved files carry the Windows internet mark.
 Strict, both Research presets and both Detonation presets refuse to start, because
 the engine cannot keep their promises yet.
 
+## What phase 3 enforces
+
+| Rule | Standard | Guarded | Banking |
+|---|---|---|---|
+| Can hand a page to | Guarded | Nothing yet (Strict cannot start) | Nothing |
+| Can receive a page from | Nothing | Standard | Nothing; it does not listen |
+| Keeps an audit log, or does not open | Yes | Yes | Yes |
+
+- Addresses on this computer or a private network, onion addresses and addresses with a
+  password are never handed over. [The protocol](protocols/handoff-v2.md) has every rule.
+- Only the same Windows user, running the same Aegis program, can hand over a page.
+- A hand-off is on record in both windows before the page opens, or it does not open.
+- The log records blocked links, refused certificate overrides, held downloads, files
+  kept anyway, hand-offs, cleared site data and Link Cleaner changes. It holds site
+  names, never full addresses.
+
+The Python launcher tests for message framing, address rules, the log and hand-offs have
+Rust versions. Its tests for Firefox start-up, Marionette and Linux file descriptors have
+none, because those parts no longer exist.
+
 ## Known limits
 
 - **Not ready for real banking or for hostile pages.** Page code runs in the same
   process as the browser, with the user's rights. Servo has no Windows sandbox, so
   an engine bug could expose the whole account until phase 5.
+- **The audit log shows edits, not every attack.** Its key is locked to the Windows
+  account, so a program running as the same user could forge entries or put back an old
+  copy of the whole folder. When the log passes 2 MB it continues in a new file at the
+  next start, and only one older file is kept.
+- The log does not show refused unencrypted pages, because Servo does not report them.
+- Pages can cause at most 20 log entries a minute; the log says when some were skipped.
 - **No fingerprinting protection and no encrypted DNS yet.** The I3 and N1 levels
   of the running presets are therefore only partly met. The preset panel says so.
 - Servo is young. Some sites look wrong or do not work, and video does not play.

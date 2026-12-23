@@ -1,71 +1,19 @@
-# Python
-__pycache__/
-__pycache__
-*.py[cod]
-*.pyo
-*.pyd
-.Python
-*.egg-info/
-dist/
-.eggs/
+# Build output
+/target
+bin/
 
-# Firefox source / build artifacts
-upstream/firefox-*/
-upstream/*.tar.*
-upstream/*.xz
-upstream/obj-*/
-obj-*/
-obj-*
-
-# Downloads directory (tarballs, checksums, keys)
-downloads/
-downloads
-firefox-esr/
-firefox-esr
-profiles/
-profiles
-*.tar.xz
-*.tar.xz.asc
-*.tar
-*.zip
-SHA256SUMS*
-KEY
-
-# Profile directories used by fast-path testing (never commit a live profile)
-*.profile/
-*.default/
-*.default-release/
-
-# Test artifacts
-tests/fixtures/output/
-tests/crowd-analysis/*.json
-*.lcov
-.coverage
-htmlcov/
-
-# Editor / OS
+# Editor and system files
 .DS_Store
 Thumbs.db
 *.swp
-*.swo
 *~
-.vscode/settings.json
+.vscode/
 .idea/
+__pycache__/
 
-# Build output
-*.o
-*.a
-*.so
-*.dylib
-bin/
-bin/pdeathsig_wrapper
-
-# Secrets (should never be here, but belt-and-suspenders)
+# Keys and secrets must never be here
 *.key
 *.pem
 *.p12
 *.pfx
 secrets.json
-spikes/**/target
-
-/target

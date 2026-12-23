@@ -340,7 +340,7 @@ impl Browser {
     /// Adds a page from another window. It takes the place of an unused tab.
     fn add_arrived(&mut self, webview: WebView) {
         let unused = self.tabs.len() == 1
-            && !self.editing
+            && (!self.editing || self.address.is_empty())
             && self
                 .tab()
                 .is_some_and(|t| t.url().is_none_or(|u| u.as_str() == "about:blank"));
@@ -1436,7 +1436,7 @@ impl View<'_> {
                 ui.heading(format!("Audit log of {}", self.preset.label));
                 match check {
                     Ok(()) => ui.label(format!(
-                        "{total} entries. No entry was changed or removed. It holds site names, never full addresses."
+                        "{total} entries. The check found none changed or missing. The log holds site names, never full addresses."
                     )),
                     Err(e) => ui.colored_label(
                         ui.visuals().error_fg_color,

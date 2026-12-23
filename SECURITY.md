@@ -23,17 +23,16 @@ Include:
 ## Scope
 
 In scope: the Aegis browser codebase, configuration, and built-in modules.
-Out of scope: the upstream Firefox/Gecko engine itself (report those to Mozilla at
-https://www.mozilla.org/en-US/security/bug-bounty/); third-party services integrated
-via opt-in modules.
+Out of scope: the Servo engine itself (report those to the Servo project,
+https://github.com/servo/servo/security).
 
 ## Upstream security releases
 
-Aegis tracks the Firefox ESR security release line. When Mozilla publishes a security
-update, the patch queue is rebased and a new Aegis build is tested and released promptly.
-The current pinned ESR: see `upstream/VERSION`.
+Aegis is pinned to one Servo version, given in `Cargo.toml`. A new version is adopted
+after every check in `docs/VERIFY.md` passes against it. There are no releases yet, so
+there are no security updates yet either.
 
 ## Limits
 
-Aegis is not an official Mozilla or Tor Project product. Do not report Aegis issues to
-Mozilla or the Tor Project.
+Aegis is not a product of the Servo project, Mozilla or the Tor Project. Do not report
+Aegis issues to them.

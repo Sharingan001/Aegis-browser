@@ -4,18 +4,18 @@ Project: "Aegis Browser", our own desktop browser for Windows, written in Rust o
 Servo engine (decision D-025), with multi-level security, isolated Cells, phishing
 protection, and modules. It is not based on Firefox.
 Phases, what is enforced, and known limits: docs/WINDOWS_PORT.md.
-The older Linux version (Python and shell, configures Firefox ESR) is reference only.
+The older Linux version that configured Firefox was removed (D-026). To read it:
+`git show c29be25:<path>` (for example `prototypes/linkguard_prototype.py` for phase 6).
 Where the spec describes Firefox or Gecko, D-025 wins.
 Spec: docs/spec/INDEX.md lists one file per Part of the master blueprint. Read only the
-Parts the current phase needs (see docs/PHASE_READING.md). Full text: docs/MASTER.md.
-Prototype code and tests: prototypes/ (run: python3 -m unittest test_aegis).
+Parts the current phase needs. Full text: Aegis_Browser_MASTER_Blueprint_A-to-Z.md.
 
 ## Hard constraints
 1. No Chromium, Blink, Electron, CEF, or Chromium WebView.
 2. No custom browser engine, TLS, cryptography, or password vault.
 3. Order of preference: Servo preferences -> Servo's embedding API -> built-in Rust
-   modules and Aegis UI -> engine patches (numbered in upstream/patches/, each with
-   reason + test). Servo is used unmodified today.
+   modules and Aegis UI -> engine patches (numbered, each with reason + test). Servo is
+   used unmodified today.
 4. Web content is untrusted; never expose privileged APIs to it. Services consume
    structured events only.
 5. Fail closed. Never silently fall back (especially in Tor mode).
@@ -51,10 +51,7 @@ are checked against this version. Re-run every check before changing it.
 - Checks: `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`,
   `cargo test --release`.
 - Tests use servers on this computer only.
-
-## Linux reference version
-- Pinned to Firefox ESR **153.5.1**, extracted to `firefox-esr/` (NOT installed system-wide).
-- Do NOT replace or modify system Firefox 156.
+- `main` is the main branch and must stay green in `.github/workflows/windows.yml`.
 
 ## Output format (every step)
 1. What you did (short).
