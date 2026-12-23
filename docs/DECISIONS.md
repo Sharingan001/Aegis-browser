@@ -986,5 +986,15 @@ honest pages); points for random names or endings such as `.cn` and `.top` (cann
 fairly, and hits honest sites); a famous name in the path (the ordinary list has no paths, so its
 false alarms cannot be measured).
 
-**Open:** a list of known fraud on this computer would find much more. It needs a source, a
-license and signed updates.
+**Open:** whether a list of known fraud on this computer would find more. Answered in D-037: the
+free lists do not.
+
+## D-037 — 2026-12-23 — No list of known fraud for now
+
+**Decision:** Aegis gets no fraud list. The limits were set before the test: at least 10% of later
+cases found, and at most 10 real sites blocked. The two lists with suitable terms (Phishing.Database
+and CERT Polska) found none of 4,894 later cases in a useful way and blocked 50 real sites. Numbers
+and method: FRAUD_LIST_PLAN.md. The owner agreed to the downloads; no site was opened.
+
+**Alternatives, not measured:** PhishTank (own key, passing on not stated); Google Safe Browsing (no
+commercial use without an agreement, sends part of a hash on a possible match, opt-in only).

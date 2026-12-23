@@ -198,7 +198,8 @@ improved with one half of the lists. These are the results on the other half:
 | PhiUSIIL, ordinary sites | 64,990 | 1 | 11 | 10 |
 
 - **Link Guard misses most phishing.** Most of these addresses show nothing: random names, or
-  ordinary sites that were broken into. Only a list of known fraud could find those.
+  ordinary sites that were broken into. Two free lists of known fraud did not find them either
+  (D-037).
 - The older list looks better mainly because half of it is unencrypted, which is now rare.
 - The last column is calculated. It assumes a first visit and an ordinary password field.
 - The ordinary addresses are encrypted front pages. False alarms on other pages, on free
