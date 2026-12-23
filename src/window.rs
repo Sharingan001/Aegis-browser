@@ -216,6 +216,7 @@ impl App {
             waker: Box::new(Waker(self.proxy.clone())),
             context: page_context.clone(),
             dns_roots: crate::relay::public_roots(),
+            tor: Default::default(),
             host_file: None,
         })?;
         let first = engine.open(self.first.clone(), window.scale_factor() as f32);
@@ -1062,6 +1063,7 @@ impl View<'_> {
         match self.preset.name {
             "banking" => Color32::from_rgb(0x1b, 0x7f, 0x4b),
             "guarded" => Color32::from_rgb(0x1f, 0x6f, 0x9f),
+            "research_tor" => Color32::from_rgb(0x7d, 0x46, 0x98),
             _ => Color32::from_rgb(0x5b, 0x60, 0x70),
         }
     }
@@ -1163,6 +1165,7 @@ impl View<'_> {
                 .and_then(WebView::url)
                 .and_then(|url| match url.scheme() {
                     "https" => Some("Encrypted"),
+                    "http" if downloads::is_onion(&url) => Some("Encrypted by Tor"),
                     "http" if downloads::may_connect(&url, true) => Some("This computer"),
                     "http" => Some("Not encrypted"),
                     _ => None,

@@ -827,3 +827,45 @@ changed.
 
 **Cost:** the old version, including the Link Guard prototype phase 6 builds on, exists
 only in the owner's backup file (`aegis-history-backup.bundle`).
+
+## D-030 — 2026-12-23 — Tor through Arti, and Research (Tor) may start
+
+**Decision (owner):** Tor is built in as Arti, the Tor Project's Rust version
+(`arti-client` 0.49.0). Research (Tor) may start although its uniform fingerprint (I2)
+does not exist yet. This is an exception to rule R2. A warning that must be accepted at
+each start says that sites may recognise the browser.
+
+**How:** the relay of D-028 passes each name to Tor instead of looking it up. A window's
+relay has one route for its whole life, so there is no direct route to fall back to.
+
+**Stricter than the spec asks for S1:** plain HTTP is refused, except for onion addresses,
+because the last Tor computer could read and change it. All WebSockets are refused, because
+Servo connects them around the relay. Cookies, site data and visits stay in memory, and the
+audit log leaves out site names. Pages cannot be handed out of or into this window.
+
+**Different from D-013:** the window opens before Tor is connected and shows its state.
+Nothing loads until then.
+
+**Alternatives:** the original `tor.exe` (tested for longer, but a separate C program to
+ship, start and watch); keeping the preset locked.
+
+**Accepted costs:** an older page of the Tor Project advises against Arti in production;
+newer ones call it ready. Sites are kept apart by the address that is contacted, not by the
+page that contacts it, so one tracker used by two sites sees the same exit address on both.
+
+**Not built:** bridges (N3), a "new identity" button, and Research strict, which still waits
+for the uniform fingerprint.
+
+## D-031 — 2026-12-23 — A changed copy of `derive_more`
+
+**Decision:** `vendor/derive_more` is version 2.1.1 with one change: its feature `full` no
+longer includes `eq`. Neither Servo nor Arti is changed.
+
+**Why:** Arti turns on `full`. Cargo then gives Servo's `webrender` the same features, and
+`webrender` picks up `derive_more`'s `PartialEq` instead of Rust's and does not compile. No
+Arti package uses that `PartialEq`.
+
+**Alternatives:** a changed copy of `webrender` (4 MB of the engine); Arti in a second
+program, built separately.
+
+**Remove it** when either side changes, and check when updating Servo or Arti.

@@ -23,6 +23,7 @@ use aegis::handoff::{self, Outcome, Refusal};
 use aegis::preset::Preset;
 use aegis::profile::{Profile, now};
 use aegis::xray::Finding;
+use arti_client::config::{TorClientConfigBuilder, dir::FallbackDir};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -90,7 +91,12 @@ const SCENARIOS: &[Scenario] = &[
         no_name_leaks("banking", dir)
     }),
     ("dns_failure_stops_the_page", dns_failure_stops_the_page),
+    ("tor_fails_closed", tor_fails_closed),
 ];
+
+/// Uses the real Tor network, so it runs only when named:
+/// `cargo test --release --test live -- real_tor`.
+const REAL_TOR: Scenario = ("real_tor", real_tor);
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -99,6 +105,7 @@ fn main() -> ExitCode {
     {
         let (_, scenario) = SCENARIOS
             .iter()
+            .chain([&REAL_TOR])
             .find(|(n, _)| n == name)
             .expect("known scenario");
         scenario(Path::new(dir));
@@ -106,8 +113,10 @@ fn main() -> ExitCode {
         std::process::exit(0);
     }
     let filter = arguments.iter().find(|a| !a.starts_with('-'));
+    let real_tor = filter.is_some_and(|f| f == REAL_TOR.0).then_some(&REAL_TOR);
     let selected: Vec<_> = SCENARIOS
         .iter()
+        .chain(real_tor)
         .filter(|(n, _)| filter.is_none_or(|f| n.contains(f.as_str())))
         .collect();
     let next = Mutex::new(selected.iter());
@@ -407,6 +416,10 @@ impl Browser {
     }
 
     fn start_in(preset: &str, dir: &Path, profile: &Path) -> Self {
+        Self::start_with(preset, dir, profile, TorClientConfigBuilder::default())
+    }
+
+    fn start_with(preset: &str, dir: &Path, profile: &Path, tor: TorClientConfigBuilder) -> Self {
         let host_file = dir.join("hosts");
         fs::write(&host_file, HOSTS).unwrap();
         let (sender, woken) = channel();
@@ -419,6 +432,7 @@ impl Browser {
             preset: Preset::startable(preset).unwrap(),
             profile,
             dns_roots: dns.roots.clone(),
+            tor,
             waker: Box::new(Waker(sender)),
             context: Rc::new(context),
             host_file: Some(host_file),
@@ -1249,4 +1263,116 @@ fn dns_failure_stops_the_page(dir: &Path) {
     b.dns.broken.store(false, Ordering::Relaxed);
     b.engine.navigate(&b.tab, server.url("plain.test", "/"));
     b.wait_title("plain");
+}
+
+// ---- Tor ----
+
+/// Every way out a page has, tried while Tor cannot be reached.
+fn tor_fails_closed(dir: &Path) {
+    let server = Server::start(|_| page("", "<title>reached</title>"));
+    // Answers the first bytes with silence, as a blocked network would.
+    let entrance = Server::listen(|mut stream, seen| {
+        seen.lock().unwrap().push(read_request(&mut stream));
+        thread::sleep(Duration::from_secs(60));
+    });
+    let mut only_entrance = FallbackDir::builder();
+    only_entrance
+        .rsa_identity([23; 20].into())
+        .ed_identity([99; 32].into())
+        .orports()
+        .push(([127, 0, 0, 1], entrance.port).into());
+    let mut tor = TorClientConfigBuilder::default();
+    tor.tor_network().set_fallback_caches(vec![only_entrance]);
+    let profile = dir.join("research_tor");
+    let mut b = Browser::start_with("research_tor", dir, &profile, tor);
+
+    let port = server.port;
+    b.js(&format!(
+        "for (const host of ['leak.test', 'plain.test', '127.0.0.1', 'localhost']) {{
+           for (const scheme of ['http', 'https']) {{
+             new Image().src = `${{scheme}}://${{host}}:{port}/image`;
+             fetch(`${{scheme}}://${{host}}:{port}/fetch`).catch(() => {{}});
+           }}
+           for (const scheme of ['ws', 'wss']) {{
+             try {{ new WebSocket(`${{scheme}}://${{host}}:{port}/socket`); }} catch {{}}
+           }}
+         }}
+         1"
+    ));
+    for host in ["leak.test", "127.0.0.1", "localhost"] {
+        b.engine.navigate(&b.tab, server.url(host, "/page"));
+        b.settle();
+    }
+    b.engine
+        .download(server.url("127.0.0.1", "/a.pdf"), dir.join("downloads"));
+    b.engine.xray(server.url("127.0.0.1", "/xray"));
+    b.wait("Tor to be tried", |_| !entrance.requests().is_empty());
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !b.notices.iter().any(|n| n.contains("Tor is not connected")) {
+        assert!(Instant::now() < deadline, "no warning: {:?}", b.notices);
+        b.turn();
+    }
+    assert_eq!(server.requests(), Vec::<String>::new(), "got around Tor");
+    assert_eq!(*b.dns.asked.lock().unwrap(), Vec::<String>::new());
+
+    // The log says what happened, but not where.
+    let log = b.log();
+    assert!(log.contains(&"websocket-refused  ".into()), "{log:?}");
+    assert!(log.contains(&"network-failed  ".into()), "{log:?}");
+    b.close();
+    forgets(&profile, "leak.test");
+}
+
+/// No file names `site`. Tor's own files are passed over: they name its makers.
+fn forgets(folder: &Path, site: &str) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.ends_with("tor") {
+            continue;
+        } else if path.is_dir() {
+            forgets(&path, site);
+        } else if let Ok(content) = fs::read(&path) {
+            let found = content.windows(site.len()).any(|w| w == site.as_bytes());
+            assert!(!found, "{} names {site}", path.display());
+        }
+    }
+}
+
+fn real_tor(dir: &Path) {
+    let profile = dir.join("research_tor");
+    let mut b = Browser::start("research_tor", dir);
+    let deadline = Instant::now() + Duration::from_secs(80);
+    while !b.notices.iter().any(|n| n == "Connected to Tor.") {
+        assert!(Instant::now() < deadline, "{:?}", b.notices);
+        b.turn();
+    }
+    let load = |b: &mut Browser, address: &str, part: &str| {
+        b.engine.navigate(&b.tab, Url::parse(address).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let shown = b.js("location.href + ' ' + document.documentElement.outerHTML");
+            if let JSValue::String(shown) = &shown
+                && shown.starts_with(address)
+                && shown.contains(part)
+            {
+                return shown.clone();
+            }
+            assert!(Instant::now() < deadline, "{address}: {shown:?}");
+            b.turn();
+        }
+    };
+    // The Tor Project's own check, by name, and its site as an onion service.
+    let answer = load(&mut b, "https://check.torproject.org/api/ip", "IsTor");
+    assert!(answer.contains("\"IsTor\":true"), "{answer}");
+    load(
+        &mut b,
+        "http://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion/",
+        "Tor Project",
+    );
+    assert_eq!(*b.dns.asked.lock().unwrap(), Vec::<String>::new());
+    b.close();
+    forgets(&profile, "torproject.org");
+    forgets(&profile, "2gzyxa5ihm7nsggf");
+    forgets(&profile.join("tor"), "check.torproject.org");
+    forgets(&profile.join("tor"), "2gzyxa5ihm7nsggf");
 }

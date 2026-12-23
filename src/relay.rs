@@ -1,14 +1,17 @@
-//! Encrypted DNS (level N1). Servo cannot look names up over HTTPS, but it can use
-//! a proxy, so Aegis runs a small one inside its own process. The relay resolves
-//! every name over encrypted DNS and connects. Pages stay encrypted end to end:
-//! the relay sees host names, never what is sent. When the DNS server does not
-//! answer, the connection fails; Windows is never asked instead.
+//! Encrypted DNS (level N1) and Tor (level N2). Servo can do neither, but it can
+//! use a proxy, so Aegis runs a small one inside its own process. The relay looks
+//! every name up over encrypted DNS and connects, or passes the name to Tor.
+//! Encrypted pages stay so end to end: the relay sees host names, not what is
+//! sent. A relay has one route for its whole life. When that fails, the connection
+//! fails; there is no other way out.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arti_client::{DataStream, IsolationToken, StreamPrefs, TorClient, TorClientConfig};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use http::{Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full, Limited};
@@ -17,10 +20,13 @@ use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use rustls::{ClientConfig, RootCertStore};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
+use tor_rtcompat::tokio::TokioRustlsRuntime;
 use url::{Host, Url};
+
+use crate::engine::site_of;
 
 /// Quad9, written as a number: looking up the DNS server's own name would need
 /// the unencrypted DNS this replaces.
@@ -34,69 +40,75 @@ pub fn public_roots() -> RootCertStore {
     webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect()
 }
 
-struct Relay {
-    resolver: Url,
-    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
-    /// What a client must present. Other programs could otherwise browse with it.
-    authorization: String,
-    on_failure: Box<dyn Fn() + Send + Sync>,
+/// Which way a window's connections go.
+#[expect(clippy::large_enum_variant, reason = "a window has one")]
+pub enum Route {
+    /// The DNS server's address, and who may vouch for it.
+    EncryptedDns(String, RootCertStore),
+    Tor(TorClientConfig),
 }
 
-/// Starts the relay and returns its address, password included. `on_failure` is
-/// called whenever the DNS server gives no usable answer.
-pub fn start(
-    resolver: &str,
-    roots: RootCertStore,
-    on_failure: impl Fn() + Send + Sync + 'static,
-) -> io::Result<String> {
-    let resolver = Url::parse(resolver)
-        .ok()
-        .filter(|u| {
-            u.scheme() == "https" && matches!(u.host(), Some(Host::Ipv4(_) | Host::Ipv6(_)))
-        })
-        .ok_or(io::Error::other(
-            "dns_resolver in settings.json must be an https address with a number, such as https://9.9.9.9/dns-query",
-        ))?;
+/// News for the user: progress, or what went wrong.
+pub type News = Result<&'static str, String>;
+
+trait Connection: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Connection for T {}
+
+#[expect(clippy::large_enum_variant, reason = "a window has one")]
+enum Way {
+    Dns(Dns),
+    Tor(Tor),
+}
+
+struct Relay {
+    way: Way,
+    /// What a client must present. Other programs could otherwise browse with it.
+    authorization: String,
+    tell: Box<dyn Fn(News) + Send + Sync>,
+}
+
+struct Dns {
+    resolver: Url,
+    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+}
+
+struct Tor {
+    client: Arc<TorClient<TokioRustlsRuntime>>,
+    /// Sites that must not share a path through Tor. New at each start.
+    sites: Mutex<HashMap<String, IsolationToken>>,
+}
+
+/// Starts the relay and returns its address, password included. The Tor route
+/// needs a default `rustls` provider.
+pub fn start(route: Route, tell: impl Fn(News) + Send + Sync + 'static) -> io::Result<String> {
+    // Tor needs more than one thread: it blocks one while it writes to disk.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let way = match route {
+        Route::EncryptedDns(resolver, roots) => Way::Dns(Dns::new(&resolver, roots)?),
+        Route::Tor(config) => Way::Tor(Tor::new(config, runtime.handle().clone())?),
+    };
     let mut secret = [0; 32];
     aws_lc_rs::rand::fill(&mut secret).map_err(|_| io::Error::other("no random numbers"))?;
     let password: String = secret.iter().map(|b| format!("{b:02x}")).collect();
-
-    let tls = ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(io::Error::other)?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    // Quad9 answers HTTP/2 only.
-    let connector = HttpsConnectorBuilder::new()
-        .with_tls_config(tls)
-        .https_only()
-        .enable_http2()
-        .build();
     let relay = Arc::new(Relay {
-        resolver,
-        client: Client::builder(TokioExecutor::new())
-            .timer(TokioTimer::new())
-            .pool_timer(TokioTimer::new())
-            // Notices a connection that died, for example while the PC slept.
-            .http2_keep_alive_interval(Duration::from_secs(2))
-            .http2_keep_alive_timeout(Duration::from_secs(2))
-            .build(connector),
+        way,
         authorization: BASE64_STANDARD.encode(format!("aegis:{password}")),
-        on_failure: Box::new(on_failure),
+        tell: Box::new(tell),
     });
 
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     std::thread::Builder::new()
         .name("aegis-relay".into())
         .spawn(move || {
             runtime.block_on(async {
+                if let Way::Tor(_) = &relay.way {
+                    tokio::spawn(relay.clone().join_tor());
+                }
                 let listener = TcpListener::from_std(listener).expect("the socket is open");
                 loop {
                     match listener.accept().await {
@@ -109,6 +121,104 @@ pub fn start(
             })
         })?;
     Ok(format!("http://aegis:{password}@127.0.0.1:{port}"))
+}
+
+impl Dns {
+    fn new(resolver: &str, roots: RootCertStore) -> io::Result<Self> {
+        let resolver = Url::parse(resolver)
+        .ok()
+        .filter(|u| {
+            u.scheme() == "https" && matches!(u.host(), Some(Host::Ipv4(_) | Host::Ipv6(_)))
+        })
+        .ok_or(io::Error::other(
+            "dns_resolver in settings.json must be an https address with a number, such as https://9.9.9.9/dns-query",
+        ))?;
+        let tls = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        // Quad9 answers HTTP/2 only.
+        let connector = HttpsConnectorBuilder::new()
+            .with_tls_config(tls)
+            .https_only()
+            .enable_http2()
+            .build();
+        Ok(Self {
+            resolver,
+            client: Client::builder(TokioExecutor::new())
+                .timer(TokioTimer::new())
+                .pool_timer(TokioTimer::new())
+                // Notices a connection that died, for example while the PC slept.
+                .http2_keep_alive_interval(Duration::from_secs(2))
+                .http2_keep_alive_timeout(Duration::from_secs(2))
+                .build(connector),
+        })
+    }
+
+    // shortcut: no cache, so each new connection asks again; add one that honors
+    // the answers' lifetimes if pages feel slow.
+    async fn resolve(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+        if let Ok(ip) = host.trim_matches(['[', ']']).parse() {
+            return Ok(vec![ip]);
+        }
+        let name = host.trim_end_matches('.').to_ascii_lowercase();
+        match name.rsplit('.').next() {
+            Some("localhost") => {
+                return Ok(vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]);
+            }
+            // The DNS server must not learn which onion service was wanted.
+            Some("onion") => return Ok(Vec::new()),
+            _ => {}
+        }
+        let (v4, v6) = tokio::join!(self.ask(&name, A), self.ask(&name, AAAA));
+        let mut addresses = Vec::new();
+        let mut failure = None;
+        for answer in [v4, v6] {
+            match answer {
+                Ok(found) => addresses.extend(found),
+                Err(e) => failure = Some(e),
+            }
+        }
+        match failure {
+            _ if !addresses.is_empty() => Ok(addresses),
+            Some(e) => Err(e),
+            None => Ok(addresses),
+        }
+    }
+
+    async fn ask(&self, name: &str, kind: u16) -> io::Result<Vec<IpAddr>> {
+        let question = question(name, kind).ok_or(io::ErrorKind::InvalidInput)?;
+        let once = || async {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(self.resolver.as_str())
+                .header("content-type", "application/dns-message")
+                .header("accept", "application/dns-message")
+                .body(Full::from(question.clone()))
+                .map_err(io::Error::other)?;
+            let answer = self
+                .client
+                .request(request)
+                .await
+                .map_err(io::Error::other)?;
+            if answer.status() != StatusCode::OK {
+                return Err(io::Error::other("the DNS server refused"));
+            }
+            let body = Limited::new(answer.into_body(), 65_535)
+                .collect()
+                .await
+                .map_err(io::Error::other)?;
+            addresses(&body.to_bytes(), kind).ok_or(io::ErrorKind::InvalidData.into())
+        };
+        // The second try gets a new connection if the first one had died.
+        match timeout(Duration::from_secs(5), once()).await {
+            Ok(Ok(found)) => Ok(found),
+            _ => timeout(Duration::from_secs(5), once()).await?,
+        }
+    }
 }
 
 async fn serve(relay: Arc<Relay>, mut client: TcpStream) {
@@ -174,82 +284,86 @@ impl Relay {
             .ok_or("400 Bad Request")
     }
 
-    async fn connect(&self, host: &str, port: u16) -> io::Result<TcpStream> {
-        let addresses: Vec<SocketAddr> = self
-            .resolve(host)
-            .await?
-            .into_iter()
-            .map(|ip| (ip, port).into())
-            .collect();
-        timeout(Duration::from_secs(15), TcpStream::connect(&addresses[..])).await?
-    }
-
-    // shortcut: no cache, so each new connection asks again; add one that honors
-    // the answers' lifetimes if pages feel slow.
-    async fn resolve(&self, host: &str) -> io::Result<Vec<IpAddr>> {
-        if let Ok(ip) = host.trim_matches(['[', ']']).parse() {
-            return Ok(vec![ip]);
-        }
-        let name = host.trim_end_matches('.').to_ascii_lowercase();
-        match name.rsplit('.').next() {
-            Some("localhost") => {
-                return Ok(vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]);
+    async fn connect(&self, host: &str, port: u16) -> io::Result<Box<dyn Connection>> {
+        match &self.way {
+            Way::Dns(dns) => {
+                let found = dns.resolve(host).await.inspect_err(|_| {
+                    (self.tell)(Err("The encrypted DNS server did not answer, so the page could not load. Aegis does not use unencrypted DNS instead.".into()));
+                })?;
+                let addresses: Vec<SocketAddr> =
+                    found.into_iter().map(|ip| (ip, port).into()).collect();
+                let stream = TcpStream::connect(&addresses[..]);
+                Ok(Box::new(timeout(Duration::from_secs(15), stream).await??))
             }
-            // The DNS server must not learn which onion service was wanted.
-            Some("onion") => return Err(io::Error::other("onion services need Tor")),
-            _ => {}
-        }
-        let (v4, v6) = tokio::join!(self.ask(&name, A), self.ask(&name, AAAA));
-        let mut addresses = Vec::new();
-        let mut failure = None;
-        for answer in [v4, v6] {
-            match answer {
-                Ok(found) => addresses.extend(found),
-                Err(e) => failure = Some(e),
+            Way::Tor(tor) => {
+                let stream = timeout(Duration::from_secs(90), tor.connect(host, port)).await;
+                // Otherwise the site is at fault, and the page says so.
+                if !matches!(stream, Ok(Ok(_)))
+                    && !tor.client.bootstrap_status().ready_for_traffic()
+                {
+                    (self.tell)(Err(tor.trouble()));
+                }
+                Ok(Box::new(stream?.map_err(io::Error::other)?))
             }
-        }
-        match failure {
-            _ if !addresses.is_empty() => Ok(addresses),
-            Some(e) => {
-                (self.on_failure)();
-                Err(e)
-            }
-            None => Err(io::ErrorKind::NotFound.into()),
         }
     }
 
-    async fn ask(&self, name: &str, kind: u16) -> io::Result<Vec<IpAddr>> {
-        let question = question(name, kind).ok_or(io::ErrorKind::InvalidInput)?;
-        let once = || async {
-            let request = Request::builder()
-                .method(Method::POST)
-                .uri(self.resolver.as_str())
-                .header("content-type", "application/dns-message")
-                .header("accept", "application/dns-message")
-                .body(Full::from(question.clone()))
-                .map_err(io::Error::other)?;
-            let answer = self
-                .client
-                .request(request)
-                .await
-                .map_err(io::Error::other)?;
-            if answer.status() != StatusCode::OK {
-                return Err(io::Error::other("the DNS server refused"));
+    /// Connects to Tor ahead of the first page, and keeps trying.
+    async fn join_tor(self: Arc<Self>) {
+        let Way::Tor(tor) = &self.way else { return };
+        (self.tell)(Ok("Connecting to Tor. The first time can take a minute."));
+        let mut told = false;
+        while !matches!(
+            timeout(Duration::from_secs(30), tor.client.bootstrap()).await,
+            Ok(Ok(()))
+        ) {
+            if !told {
+                (self.tell)(Err(tor.trouble()));
+                told = true;
             }
-            let body = Limited::new(answer.into_body(), 65_535)
-                .collect()
-                .await
-                .map_err(io::Error::other)?;
-            addresses(&body.to_bytes(), kind).ok_or(io::ErrorKind::InvalidData.into())
-        };
-        // The second try gets a new connection if the first one had died.
-        match timeout(Duration::from_secs(5), once()).await {
-            Ok(Ok(found)) => Ok(found),
-            _ => timeout(Duration::from_secs(5), once()).await?,
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
+        (self.tell)(Ok("Connected to Tor."));
     }
 }
 
+impl Tor {
+    /// Connects to nothing yet.
+    fn new(config: TorClientConfig, runtime: tokio::runtime::Handle) -> io::Result<Self> {
+        Ok(Self {
+            client: TorClient::with_runtime(TokioRustlsRuntime::from(runtime))
+                .config(config)
+                .create_unbootstrapped()
+                .map_err(io::Error::other)?,
+            sites: Mutex::default(),
+        })
+    }
+
+    async fn connect(&self, host: &str, port: u16) -> arti_client::Result<DataStream> {
+        // Tor finds the address itself. It refuses addresses on this computer and
+        // on private networks.
+        let host = host.trim_matches(['[', ']']).trim_end_matches('.');
+        let mut prefs = StreamPrefs::new();
+        prefs.set_isolation(self.token(host));
+        self.client.connect_with_prefs((host, port), &prefs).await
+    }
+
+    fn token(&self, host: &str) -> IsolationToken {
+        let site = Url::parse(&format!("https://{host}/"))
+            .ok()
+            .and_then(|url| site_of(&url))
+            .unwrap_or_else(|| host.to_owned());
+        let mut sites = self.sites.lock().expect("no holder can panic");
+        *sites.entry(site).or_insert_with(IsolationToken::new)
+    }
+
+    fn trouble(&self) -> String {
+        format!(
+            "Tor is not connected ({}). Nothing loads until it is, and nothing is sent around it. Aegis keeps trying.",
+            self.client.bootstrap_status()
+        )
+    }
+}
 /// A DNS query (RFC 1035). `None` when `name` cannot be a host name.
 fn question(name: &str, kind: u16) -> Option<Vec<u8>> {
     // Number 0, "recursion desired", one question.
@@ -369,7 +483,11 @@ mod tests {
         use std::io::{Read, Write};
         let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let target = site.local_addr().unwrap();
-        let address = start(DEFAULT_RESOLVER, public_roots(), || {}).unwrap();
+        let address = start(
+            Route::EncryptedDns(DEFAULT_RESOLVER.into(), public_roots()),
+            |_| {},
+        )
+        .unwrap();
         let (login, place) = address["http://".len()..].split_once('@').unwrap();
         let ask = |first: &str, login: &str| {
             let mut stream = std::net::TcpStream::connect(place).unwrap();
@@ -392,6 +510,24 @@ mod tests {
     }
 
     #[test]
+    fn each_site_has_its_own_path_through_tor() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let dir = tempfile::tempdir().unwrap();
+        let config = arti_client::config::TorClientConfigBuilder::from_directories(
+            dir.path().join("state"),
+            dir.path().join("cache"),
+        );
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let tor = Tor::new(config.build().unwrap(), runtime.handle().clone()).unwrap();
+        let same = |a: &str, b: &str| tor.token(a) == tor.token(b);
+        assert!(same("www.example.com", "cdn.example.com"));
+        assert!(!same("example.com", "example.org"));
+        assert!(!same("a.github.io", "b.github.io"));
+        assert!(!same("192.0.2.1", "192.0.2.2"));
+        assert!(!same("a.onion", "b.onion"));
+    }
+
+    #[test]
     fn the_dns_server_must_be_a_number_over_https() {
         for bad in [
             "https://dns.quad9.net/dns-query",
@@ -399,7 +535,10 @@ mod tests {
             "9.9.9.9",
             "",
         ] {
-            assert!(start(bad, public_roots(), || {}).is_err(), "{bad}");
+            assert!(
+                start(Route::EncryptedDns(bad.into(), public_roots()), |_| {}).is_err(),
+                "{bad}"
+            );
         }
     }
 }

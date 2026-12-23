@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+arti-client = { version = "=0.49.0", default-features = false, features = ["onion-service-client", "rustls", "static-sqlite", "tokio", "vanguards"] }
 base64 = "0.22"
 content-security-policy = "=0.9.0"
 egui = "0.34.3"
@@ -33,7 +34,8 @@ servo = { version = "=0.9.0", default-features = false, features = [
     "js_jit",
 ] }
 sha2 = "0.10"
-tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
+tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "time"] }
+tor-rtcompat = { version = "=0.49.0", default-features = false, features = ["rustls", "tokio"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 url = "2.5"
 windows-sys = { version = "0.61", features = [
@@ -65,3 +67,8 @@ harness = false
 [profile.release]
 debug = false
 strip = true
+
+# The one change: `full` no longer turns on `eq`. Arti asks for `full`, and with `eq` the
+# engine picks up this package's `PartialEq` instead of Rust's and does not compile (D-031).
+[patch.crates-io]
+derive_more = { path = "vendor/derive_more" }

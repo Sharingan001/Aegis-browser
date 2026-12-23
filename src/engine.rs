@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
+use arti_client::config::{CfgPath, TorClientConfigBuilder};
 use content_security_policy::Destination;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use servo::{
@@ -23,7 +24,7 @@ use crate::handoff::{self, Arrival, Outcome};
 use crate::links;
 use crate::preset::{Preset, Surface};
 use crate::profile::{Profile, now, stale_sites};
-use crate::relay;
+use crate::relay::{self, Route};
 use crate::xray::{self, Finding};
 
 /// Something the window has to show or decide.
@@ -56,7 +57,7 @@ enum Finished {
     Xray(Url, Result<Vec<Finding>, String>),
     Arrived(Arrival),
     HandedOff(&'static Preset, String, Outcome),
-    DnsFailed,
+    Network(relay::News),
 }
 
 /// How many entries pages may cause in the audit log each minute, so that no
@@ -70,6 +71,8 @@ pub struct Config {
     pub context: Rc<dyn RenderingContext>,
     /// Who may vouch for the encrypted DNS server.
     pub dns_roots: rustls::RootCertStore,
+    /// How to reach Tor. The folders are filled in here.
+    pub tor: TorClientConfigBuilder,
     /// Host names the engine resolves when it connects without the relay. Set by
     /// the tests only, to show that it never does.
     pub host_file: Option<PathBuf>,
@@ -111,7 +114,7 @@ fn preferences(preset: &Preset, proxy: &str) -> Preferences {
         network_enforce_tls_enabled: preset.https_only(),
         ..Preferences::default()
     };
-    // Every name is looked up by the relay, over encrypted DNS.
+    // The relay is the only way out: it encrypts DNS, or uses Tor.
     prefs.network_http_proxy_uri = proxy.into();
     prefs.network_https_proxy_uri = proxy.into();
     prefs.network_http_no_proxy = String::new();
@@ -119,7 +122,7 @@ fn preferences(preset: &Preset, proxy: &str) -> Preferences {
     prefs.network_use_webpki_roots = true;
     // Servers on this computer rarely have certificates.
     prefs.network_enforce_tls_localhost = false;
-    prefs.network_enforce_tls_onion = true;
+    prefs.network_enforce_tls_onion = !preset.uses_tor();
     prefs.network_local_directory_listing_enabled = false;
     // Features that reveal the device or its network, or that Aegis has no
     // interface for. Off in every preset.
@@ -179,7 +182,9 @@ pub fn parse_address(text: &str, search: bool) -> Option<Url> {
         && let Ok(mut url) = Url::parse(&format!("https://{text}"))
         && let Some(host) = url.host_str()
     {
-        if host == "localhost" || host.starts_with("127.") || host == "[::1]" {
+        // Few onion services have certificates. Tor encrypts the way to them.
+        let bare = host == "localhost" || host.starts_with("127.") || host == "[::1]";
+        if bare || downloads::is_onion(&url) {
             url.set_scheme("http").ok()?;
             return Some(url);
         }
@@ -201,6 +206,8 @@ impl Rules {
     /// Writes to the audit log. When this fails, the user is told, and whatever
     /// had to be recorded must not happen.
     fn record(&self, event: &str, site: &str, detail: &str) -> bool {
+        // What was visited through Tor is not kept, here either.
+        let site = if self.preset.uses_tor() { "" } else { site };
         let result = self.profile.borrow_mut().audit.append(event, site, detail);
         if let Err(e) = &result {
             self.push(Event::Notice(format!(
@@ -248,6 +255,9 @@ impl Rules {
     }
 
     fn record_visit(&self, url: &Url) {
+        if self.preset.uses_tor() {
+            return;
+        }
         let Some(site) = site_of(url) else { return };
         let mut profile = self.profile.borrow_mut();
         let last = profile.visits.insert(site, now()).unwrap_or(0);
@@ -261,17 +271,17 @@ impl Rules {
     }
 }
 
-/// Servo 0.9.0 connects WebSockets without the proxy, so their names would be
-/// looked up without encryption. Addresses that need no lookup are let through.
-fn is_leaking_websocket(load: &WebResourceLoad) -> bool {
-    let request = load.request();
-    let upgrade = request.headers.get("upgrade");
-    upgrade.is_some_and(|u| u.as_bytes().eq_ignore_ascii_case(b"websocket"))
-        && request.url.as_url().domain() != Some("localhost")
-        && request.url.as_url().domain().is_some()
-}
-
 impl Rules {
+    /// Servo 0.9.0 connects WebSockets without the proxy. All of them would bypass
+    /// Tor. Without Tor, those that need no name looked up are let through.
+    fn is_leaking_websocket(&self, load: &WebResourceLoad) -> bool {
+        let request = load.request();
+        let upgrade = request.headers.get("upgrade");
+        let name = request.url.as_url().domain();
+        upgrade.is_some_and(|u| u.as_bytes().eq_ignore_ascii_case(b"websocket"))
+            && (self.preset.uses_tor() || name.is_some_and(|n| n != "localhost"))
+    }
+
     fn refuse_websocket(&self, load: WebResourceLoad) {
         let url = load.request().url.as_url().clone();
         self.record_page("websocket-refused", &site_of(&url).unwrap_or_default(), "");
@@ -282,7 +292,7 @@ impl Rules {
 /// Requests that belong to no tab, such as those of shared workers.
 impl ServoDelegate for Rules {
     fn load_web_resource(&self, load: WebResourceLoad) {
-        if is_leaking_websocket(&load) {
+        if self.is_leaking_websocket(&load) {
             self.refuse_websocket(load);
         }
     }
@@ -346,7 +356,7 @@ impl WebViewDelegate for Rules {
     }
 
     fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
-        if is_leaking_websocket(&load) {
+        if self.is_leaking_websocket(&load) {
             self.refuse_websocket(load);
             return;
         }
@@ -433,29 +443,37 @@ impl WebViewDelegate for Rules {
 }
 
 impl Engine {
-    /// Fails when names could not be looked up over encrypted DNS.
+    /// Fails when the preset's only way to the network cannot be set up.
     pub fn new(config: Config) -> std::io::Result<Self> {
         // An error means a provider is already installed, which is just as good.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (sender, receiver) = channel();
-        let failed = (Mutex::new(config.waker.clone_box()), sender.clone());
-        let proxy = relay::start(
-            &config.profile.settings.dns_resolver,
-            config.dns_roots,
-            move || {
-                let (waker, sender) = &failed;
-                if sender.send(Finished::DnsFailed).is_ok()
-                    && let Ok(waker) = waker.lock()
-                {
-                    waker.wake();
-                }
-            },
-        )?;
+        let told = (Mutex::new(config.waker.clone_box()), sender.clone());
+        let route = if config.preset.uses_tor() {
+            let folder = |name| CfgPath::new_literal(config.profile.dir.join("tor").join(name));
+            let mut tor = config.tor;
+            tor.storage()
+                .state_dir(folder("state"))
+                .cache_dir(folder("cache"));
+            Route::Tor(tor.build().map_err(std::io::Error::other)?)
+        } else {
+            let resolver = config.profile.settings.dns_resolver.clone();
+            Route::EncryptedDns(resolver, config.dns_roots)
+        };
+        let proxy = relay::start(route, move |news| {
+            let (waker, sender) = &told;
+            if sender.send(Finished::Network(news)).is_ok()
+                && let Ok(waker) = waker.lock()
+            {
+                waker.wake();
+            }
+        })?;
         let prefs = preferences(config.preset, &proxy);
         let user_agent = prefs.user_agent.clone();
         let servo = ServoBuilder::default()
             .opts(Opts {
-                config_dir: Some(config.profile.dir.join("engine")),
+                // Without a folder, the engine keeps site data in memory.
+                config_dir: (!config.preset.uses_tor()).then(|| config.profile.dir.join("engine")),
                 host_file: config.host_file,
                 ..Opts::default()
             })
@@ -469,8 +487,8 @@ impl Engine {
             .cloned()
             .map(Event::Notice)
             .collect();
-        // Banking does not listen at all, so nothing can reach it.
-        if !config.preset.is_banking() {
+        // These do not listen at all, so nothing can reach them.
+        if !config.preset.is_banking() && !config.preset.uses_tor() {
             let arrived = (Mutex::new(config.waker.clone_box()), sender.clone());
             let listening = handoff::listen(&config.profile.dir, config.preset, move |arrival| {
                 let (waker, sender) = &arrived;
@@ -566,9 +584,11 @@ impl Engine {
                 }
                 Finished::Xray(url, result) => Event::Xray(url, result),
                 Finished::Arrived(arrival) => Event::Arrived(arrival),
-                Finished::DnsFailed => Event::Notice(
-                    "The encrypted DNS server did not answer, so the page could not load. Aegis does not use unencrypted DNS instead.".into(),
-                ),
+                Finished::Network(Ok(text)) => Event::Notice(text.into()),
+                Finished::Network(Err(text)) => {
+                    self.rules.record_page("network-failed", "", "");
+                    Event::Notice(text)
+                }
                 Finished::HandedOff(to, site, outcome) => {
                     self.record_outcome(to, &site, &outcome);
                     Event::HandedOff(to, outcome)
@@ -702,6 +722,10 @@ impl Engine {
     /// Sites whose data Session Sweeper would clear. Changes nothing, except that
     /// sites seen for the first time start counting from now.
     pub fn sweep_preview(&self) -> Vec<String> {
+        // Its data goes when the window closes, and visits are not kept.
+        if self.preset().uses_tor() {
+            return Vec::new();
+        }
         let stored: Vec<_> = self
             .servo
             .site_data_manager()
@@ -756,6 +780,7 @@ mod tests {
         );
         assert_eq!(go("localhost:8080/x").unwrap(), "http://localhost:8080/x");
         assert_eq!(go("127.0.0.1:1").unwrap(), "http://127.0.0.1:1/");
+        assert_eq!(go("abc.onion").unwrap(), "http://abc.onion/");
         assert_eq!(
             go("rust & servo").unwrap(),
             "https://duckduckgo.com/html/?q=rust+%26+servo"

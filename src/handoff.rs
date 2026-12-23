@@ -93,8 +93,10 @@ impl Refusal {
             Self::PrivateAddress => {
                 "The address is on this computer or a private network, so it stays in this window."
             }
-            Self::Onion => "Onion addresses need Tor, which is not built yet.",
-            Self::Direction => "A page can only be handed to a stricter preset.",
+            Self::Onion => "Onion addresses open only in Research (Tor). Type the address there.",
+            Self::Direction => {
+                "A page can only be handed to a stricter preset, and never from Tor to a window without it."
+            }
             Self::Banking => {
                 "Banking takes no links from other windows. Type your bank's address there."
             }
@@ -109,7 +111,7 @@ pub fn check(from: &Preset, to: &Preset, url: &Url) -> Result<(), Refusal> {
     if to.is_banking() {
         return Err(Refusal::Banking);
     }
-    if to.surface <= from.surface {
+    if to.surface <= from.surface || (from.uses_tor() && !to.uses_tor()) {
         return Err(Refusal::Direction);
     }
     if !matches!(url.scheme(), "http" | "https") {
@@ -581,6 +583,9 @@ mod tests {
         assert_eq!(go("guarded", "standard"), Err(Refusal::Direction));
         assert_eq!(go("banking", "guarded"), Err(Refusal::Direction));
         assert_eq!(go("strict", "guarded"), Err(Refusal::Direction));
+        assert_eq!(go("research_tor", "guarded"), Err(Refusal::Direction));
+        assert_eq!(go("research_tor", "strict"), Err(Refusal::Direction));
+        assert_eq!(go("standard", "research_tor"), Err(Refusal::Direction));
         for from in PRESETS {
             assert_eq!(go(from.name, "banking"), Err(Refusal::Banking));
         }

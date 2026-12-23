@@ -18,12 +18,14 @@ is not in a Windows sandbox until phase 5.
 | **Guarded** | Pages you trust less | Standard, plus unencrypted pages are refused |
 | **Banking** | One bank at a time | Guarded, without optional modules; no other window can send it a page |
 
+| **Research (Tor)** | Hiding your IP address | All traffic through Tor or not at all, onion addresses, nothing kept after closing |
+
 - Each preset is a separate process with its own cookies, storage and settings. They
   can be open at the same time.
 - **Open This Page in a Stricter Window** hands a page from Standard to Guarded.
 - **Audit log:** what Aegis blocked, handed over or changed, sealed so that edits show.
   It holds site names, never full addresses, and one click clears it.
-- Strict, Research (Tor) and Detonation refuse to start until the browser can keep
+- Strict, Research strict and Detonation refuse to start until the browser can keep
   their promises.
 
 [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md) has the phases, the exact rules and the known limits.
@@ -31,7 +33,9 @@ is not in a Windows sandbox until phase 5.
 ## Honest limits
 
 - No setting makes you anonymous, and there is no fingerprinting protection yet.
-- Names are looked up over encrypted DNS only. Quad9 sees them instead of your network,
+- Research (Tor) hides your IP address, but it is not Tor Browser: sites may recognise this
+  browser, and a site you sign in to knows who you are.
+- Outside Tor, names are looked up over encrypted DNS only. Quad9 sees them instead of your network,
   which can still see the sites you connect to.
 - An encrypted page is not a trustworthy page. No warning does not mean safe.
 - Servo is young: some sites look wrong or do not work, and video does not play.
@@ -39,7 +43,7 @@ is not in a Windows sandbox until phase 5.
 ## Build and run
 
 You need [Rust](https://rustup.rs) and the Visual Studio C++ build tools. The first
-build downloads about 260 MB and compiles the whole engine; later builds only compile Aegis.
+build downloads about 270 MB and compiles the whole engine; later builds only compile Aegis.
 
 ```powershell
 cargo build --release
@@ -57,7 +61,8 @@ cargo test --release
 ```
 
 This runs the unit tests, then every protection rule against the running engine, using
-only servers on your own computer.
+only servers on your own computer. One more test uses the real Tor network and runs only
+when named: `cargo test --release --test live -- real_tor`.
 
 ## Repository
 
@@ -65,6 +70,7 @@ only servers on your own computer.
 |---|---|
 | `src/` | The browser |
 | `tests/live.rs` | Tests against the running engine |
+| `vendor/` | One changed library (decision D-031) |
 | `docs/` | Phases, decisions, open checks, protocols and the full design (`docs/spec/`) |
 | `branding/` | Logo, icons and colors |
 

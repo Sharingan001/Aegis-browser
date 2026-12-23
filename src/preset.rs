@@ -22,7 +22,6 @@ pub struct Preset {
 
 const NEEDS_IDENTITY: &str =
     "it needs a uniform browser fingerprint, which the new engine does not provide yet";
-const NEEDS_TOR: &str = "it needs Tor routing, which is not built for the new engine yet";
 const NEEDS_SANDBOX: &str = "it needs an isolated sandbox, which is not built yet";
 
 #[rustfmt::skip]
@@ -31,8 +30,8 @@ pub const PRESETS: &[Preset] = &[
     Preset { name: "guarded",          label: "Guarded",          surface: Surface::S2, identity: "I3", network: "N1", blocked: None },
     Preset { name: "banking",          label: "Banking",          surface: Surface::S2, identity: "I3", network: "N1", blocked: None },
     Preset { name: "strict",           label: "Strict",           surface: Surface::S3, identity: "I2", network: "N1", blocked: Some(NEEDS_IDENTITY) },
-    Preset { name: "research_tor",     label: "Research (Tor)",   surface: Surface::S1, identity: "I2", network: "N2", blocked: Some(NEEDS_TOR) },
-    Preset { name: "research_strict",  label: "Research strict",  surface: Surface::S3, identity: "I2", network: "N2", blocked: Some(NEEDS_TOR) },
+    Preset { name: "research_tor",     label: "Research (Tor)",   surface: Surface::S1, identity: "I2", network: "N2", blocked: None },
+    Preset { name: "research_strict",  label: "Research strict",  surface: Surface::S3, identity: "I2", network: "N2", blocked: Some(NEEDS_IDENTITY) },
     Preset { name: "detonation",       label: "Detonation",       surface: Surface::S4, identity: "I2", network: "N2", blocked: Some(NEEDS_SANDBOX) },
     Preset { name: "detonation_local", label: "Detonation local", surface: Surface::S4, identity: "I4", network: "N1", blocked: Some(NEEDS_SANDBOX) },
 ];
@@ -57,8 +56,14 @@ impl Preset {
         self.name == "banking"
     }
 
+    /// All traffic goes through Tor, and nothing about the visit is kept.
+    pub fn uses_tor(&self) -> bool {
+        self.network == "N2"
+    }
+
+    /// With Tor also below S2, because a stranger's computer passes the traffic on.
     pub fn https_only(&self) -> bool {
-        self.surface >= Surface::S2
+        self.surface >= Surface::S2 || self.uses_tor()
     }
 
     /// Link Cleaner, Site X-ray and Session Sweeper. Banking runs without them,
@@ -68,10 +73,12 @@ impl Preset {
     }
 
     /// Presets a page of this one can be handed to: stricter ones that can start.
+    /// A page opened through Tor never moves to a window without it.
     pub fn stricter(&self) -> Vec<&'static Preset> {
         PRESETS
             .iter()
             .filter(|p| p.blocked.is_none() && !p.is_banking() && p.surface > self.surface)
+            .filter(|p| p.uses_tor() || !self.uses_tor())
             .collect()
     }
 
@@ -80,7 +87,11 @@ impl Preset {
         vec![
             (
                 self.https_only(),
-                "Unencrypted pages are refused (except on this computer)",
+                if self.uses_tor() {
+                    "Unencrypted pages are refused (except onion addresses, which Tor encrypts)"
+                } else {
+                    "Unencrypted pages are refused (except on this computer)"
+                },
             ),
             (true, "Certificate errors cannot be clicked through"),
             (
@@ -91,22 +102,43 @@ impl Preset {
                 true,
                 "Features that need a site permission are off (location, camera, notifications)",
             ),
-            (true, "Separate cookies and storage for this preset"),
-            (self.is_banking(), "No other window can send a page here"),
             (
                 true,
-                "Names are looked up over encrypted DNS only (Quad9, unless settings.json names another)",
+                if self.uses_tor() {
+                    "Cookies, site data and visits are forgotten when this window closes"
+                } else {
+                    "Separate cookies and storage for this preset"
+                },
+            ),
+            (
+                self.is_banking() || self.uses_tor(),
+                "No other window can send a page here",
             ),
             (
                 true,
-                "WebSockets to named sites are refused, because they would use unencrypted DNS",
+                if self.uses_tor() {
+                    "All traffic goes through Tor, on a separate path for each site, or not at all"
+                } else {
+                    "Names are looked up over encrypted DNS only (Quad9, unless settings.json names another)"
+                },
+            ),
+            (
+                true,
+                if self.uses_tor() {
+                    "WebSockets are refused, because they would bypass Tor"
+                } else {
+                    "WebSockets to named sites are refused, because they would use unencrypted DNS"
+                },
             ),
             (true, "Blocks and changes are written to a sealed audit log"),
             (
                 true,
                 "Downloads are checked and marked as coming from the internet",
             ),
-            (false, "Fingerprinting protection (not built yet)"),
+            (
+                false,
+                "Fingerprinting protection (not built yet, so sites may recognise this browser)",
+            ),
             (false, "Page code kept in a Windows sandbox (not built yet)"),
         ]
     }
@@ -123,11 +155,14 @@ mod tests {
             .filter(|p| Preset::startable(p.name).is_ok())
             .map(|p| p.name)
             .collect();
-        assert_eq!(startable, ["standard", "guarded", "banking"]);
+        assert_eq!(
+            startable,
+            ["standard", "guarded", "banking", "research_tor"]
+        );
         assert!(
-            Preset::startable("research_tor")
+            Preset::startable("research_strict")
                 .unwrap_err()
-                .contains("Tor")
+                .contains("fingerprint")
         );
         assert!(Preset::startable("nope").unwrap_err().contains("unknown"));
     }
@@ -150,5 +185,6 @@ mod tests {
         assert_eq!(names("standard"), ["guarded"]);
         assert!(names("guarded").is_empty());
         assert!(names("banking").is_empty());
+        assert!(names("research_tor").is_empty());
     }
 }

@@ -7,6 +7,8 @@ An engineering summary, not legal advice.
 | Aegis (`src/`, `tests/`, `docs/`, `branding/`) | MPL 2.0 | |
 | Servo 0.9.0 | MPL 2.0 | Used unmodified, as a library |
 | SpiderMonkey (Servo's JavaScript engine) | MPL 2.0 | Made by Mozilla, used unmodified |
+| Arti 0.49.0 (Tor) | MIT or Apache 2.0 | Made by the Tor Project, used unmodified |
+| `derive_more` 2.1.1 (`vendor/`) | MIT | One feature changed (D-031); its license is in the folder |
 | Other Rust libraries | Listed by `cargo metadata` | Mostly MIT and Apache 2.0; not reviewed one by one |
 
 ## Before a public release (phase 7)

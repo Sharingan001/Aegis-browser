@@ -223,14 +223,20 @@ pub fn may_connect(url: &Url, https_only: bool) -> bool {
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
         None => return false,
     };
-    url.scheme() == "https" || (url.scheme() == "http" && (local || !https_only))
+    url.scheme() == "https" || (url.scheme() == "http" && (local || is_onion(url) || !https_only))
+}
+
+/// Tor encrypts the whole way to these. Only its relay connects to them.
+pub fn is_onion(url: &Url) -> bool {
+    url.domain()
+        .is_some_and(|d| d.trim_end_matches('.').ends_with(".onion"))
 }
 
 pub struct Fetch {
     pub url: Url,
     pub https_only: bool,
     pub user_agent: String,
-    /// The relay that looks names up over encrypted DNS.
+    /// The relay, which is the only way out.
     pub proxy: String,
     /// Sent to the first address only, never to where it redirects.
     pub cookies: Option<String>,
@@ -451,6 +457,7 @@ mod tests {
         assert!(may("https://a.example/", true) && may("http://127.0.0.1:8/", true));
         assert!(may("http://a.example/", false) && !may("http://a.example/", true));
         assert!(!may("http://localhost.evil.example/", true));
+        assert!(may("http://a.onion/", true) && !may("http://a.onion.example/", true));
         assert!(!may("file:///C:/Windows/win.ini", false));
     }
 

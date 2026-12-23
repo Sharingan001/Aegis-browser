@@ -48,10 +48,11 @@ are checked against this version. Re-run every check before changing it.
 ## Build and test (Windows)
 - Code: `src/`. Tests against the running engine: `tests/live.rs`.
 - Set `CARGO_TARGET_DIR` to a short path first, or linking can fail with LNK1104.
-- Build: `cargo build --release`. Run: `aegis.exe [standard|guarded|banking] [address]`.
+- Build: `cargo build --release`. Run: `aegis.exe [standard|guarded|banking|research_tor] [address]`.
 - Checks: `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`,
   `cargo test --release`.
-- Tests use servers on this computer only.
+- Tests use servers on this computer only, except `real_tor`, which runs only when named.
+- `vendor/derive_more` is a changed copy (D-031). Check it when updating Servo or Arti.
 - `main` is the main branch and must stay green in `.github/workflows/windows.yml`.
 
 ## Output format (every step)

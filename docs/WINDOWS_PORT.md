@@ -11,6 +11,9 @@ Work goes one phase at a time, and a phase is done when its checks pass on Windo
   windows and the audit log.
 - **The engine is [Servo](https://servo.org) 0.9.0**, an independent engine written
   in Rust. It is used unmodified, as a library. It draws pages and runs their code.
+- **Tor connections are made by Arti 0.49.0**, the Tor Project's own Rust version, also
+  used unmodified. One small helper library is a changed copy so that Servo and Arti
+  compile together (D-031).
 - **Servo runs JavaScript with SpiderMonkey**, a C++ component made by Mozilla. No
   mature JavaScript engine for browsers exists in Rust. This is the one large part
   Aegis shares with Firefox.
@@ -25,7 +28,7 @@ removed in phase 3 (decision D-026) and from the Git history in phase 4 (D-029).
 | **1. Launcher** | Replaced by phase 2; it configured Firefox | Closed by D-025 |
 | **2. Browser, extensions and Banking** (done) | Standard, Guarded and Banking open in our own window; the five extensions are built in | Every rule has a test against the running engine |
 | **3. Several presets at once** (done) | Link hand-off between windows, with Banking receiving none; audit log | The Python launcher's tests have passing Rust versions |
-| **4. Network** | Encrypted DNS (done), then Tor with fail-closed start and stop | Leak tests pass with real Tor |
+| **4. Network** (done) | Encrypted DNS; Tor with fail-closed start and stop | Leak tests pass with real Tor |
 | **5. Isolation** | Page code in a Windows sandbox; Cells; disposable profiles | A page process cannot read the user's files; no data crosses Cells |
 | **6. Link Guard and Trust Ledger** | Phishing checks and explained decisions | Each rule is tested; false positives are measured |
 | **7. Release** | Installer, signed updates, license file | Clean-machine install works; outside security review is done |
@@ -43,7 +46,7 @@ removed in phase 3 (decision D-026) and from the Git history in phase 4 (D-029).
 
 In every preset, downloads need the user's agreement before anything is requested,
 suspicious files are held back, and saved files carry the Windows internet mark.
-Strict, both Research presets and both Detonation presets refuse to start, because
+Strict, Research strict and both Detonation presets refuse to start, because
 the engine cannot keep their promises yet.
 
 ## What phase 3 enforces
@@ -66,9 +69,9 @@ The Python launcher tests for message framing, address rules, the log and hand-o
 Rust versions. Its tests for Firefox start-up, Marionette and Linux file descriptors have
 none, because those parts no longer exist.
 
-## What phase 4 enforces so far: encrypted DNS
+## What phase 4 enforces: encrypted DNS
 
-In every preset, a relay inside Aegis looks up all names over HTTPS and makes the
+In Standard, Guarded and Banking, a relay inside Aegis looks up all names over HTTPS and makes the
 connections (`src/relay.rs`). Pages, frames, scripts, workers, downloads and Site X-ray use it.
 
 - **No fallback.** If the DNS server does not answer, the page does not load and Aegis says so.
@@ -81,6 +84,20 @@ connections (`src/relay.rs`). Pages, frames, scripts, workers, downloads and Sit
 - Certificates are checked against Mozilla's list, not Windows' own check, which looks
   up revocation servers over unencrypted DNS.
 
+## What phase 4 enforces: Research (Tor)
+
+The same relay passes every name to Tor, which looks it up and connects (D-030).
+
+- **No other route.** Until Tor is connected, and whenever it is not, nothing loads and
+  Aegis says so. This window's relay cannot connect directly.
+- Each site gets its own path through Tor. Onion addresses work.
+- Unencrypted pages are refused, except onion addresses. All WebSockets are refused, and
+  so are addresses on this computer or a private network.
+- Cookies, site data and visits are kept in memory. The audit log leaves out site names.
+  Settings, Tor's own state and downloads do stay on disk.
+- No page can be handed out of this window or into it.
+- A warning must be accepted at each start, because sites may recognise this browser.
+
 ## Known limits
 
 - **Not ready for real banking or for hostile pages.** Page code runs in the same
@@ -92,6 +109,11 @@ connections (`src/relay.rs`). Pages, frames, scripts, workers, downloads and Sit
   next start, and only one older file is kept.
 - The log does not show refused unencrypted pages, because Servo does not report them.
 - Pages can cause at most 20 log entries a minute; the log says when some were skipped.
+- **Research (Tor) is not Tor Browser.** It hides the IP address, but sites can tell this
+  browser from others and may recognise it again. A tracker used by two sites sees the
+  same Tor exit for both. There are no bridges for networks that block Tor.
+- For a few kinds of site data, Servo uses a folder in Windows' temporary files even in
+  Research (Tor). It is deleted on closing, but can remain after a crash.
 - **No fingerprinting protection yet.** The I3 level of the running presets is therefore
   not met. The preset panel says so.
 - **Encrypted DNS hides names from the local network's DNS, not from everyone.** The DNS
