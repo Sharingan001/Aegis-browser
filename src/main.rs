@@ -16,9 +16,12 @@ fn folder(variable: &str) -> Result<PathBuf, String> {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    // SAFETY: no other thread exists yet. The engine would read this variable to
-    // send host names to other addresses, so a stray value must not reach it.
-    unsafe { std::env::remove_var("HOST_FILE") };
+    // The first would send host names to other addresses, and the second switches
+    // off the relay that encrypts DNS, so stray values must not reach the engine.
+    for variable in ["HOST_FILE", "REQUEST_METHOD"] {
+        // SAFETY: no other thread exists yet.
+        unsafe { std::env::remove_var(variable) };
+    }
 
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if matches!(

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::audit::AuditLog;
 use crate::links::KeepMap;
+use crate::relay::DEFAULT_RESOLVER;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -20,6 +21,8 @@ pub struct Settings {
     pub link_cleaner_keep: KeepMap,
     pub sweep_after_days: u32,
     pub sweep_keep: Vec<String>,
+    /// The encrypted DNS server. Its address must be a number.
+    pub dns_resolver: String,
 }
 
 impl Default for Settings {
@@ -29,6 +32,7 @@ impl Default for Settings {
             link_cleaner_keep: KeepMap::new(),
             sweep_after_days: 14,
             sweep_keep: Vec::new(),
+            dns_resolver: DEFAULT_RESOLVER.into(),
         }
     }
 }

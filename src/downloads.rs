@@ -230,6 +230,8 @@ pub struct Fetch {
     pub url: Url,
     pub https_only: bool,
     pub user_agent: String,
+    /// The relay that looks names up over encrypted DNS.
+    pub proxy: String,
     /// Sent to the first address only, never to where it redirects.
     pub cookies: Option<String>,
 }
@@ -238,9 +240,11 @@ impl Fetch {
     /// Requests the address, checking every redirect against the preset's rules.
     pub fn send(mut self) -> Result<(Url, http::Response<ureq::Body>), String> {
         let tls = ureq::tls::TlsConfig::builder()
-            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .root_certs(ureq::tls::RootCerts::WebPki)
             .build();
+        let proxy = ureq::Proxy::new(&self.proxy).map_err(|e| e.to_string())?;
         let agent = ureq::Agent::config_builder()
+            .proxy(Some(proxy))
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)

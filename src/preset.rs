@@ -93,13 +93,20 @@ impl Preset {
             ),
             (true, "Separate cookies and storage for this preset"),
             (self.is_banking(), "No other window can send a page here"),
+            (
+                true,
+                "Names are looked up over encrypted DNS only (Quad9, unless settings.json names another)",
+            ),
+            (
+                true,
+                "WebSockets to named sites are refused, because they would use unencrypted DNS",
+            ),
             (true, "Blocks and changes are written to a sealed audit log"),
             (
                 true,
                 "Downloads are checked and marked as coming from the internet",
             ),
             (false, "Fingerprinting protection (not built yet)"),
-            (false, "Encrypted DNS (not built yet)"),
             (false, "Page code kept in a Windows sandbox (not built yet)"),
         ]
     }

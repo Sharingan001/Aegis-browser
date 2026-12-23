@@ -11,6 +11,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -22,6 +23,9 @@ use aegis::handoff::{self, Outcome, Refusal};
 use aegis::preset::Preset;
 use aegis::profile::{Profile, now};
 use aegis::xray::Finding;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use servo::{EventLoopWaker, JSValue, LoadStatus, SoftwareRenderingContext, WebView};
 use url::Url;
 
@@ -76,6 +80,16 @@ const SCENARIOS: &[Scenario] = &[
     ),
     ("handoff_needs_the_audit_log", handoff_needs_the_audit_log),
     ("audit_log_records_blocks", audit_log_records_blocks),
+    ("no_name_leaks_in_standard", |dir| {
+        no_name_leaks("standard", dir)
+    }),
+    ("no_name_leaks_in_guarded", |dir| {
+        no_name_leaks("guarded", dir)
+    }),
+    ("no_name_leaks_in_banking", |dir| {
+        no_name_leaks("banking", dir)
+    }),
+    ("dns_failure_stops_the_page", dns_failure_stops_the_page),
 ];
 
 fn main() -> ExitCode {
@@ -140,6 +154,7 @@ fn run_apart(name: &str) -> Result<(), String> {
         .args(["--scenario", name])
         .arg(dir.path())
         .env_remove("HOST_FILE")
+        .env_remove("REQUEST_METHOD")
         .stdout(Stdio::null())
         .stderr(file)
         .spawn()
@@ -260,6 +275,100 @@ impl Server {
     }
 }
 
+// ---- An encrypted DNS server that knows the names ending in .test ----
+
+struct Dns {
+    url: String,
+    roots: rustls::RootCertStore,
+    asked: Arc<Mutex<Vec<String>>>,
+    broken: Arc<AtomicBool>,
+}
+
+impl Dns {
+    fn start() -> Self {
+        let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(made.signing_key.serialize_der().into());
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(made.cert.der().clone()).unwrap();
+        let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key)
+        .unwrap();
+        tls.alpn_protocols = vec![b"h2".to_vec()];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("https://{}/dns-query", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let broken = Arc::new(AtomicBool::new(false));
+        let (record, fail) = (asked.clone(), broken.clone());
+        thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let tls = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let (tls, record, fail) = (tls.clone(), record.clone(), fail.clone());
+                    tokio::spawn(async move {
+                        let Ok(stream) = tls.accept(stream).await else {
+                            return;
+                        };
+                        let service = hyper::service::service_fn(move |request| {
+                            answer_dns(request, record.clone(), fail.clone())
+                        });
+                        let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                            .serve_connection(TokioIo::new(stream), service)
+                            .await;
+                    });
+                }
+            });
+        });
+        Self {
+            url,
+            roots,
+            asked,
+            broken,
+        }
+    }
+}
+
+async fn answer_dns(
+    request: http::Request<hyper::body::Incoming>,
+    asked: Arc<Mutex<Vec<String>>>,
+    broken: Arc<AtomicBool>,
+) -> Result<http::Response<Full<Bytes>>, hyper::Error> {
+    let mut message = request.into_body().collect().await?.to_bytes().to_vec();
+    let mut labels = Vec::new();
+    let mut at = 12;
+    while message[at] != 0 {
+        let end = at + 1 + usize::from(message[at]);
+        labels.push(String::from_utf8_lossy(&message[at + 1..end]).into_owned());
+        at = end;
+    }
+    let name = labels.join(".");
+    let wants_ipv4 = message[at + 2] == 1;
+    message[2] = 0x81;
+    if !name.ends_with(".test") || name == "leak.test" {
+        message[3] = 3; // no such name
+    } else if wants_ipv4 {
+        message[7] = 1;
+        message.extend(b"\xc0\x0c\0\x01\0\x01\0\0\0\x3c\0\x04\x7f\0\0\x01");
+    }
+    asked.lock().unwrap().push(name);
+    let mut response = http::Response::new(Full::from(message));
+    if broken.load(Ordering::Relaxed) {
+        *response.status_mut() = http::StatusCode::INTERNAL_SERVER_ERROR;
+    }
+    Ok(response)
+}
+
 // ---- A browser without a window ----
 
 #[derive(Clone)]
@@ -275,6 +384,7 @@ impl EventLoopWaker for Waker {
 }
 
 struct Browser {
+    dns: Dns,
     engine: Engine,
     tab: WebView,
     woken: Receiver<()>,
@@ -286,10 +396,10 @@ struct Browser {
     outcomes: Vec<Outcome>,
 }
 
-/// Local names the engine resolves to this computer, so that the rules for
-/// ordinary sites apply. Loopback addresses are exempt from HTTPS-only.
-const HOSTS: &str =
-    "127.0.0.1 plain.test\n127.0.0.1 old.test\n127.0.0.1 fresh.test\n127.0.0.1 kept.test\n";
+/// A trap. The DNS server says this name does not exist, and the engine reads
+/// this file only when it connects without the relay. So any request for the name
+/// that reaches a test server got around encrypted DNS.
+const HOSTS: &str = "127.0.0.1 leak.test\n";
 
 impl Browser {
     fn start(preset: &str, dir: &Path) -> Self {
@@ -302,17 +412,23 @@ impl Browser {
         let (sender, woken) = channel();
         let context =
             SoftwareRenderingContext::new(winit::dpi::PhysicalSize::new(800, 600)).unwrap();
+        let dns = Dns::start();
+        let mut profile = Profile::open(profile).unwrap();
+        profile.settings.dns_resolver = dns.url.clone();
         let engine = Engine::new(Config {
             preset: Preset::startable(preset).unwrap(),
-            profile: Profile::open(profile).unwrap(),
+            profile,
+            dns_roots: dns.roots.clone(),
             waker: Box::new(Waker(sender)),
             context: Rc::new(context),
             host_file: Some(host_file),
-        });
+        })
+        .unwrap();
         let tab = engine.open(Url::parse("about:blank").unwrap(), 1.0);
         tab.show();
         tab.set_focused(true);
         let mut browser = Self {
+            dns,
             engine,
             tab,
             woken,
@@ -1041,4 +1157,96 @@ fn audit_log_records_blocks(dir: &Path) {
     assert!(log.len() <= 1 + 2 * 21, "{}", log.len());
     assert!(log.iter().any(|l| l.starts_with("entries-skipped")));
     b.close();
+}
+
+// ---- Encrypted DNS ----
+
+fn no_name_leaks(preset: &str, dir: &Path) {
+    let server = Server::start(|path| match path {
+        "/worker.js" => page(
+            "Content-Type: text/javascript\r\n",
+            "const port = location.port;
+             try { new WebSocket(`ws://leak.test:${port}/worker-socket`); } catch {}
+             fetch(`http://leak.test:${port}/worker-fetch`).catch(() => {});
+             fetch('/worker-ran');",
+        ),
+        _ => page("", "<title>start</title>"),
+    });
+    let mut b = Browser::start(preset, dir);
+    // On this computer, so that every preset may load it.
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("start");
+    let port = server.port;
+    b.js(&format!(
+        "for (const scheme of ['http', 'https']) {{
+           new Image().src = `${{scheme}}://leak.test:{port}/image`;
+           fetch(`${{scheme}}://leak.test:{port}/fetch`).catch(() => {{}});
+         }}
+         for (const scheme of ['ws', 'wss']) {{
+           try {{ new WebSocket(`${{scheme}}://leak.test:{port}/socket`); }} catch {{}}
+         }}
+         new WebSocket('ws://127.0.0.1:{port}/own-socket');
+         new Worker('/worker.js');
+         const frame = document.createElement('iframe');
+         frame.src = 'https://leak.test:{port}/frame';
+         document.body.append(frame);
+         1"
+    ));
+    // These show that the attempts above really ran.
+    b.wait("the socket without a name", |_| {
+        server.asked_for("/own-socket").is_some()
+    });
+    b.wait("the worker", |_| server.asked_for("/worker-ran").is_some());
+    b.wait("the question", |b| {
+        b.dns.asked.lock().unwrap().contains(&"leak.test".into())
+    });
+    b.settle();
+    let allowed = [
+        "/ ",
+        "/own-socket ",
+        "/worker.js ",
+        "/worker-ran ",
+        "/favicon",
+    ];
+    for request in server.requests() {
+        assert!(
+            allowed
+                .iter()
+                .any(|a| request.starts_with(&format!("GET {a}"))),
+            "got around encrypted DNS: {request}"
+        );
+    }
+    b.engine.navigate(&b.tab, server.url("leak.test", "/page"));
+    b.settle();
+    assert!(server.asked_for("/page").is_none() && !server.requests().contains(&"TLS".into()));
+    assert!(b.log().contains(&"websocket-refused leak.test ".into()));
+
+    // A name the encrypted server knows does arrive, pages and downloads alike.
+    b.engine
+        .navigate(&b.tab, server.url("plain.test", "/known"));
+    b.wait("the known name", |_| {
+        server.asked_for("/known").is_some() || server.requests().contains(&"TLS".into())
+    });
+    if preset == "standard" {
+        b.engine
+            .download(server.url("plain.test", "/a.pdf"), dir.join("downloads"));
+        b.wait("the download", |b| !b.downloaded.is_empty());
+        b.downloaded.remove(0).unwrap();
+    }
+    assert!(b.dns.asked.lock().unwrap().contains(&"plain.test".into()));
+}
+
+fn dns_failure_stops_the_page(dir: &Path) {
+    let server = Server::start(|_| page("", "<title>plain</title>"));
+    let mut b = Browser::start("standard", dir);
+    b.dns.broken.store(true, Ordering::Relaxed);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait("the notice", |b| {
+        b.notices.iter().any(|n| n.contains("encrypted DNS"))
+    });
+    b.settle();
+    assert!(server.requests().is_empty());
+    b.dns.broken.store(false, Ordering::Relaxed);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("plain");
 }

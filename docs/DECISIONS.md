@@ -802,3 +802,19 @@ the engine already includes. **Accepted limit:** a program running as the same u
 
 **Stricter than version 1:** documentation, test and shared (100.64.0.0/10) address
 ranges, and onion addresses, are refused too.
+
+## D-028 — 2026-12-23 — Encrypted DNS through a relay inside Aegis
+
+**Decision:** Servo cannot use encrypted DNS, but it can use a proxy. Aegis runs a small
+one in its own process that looks names up at Quad9 over HTTPS and connects. D-017's
+rules stay: Quad9 by default, addressed by number, and no unencrypted fallback.
+
+**Alternatives:** change Windows' DNS settings (affects the whole computer and needs
+administrator rights); patch Servo (would have to be repeated for every version);
+`hickory-dns` (a large new dependency for two kinds of question).
+
+**Accepted costs:** WebSockets to named sites are refused, because Servo connects them
+without the proxy. Revoked certificates are not noticed, because Windows' check would
+look up names unencrypted; that check already let a page through when it got no answer.
+
+**Not built:** a switch to unencrypted DNS, a settings page for the server, and a cache.

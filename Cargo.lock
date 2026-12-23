@@ -49,12 +49,17 @@ name = "aegis"
 version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
+ "base64 0.22.1",
  "content-security-policy",
  "egui",
  "egui-winit",
  "egui_glow",
  "euclid",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
  "percent-encoding",
  "rcgen",
  "rfd",
@@ -64,8 +69,11 @@ dependencies = [
  "servo",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
+ "tokio-rustls",
  "ureq",
  "url",
+ "webpki-roots",
  "windows-sys 0.61.2",
  "winit",
 ]
@@ -8724,9 +8732,9 @@ dependencies = [
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
- "rustls-platform-verifier",
  "ureq-proto",
  "utf8-zero",
+ "webpki-roots",
 ]
 
 [[package]]

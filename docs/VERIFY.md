@@ -14,14 +14,26 @@ version is in the Git history.
 | `config_dir` keeps cookies apart for each preset | `cookies_stay_in_their_preset` |
 | `load_web_resource` sees pages and frames before they are requested | `link_cleaner_*` |
 | `clear_site_data` clears one site's cookies | `session_sweeper` |
+| Pages, images, scripts, frames and workers connect only through the proxy preferences | `no_name_leaks_*`; fails when the proxy is removed |
+| WebSockets ignore the proxy, but reach `load_web_resource` first with an `Upgrade` header | `no_name_leaks_*`; fails when the rule is removed |
+| A DNS failure stops the page | `dns_failure_stops_the_page` |
 | A new address is ignored while a tab loads; Aegis repeats it | `new_address_while_loading` |
+
+## Read in the source, not tested
+
+- `rustls-platform-verifier` 0.7.1 lets Windows fetch revocation data while checking a
+  certificate. `network_use_webpki_roots` avoids it.
+- `hyper-util` 0.1.22 ignores every proxy when the variable `REQUEST_METHOD` exists.
+  `main.rs` removes it, and `HOST_FILE`.
+- Quad9 refuses HTTP/1.1 (error 505, seen 2026-12-23), so the relay uses HTTP/2.
 
 ## Open
 
 | Item | Why it matters | Phase |
 |---|---|---|
 | Servo contacts nothing by itself when idle | Project rule: no telemetry. Not measured yet | 4 |
-| Names are resolved only through the path Aegis chooses | Needed for encrypted DNS and Tor | 4 |
+| WebSockets from shared workers are refused | They belong to no tab. The rule covers them, but no test opens one | 4 |
+| No unencrypted DNS on the wire | Read from Servo's source and tested with a trap name; not measured with a network capture, which needs administrator rights | 4 |
 | Page code can run in a separate, restricted process on Windows | Needed for the sandbox | 5 |
 | Clearing one site's IndexedDB | Servo 0.9.0 offers no way | 5 |
 | Everyday sites work well enough | Only simple pages were tried | 7 |

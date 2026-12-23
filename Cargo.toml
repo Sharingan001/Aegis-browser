@@ -7,12 +7,17 @@ publish = false
 
 [dependencies]
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+base64 = "0.22"
 content-security-policy = "=0.9.0"
 egui = "0.34.3"
 egui-winit = { version = "0.34.3", default-features = false, features = ["clipboard"] }
 egui_glow = { version = "0.34.3", features = ["winit"] }
 euclid = "0.22"
 http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http2"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http2", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http2", "tokio"] }
 percent-encoding = "2"
 rfd = "0.15"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
@@ -28,7 +33,8 @@ servo = { version = "=0.9.0", default-features = false, features = [
     "js_jit",
 ] }
 sha2 = "0.10"
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 url = "2.5"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -38,11 +44,14 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
+webpki-roots = "1"
 winit = "0.30.13"
 
 [dev-dependencies]
+hyper = { version = "1", features = ["http2", "server"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 tempfile = "3"
+tokio-rustls = { version = "0.26", default-features = false }
 
 [[test]]
 name = "live"

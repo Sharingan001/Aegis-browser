@@ -10,5 +10,6 @@ pub mod links;
 pub mod palette;
 pub mod preset;
 pub mod profile;
+pub mod relay;
 pub mod window;
 pub mod xray;

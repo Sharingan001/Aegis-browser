@@ -215,8 +215,9 @@ impl App {
                 .ok_or("the window was already started")?,
             waker: Box::new(Waker(self.proxy.clone())),
             context: page_context.clone(),
+            dns_roots: crate::relay::public_roots(),
             host_file: None,
-        });
+        })?;
         let first = engine.open(self.first.clone(), window.scale_factor() as f32);
         let blank = self.first.as_str() == "about:blank";
         let mut browser = Browser {

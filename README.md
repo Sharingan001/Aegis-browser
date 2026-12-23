@@ -30,8 +30,9 @@ is not in a Windows sandbox until phase 5.
 
 ## Honest limits
 
-- No setting makes you anonymous, and there is no fingerprinting protection or
-  encrypted DNS yet.
+- No setting makes you anonymous, and there is no fingerprinting protection yet.
+- Names are looked up over encrypted DNS only. Quad9 sees them instead of your network,
+  which can still see the sites you connect to.
 - An encrypted page is not a trustworthy page. No warning does not mean safe.
 - Servo is young: some sites look wrong or do not work, and video does not play.
 

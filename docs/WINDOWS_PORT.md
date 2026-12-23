@@ -25,7 +25,7 @@ removed in phase 3 (decision D-026). It is in the Git history up to commit `c29b
 | **1. Launcher** | Replaced by phase 2; it configured Firefox | Closed by D-025 |
 | **2. Browser, extensions and Banking** (done) | Standard, Guarded and Banking open in our own window; the five extensions are built in | Every rule has a test against the running engine |
 | **3. Several presets at once** (done) | Link hand-off between windows, with Banking receiving none; audit log | The Python launcher's tests have passing Rust versions |
-| **4. Network** | Encrypted DNS, then Tor with fail-closed start and stop | Leak tests pass with real Tor |
+| **4. Network** | Encrypted DNS (done), then Tor with fail-closed start and stop | Leak tests pass with real Tor |
 | **5. Isolation** | Page code in a Windows sandbox; Cells; disposable profiles | A page process cannot read the user's files; no data crosses Cells |
 | **6. Link Guard and Trust Ledger** | Phishing checks and explained decisions | Each rule is tested; false positives are measured |
 | **7. Release** | Installer, signed updates, license file | Clean-machine install works; outside security review is done |
@@ -66,6 +66,21 @@ The Python launcher tests for message framing, address rules, the log and hand-o
 Rust versions. Its tests for Firefox start-up, Marionette and Linux file descriptors have
 none, because those parts no longer exist.
 
+## What phase 4 enforces so far: encrypted DNS
+
+In every preset, a relay inside Aegis looks up all names over HTTPS and makes the
+connections (`src/relay.rs`). Pages, frames, scripts, workers, downloads and Site X-ray use it.
+
+- **No fallback.** If the DNS server does not answer, the page does not load and Aegis says so.
+- The server is Quad9 (`https://9.9.9.9/dns-query`). `dns_resolver` in a preset's
+  `settings.json` changes it; the address must be a number, because looking up a name
+  would need unencrypted DNS. Aegis refuses to start with any other kind.
+- Only Aegis can use the relay: it needs a password made at each start.
+- WebSockets to named sites are refused, because Servo connects them around the relay.
+  Live chats and some live updates therefore do not work.
+- Certificates are checked against Mozilla's list, not Windows' own check, which looks
+  up revocation servers over unencrypted DNS.
+
 ## Known limits
 
 - **Not ready for real banking or for hostile pages.** Page code runs in the same
@@ -77,8 +92,14 @@ none, because those parts no longer exist.
   next start, and only one older file is kept.
 - The log does not show refused unencrypted pages, because Servo does not report them.
 - Pages can cause at most 20 log entries a minute; the log says when some were skipped.
-- **No fingerprinting protection and no encrypted DNS yet.** The I3 and N1 levels
-  of the running presets are therefore only partly met. The preset panel says so.
+- **No fingerprinting protection yet.** The I3 level of the running presets is therefore
+  not met. The preset panel says so.
+- **Encrypted DNS hides names from the local network's DNS, not from everyone.** The DNS
+  server sees every name, and the network still sees each site's address and, in most
+  cases, its name when the encrypted connection starts.
+- Revoked certificates are not noticed. Certificates that a company or antivirus program
+  installed in Windows are not accepted.
+- Names that only a home or office network knows (`printer.local`, `intranet`) do not work.
 - Servo is young. Some sites look wrong or do not work, and video does not play.
 - A download is recognized by its address (`.zip`, `.pdf` and so on). Files served
   from other addresses need "Download Current Address" in the Command Palette.
