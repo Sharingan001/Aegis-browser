@@ -12,8 +12,8 @@ Work goes one phase at a time, and a phase is done when its checks pass on Windo
 - **The engine is [Servo](https://servo.org) 0.9.0**, an independent engine written
   in Rust. It is used unmodified, as a library. It draws pages and runs their code.
 - **Tor connections are made by Arti 0.49.0**, the Tor Project's own Rust version, also
-  used unmodified. One small helper library is a changed copy so that Servo and Arti
-  compile together (D-031).
+  used unmodified. Two helper libraries are changed copies: one so that Servo and Arti
+  compile together (D-031), one so that pages can run in a sandbox (D-032).
 - **Servo runs JavaScript with SpiderMonkey**, a C++ component made by Mozilla. No
   mature JavaScript engine for browsers exists in Rust. This is the one large part
   Aegis shares with Firefox.
@@ -29,7 +29,7 @@ removed in phase 3 (decision D-026) and from the Git history in phase 4 (D-029).
 | **2. Browser, extensions and Banking** (done) | Standard, Guarded and Banking open in our own window; the five extensions are built in | Every rule has a test against the running engine |
 | **3. Several presets at once** (done) | Link hand-off between windows, with Banking receiving none; audit log | The Python launcher's tests have passing Rust versions |
 | **4. Network** (done) | Encrypted DNS; Tor with fail-closed start and stop | Leak tests pass with real Tor |
-| **5. Isolation** | Page code in a Windows sandbox; Cells; disposable profiles | A page process cannot read the user's files; no data crosses Cells |
+| **5. Isolation** (sandbox done) | Page code in a Windows sandbox; Cells; disposable profiles | A page process cannot read the user's files; no data crosses Cells |
 | **6. Link Guard and Trust Ledger** | Phishing checks and explained decisions | Each rule is tested; false positives are measured |
 | **7. Release** | Installer, signed updates, license file | Clean-machine install works; outside security review is done |
 
@@ -98,11 +98,52 @@ The same relay passes every name to Tor, which looks it up and connects (D-030).
 - No page can be handed out of this window or into it.
 - A warning must be accepted at each start, because sites may recognise this browser.
 
+## What phase 5 enforces so far: the sandbox
+
+In every preset, page code runs in processes of its own (D-032).
+
+- A page process cannot open the user's files, use the network, start programs or open the
+  browser's process. It asks the browser, which applies the rules above.
+- A page process that dies does not end the browser. When the browser ends, so do its pages.
+- Web pages cannot open or show `file:` addresses.
+
+**What the sandbox does not stop**, if a page takes over its process through an engine bug:
+
+- It can ask the browser for what any page may use, including cookies of other sites in the
+  same window, and text on the clipboard. Cells are meant to limit this.
+- It can read what Windows shows to every app: system files, installed programs, fonts.
+- It can make the browser stop responding or crash.
+- One process can hold several pages of the same site, and Windows itself can have bugs.
+
+## Compared with the design
+
+Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13). The phases here are the
+Windows ones; the roadmap in Part 13 numbers them differently.
+
+| Design | State |
+|---|---|
+| Presets and their order of strictness | Four of eight run; the others refuse to start |
+| S1 and S2 | Partly: see the next section for cookies. Autoplay does not matter while video does not play |
+| S3 and S4 | Not offered. Script engine speed-ups and WebAssembly can be turned off; the rest is not built |
+| Fingerprint levels I2 to I4, tracker blocking | Not built |
+| N1 encrypted DNS, N2 Tor | Done, except WebSockets |
+| N3 bridges, a check of the real route | Not built |
+| Tier 1 modules | Done |
+| Audit log (Flight Recorder) | Done, with fewer events than designed |
+| Cells, Anchored Cells, Scope Guard | Next step of phase 5. Until then each preset is one compartment |
+| Link Guard, Trust Ledger | Phase 6 |
+| Signed updates, outside review | Phase 7 |
+
 ## Known limits
 
-- **Not ready for real banking or for hostile pages.** Page code runs in the same
-  process as the browser, with the user's rights. Servo has no Windows sandbox, so
-  an engine bug could expose the whole account until phase 5.
+- **Not ready for real banking or for hostile pages.** The sandbox is new and nobody outside
+  the project has reviewed it.
+- **Servo does not apply `SameSite` cookie rules or separate third-party cookies.** A site
+  can make requests to another site in the same window that carry that site's cookies, and a
+  tracker on two sites can recognise you. The design asks for this separation in every
+  preset. In Banking, open only the bank.
+- After a page process has died, Aegis closes about ten seconds after its window does, and
+  cookies from that session are not kept.
 - **The audit log shows edits, not every attack.** Its key is locked to the Windows
   account, so a program running as the same user could forge entries or put back an old
   copy of the whole folder. When the log passes 2 MB it continues in a new file at the

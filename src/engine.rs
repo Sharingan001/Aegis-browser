@@ -5,8 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
+use std::time::Duration;
 
 use arti_client::config::{CfgPath, TorClientConfigBuilder};
 use content_security_policy::Destination;
@@ -282,19 +283,27 @@ impl Rules {
             && (self.preset.uses_tor() || name.is_some_and(|n| n != "localhost"))
     }
 
-    fn refuse_websocket(&self, load: WebResourceLoad) {
+    /// Returns `None` after refusing a request that no page may make.
+    fn permitted(&self, load: WebResourceLoad) -> Option<WebResourceLoad> {
         let url = load.request().url.as_url().clone();
-        self.record_page("websocket-refused", &site_of(&url).unwrap_or_default(), "");
+        let event = if self.is_leaking_websocket(&load) {
+            "websocket-refused"
+        } else if url.scheme() == "file" {
+            // The sandbox does not cover this: the browser itself would open the file.
+            "local-file-refused"
+        } else {
+            return Some(load);
+        };
+        self.record_page(event, &site_of(&url).unwrap_or_default(), "");
         load.intercept(WebResourceResponse::new(url)).cancel();
+        None
     }
 }
 
 /// Requests that belong to no tab, such as those of shared workers.
 impl ServoDelegate for Rules {
     fn load_web_resource(&self, load: WebResourceLoad) {
-        if self.is_leaking_websocket(&load) {
-            self.refuse_websocket(load);
-        }
+        self.permitted(load);
     }
 }
 
@@ -356,10 +365,9 @@ impl WebViewDelegate for Rules {
     }
 
     fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
-        if self.is_leaking_websocket(&load) {
-            self.refuse_websocket(load);
+        let Some(load) = self.permitted(load) else {
             return;
-        }
+        };
         let request = load.request();
         let url = request.url.as_url().clone();
         if request.is_for_main_frame {
@@ -475,6 +483,9 @@ impl Engine {
                 // Without a folder, the engine keeps site data in memory.
                 config_dir: (!config.preset.uses_tor()).then(|| config.profile.dir.join("engine")),
                 host_file: config.host_file,
+                multiprocess: true,
+                // Otherwise one failing page ends the whole browser.
+                hard_fail: false,
                 ..Opts::default()
             })
             .preferences(prefs)
@@ -762,7 +773,18 @@ impl Engine {
     pub fn close(self) -> std::io::Result<()> {
         self.rules.events.take();
         self.rules.wanted.take();
-        self.rules.profile.borrow().save()
+        let result = self.rules.profile.borrow().save();
+        // Servo waits forever for a page whose process has died or does not answer.
+        // shortcut: this session's cookies are then lost; remove when Servo gives up itself.
+        let (done, waiting) = channel::<()>();
+        std::thread::spawn(move || {
+            if waiting.recv_timeout(Duration::from_secs(10)) == Err(RecvTimeoutError::Timeout) {
+                std::process::exit(1);
+            }
+        });
+        drop(self);
+        drop(done);
+        result
     }
 }
 

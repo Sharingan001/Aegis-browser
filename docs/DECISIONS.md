@@ -869,3 +869,42 @@ Arti package uses that `PartialEq`.
 program, built separately.
 
 **Remove it** when either side changes, and check when updating Servo or Arti.
+
+## D-032 — 2026-12-23 — Page code runs in a Windows sandbox
+
+**Decision:** Servo runs with `multiprocess`, and every page process runs in its own Windows
+AppContainer without any permission (`src/sandbox.rs`). `hard_fail` is off, so one failing
+page no longer ends the browser. Servo itself stays unmodified.
+
+**How:** Servo has no Windows sandbox and starts Aegis again for each group of pages. That
+copy runs no page code: it starts a second copy in the AppContainer, inside a job that allows
+one process and no access to other windows, and ends it when the browser is gone. The second
+copy refuses to run outside a sandbox.
+
+**A changed copy of `ipc-channel` 0.23.2** (`vendor/ipc-channel`): on Windows its processes
+open each other to pass handles, and a page process that can open the browser controls it.
+In our copy only the browser opens page processes, it accepts only handles the page has, and
+pages use pipes without names. Tests, tools and other systems' code were removed. It also
+repairs a crash that the original has too: closing a set of channels while one of them ends.
+
+**`file:` addresses are refused** in `load_web_resource`. Servo opens them in the browser
+process, so the sandbox does not cover them, and a web page could show a local picture.
+
+**Alternatives:** a registered AppContainer profile (documented, but it leaves registry keys
+and folders behind after a crash, so `NtCreateLowBoxToken` is used, which Microsoft does not
+document); a restricted token at low integrity (can still read the user's files and use the
+network); waiting for Servo.
+
+**Accepted limits:** see "What the sandbox does not stop" in WINDOWS_PORT.md. The changed copy
+must be compared again at every Servo update.
+
+## D-033 — 2026-12-23 — GitHub compiles the engine once
+
+**Decision:** GitHub builds on `windows-2022` and keeps the compiled engine between runs, also
+after a failed run. Changes to documents only do not start a build. A run ends after 90 minutes.
+
+**Why:** `windows-latest` has C++ headers that its own Clang cannot read. Failed runs kept
+nothing, so each one compiled the engine again.
+
+**Limit:** a change to `Cargo.lock` or `vendor/` compiles the changed parts again, and GitHub
+deletes a kept engine that is not used for seven days.

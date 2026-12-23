@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use aegis::engine::parse_address;
 use aegis::preset::{PRESETS, Preset};
 use aegis::profile::Profile;
-use aegis::window;
+use aegis::{sandbox, window};
 
 fn folder(variable: &str) -> Result<PathBuf, String> {
     std::env::var_os(variable)
@@ -96,6 +96,9 @@ fn run() -> Result<(), Box<dyn Error>> {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = sandbox::page_process(servo::run_content_process) {
+        return code;
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

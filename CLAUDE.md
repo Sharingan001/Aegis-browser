@@ -52,7 +52,8 @@ are checked against this version. Re-run every check before changing it.
 - Checks: `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`,
   `cargo test --release`.
 - Tests use servers on this computer only, except `real_tor`, which runs only when named.
-- `vendor/derive_more` is a changed copy (D-031). Check it when updating Servo or Arti.
+- `vendor/derive_more` (D-031) and `vendor/ipc-channel` (D-032) are changed copies. Check
+  them when updating Servo or Arti. Test the second with `cargo test -p ipc-channel --lib`.
 - `main` is the main branch and must stay green in `.github/workflows/windows.yml`.
 
 ## Output format (every step)

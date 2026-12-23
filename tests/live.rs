@@ -34,6 +34,11 @@ type Scenario = (&'static str, fn(&Path));
 
 const SCENARIOS: &[Scenario] = &[
     ("pages_run", pages_run),
+    ("pages_run_in_the_sandbox", pages_run_in_the_sandbox),
+    (
+        "pages_cannot_open_local_files",
+        pages_cannot_open_local_files,
+    ),
     ("new_address_while_loading", new_address_while_loading),
     ("nothing_can_ask_for_permission_in_banking", |dir| {
         no_permission_features("banking", dir)
@@ -99,6 +104,9 @@ const SCENARIOS: &[Scenario] = &[
 const REAL_TOR: Scenario = ("real_tor", real_tor);
 
 fn main() -> ExitCode {
+    if let Some(code) = aegis::sandbox::page_process(run_pages) {
+        return code;
+    }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let [flag, name, dir] = arguments.as_slice()
         && flag == "--scenario"
@@ -574,6 +582,133 @@ fn pages_run(dir: &Path) {
     b.js("location.href = 'file:///C:/Windows/win.ini'; 0");
     b.settle();
     assert_eq!(b.tab.url().unwrap().scheme(), "http");
+}
+
+/// What this program can do, but a sandboxed copy must not. `aegis::sandbox` starts that
+/// copy for every page of every scenario, and it ends itself here if one of these works.
+fn reaches_the_computer() -> Vec<&'static str> {
+    let own_file = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    // Windows' own service answers on this port on every computer.
+    let service = "127.0.0.1:135".parse().unwrap();
+    [
+        ("files", fs::read(own_file).is_ok()),
+        (
+            "network",
+            TcpStream::connect_timeout(&service, Duration::from_millis(300)).is_ok(),
+        ),
+        (
+            "programs",
+            Command::new("C:/Windows/System32/whoami.exe")
+                .stdout(Stdio::null())
+                .status()
+                .is_ok(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(what, reached)| reached.then_some(what))
+    .collect()
+}
+
+fn run_pages(token: String) {
+    thread::spawn(|| {
+        if !reaches_the_computer().is_empty() {
+            std::process::exit(1);
+        }
+    });
+    servo::run_content_process(token);
+}
+
+/// The processes that run pages for this one, found through their starters.
+fn page_processes() -> Vec<u32> {
+    let script = format!(
+        "$all = Get-CimInstance Win32_Process -Filter \"Name = '{}'\"
+         $starters = ($all | Where-Object ParentProcessId -eq {}).ProcessId
+         ($all | Where-Object {{ $_.ParentProcessId -in $starters -and $_.CommandLine -like '*--sandboxed-pages*' }}).ProcessId",
+        std::env::current_exe().unwrap().file_name().unwrap().display(),
+        std::process::id()
+    );
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .map(|id| id.parse().unwrap())
+        .collect()
+}
+
+fn pages_run_in_the_sandbox(dir: &Path) {
+    const INNER: &str = "AEGIS_TEST_INNER";
+    if std::env::var_os(INNER).is_none() {
+        // Closing ends the whole process, with code 1, if Servo waits for the dead page.
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--scenario", "pages_run_in_the_sandbox"])
+            .arg(dir)
+            .env(INNER, "1")
+            .status()
+            .unwrap();
+        assert!(matches!(status.code(), Some(0 | 1)), "{status}");
+        return;
+    }
+    // Outside the sandbox each of these works, so inside it is the sandbox that stops them.
+    assert_eq!(reaches_the_computer(), ["files", "network", "programs"]);
+    let server = Server::start(|_| page("", "<title>ready</title>"));
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    let pages = page_processes();
+    assert!(!pages.is_empty(), "no page has a process of its own");
+    // Long enough for the attempts in `run_pages`, which would have ended the process.
+    b.settle();
+    assert_eq!(b.js("1 + 1"), JSValue::Number(2.0));
+    // A page that dies takes nothing else with it.
+    for id in pages {
+        let id = id.to_string();
+        let ended = Command::new("taskkill.exe")
+            .args(["/F", "/PID", &id])
+            .output();
+        assert!(ended.unwrap().status.success());
+    }
+    b.settle();
+    let tab = b.engine.open(server.url("127.0.0.1", "/again"), 1.0);
+    b.tab = tab;
+    b.wait_title("ready");
+    b.close();
+}
+
+/// The sandbox does not cover what a page asks the browser to do.
+fn pages_cannot_open_local_files(dir: &Path) {
+    let picture = dir.join("secret.svg");
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>";
+    fs::write(&picture, svg).unwrap();
+    let file = Url::from_file_path(&picture).unwrap();
+    let server = Server::start(move |path| {
+        if path == "/open.svg" {
+            return page("Content-Type: image/svg+xml\r\n", svg);
+        }
+        page(
+            "",
+            &format!(
+                "<title>loading</title><script>
+                const seen = [];
+                for (const address of ['/open.svg', '{file}']) {{
+                    const image = new Image();
+                    const done = (word) => {{
+                        seen.push(address.split(':')[0] + ' ' + word);
+                        if (seen.length === 2) document.title = seen.sort().join(', ');
+                    }};
+                    image.onload = () => done('opened');
+                    image.onerror = () => done('refused');
+                    image.src = address;
+                }}
+                </script>"
+            ),
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("/open.svg opened, file refused");
+    assert!(b.log().contains(&"local-file-refused  ".into()));
 }
 
 /// The page is on a loopback address, which counts as secure, so these are

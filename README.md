@@ -7,8 +7,8 @@ A privacy- and security-first browser for Windows, written in Rust. It has its o
 window, tabs, storage and protection rules, and draws pages with
 [Servo](https://servo.org), an independent engine. It is not based on Firefox or Chromium.
 
-**Research software. Do not use it for real banking or hostile pages yet:** page code
-is not in a Windows sandbox until phase 5.
+**Research software. Do not use it for real banking or hostile pages yet:** page code runs
+in a Windows sandbox, but nobody outside the project has reviewed it.
 
 ## What works
 
@@ -17,9 +17,9 @@ is not in a Windows sandbox until phase 5.
 | **Standard** | Everyday pages | Tracking removed from links, checked downloads, no pages past certificate errors |
 | **Guarded** | Pages you trust less | Standard, plus unencrypted pages are refused |
 | **Banking** | One bank at a time | Guarded, without optional modules; no other window can send it a page |
-
 | **Research (Tor)** | Hiding your IP address | All traffic through Tor or not at all, onion addresses, nothing kept after closing |
 
+- Page code runs in a sandbox that cannot open your files, use the network or start programs.
 - Each preset is a separate process with its own cookies, storage and settings. They
   can be open at the same time.
 - **Open This Page in a Stricter Window** hands a page from Standard to Guarded.
@@ -70,7 +70,7 @@ when named: `cargo test --release --test live -- real_tor`.
 |---|---|
 | `src/` | The browser |
 | `tests/live.rs` | Tests against the running engine |
-| `vendor/` | One changed library (decision D-031) |
+| `vendor/` | Two changed libraries (decisions D-031 and D-032) |
 | `docs/` | Phases, decisions, open checks, protocols and the full design (`docs/spec/`) |
 | `branding/` | Logo, icons and colors |
 

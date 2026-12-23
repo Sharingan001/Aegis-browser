@@ -21,6 +21,9 @@ version was removed (D-029).
 | With no `config_dir`, no profile file names a visited site | `tor_fails_closed`, `real_tor` |
 | Pages by name and onion services load through the real Tor network | `real_tor`; run by hand, because it needs that network |
 | A new address is ignored while a tab loads; Aegis repeats it | `new_address_while_loading` |
+| Page code runs in an AppContainer that cannot open files, connect or start programs; the same attempts work outside it | `pages_run_in_the_sandbox`; fails without the sandbox |
+| `load_web_resource` sees `file:` addresses before Servo opens them | `pages_cannot_open_local_files`; fails when the rule is removed |
+| Our `ipc-channel` refuses handles a page does not have, and too long shared memory | `cargo test -p ipc-channel --lib` |
 
 ## Read in the source, not tested
 
@@ -37,6 +40,13 @@ version was removed (D-029).
   drivers offer (`surfman` 0.14.0). GitHub's build uses the `angle` feature instead, so
   it does not test the graphics path users get.
 
+- Servo 0.9.0 stores the `SameSite` part of a cookie but does not apply it (`cookie.rs`:
+  "TODO: Apply same site checks"), and keeps one cookie jar for all sites.
+- Shutting down waits for every page, also for one whose process has died
+  (`constellation.rs`, `handle_exit`). `Engine::close` ends the program after ten seconds.
+- Servo's memory counter thread stops with an error when a page process ends, because it
+  knows the starter's number and not the page's. Only `about:memory` uses it.
+
 ## Open
 
 | Item | Why it matters | Phase |
@@ -46,7 +56,8 @@ version was removed (D-029).
 | Tor lost while a page is open | The relay has no other route, and starting without Tor is tested, but not losing it midway | 4 |
 | GitHub's build with software graphics | It has not compiled there yet, so the engine tests have only passed on the developer's PC | 4 |
 | No unencrypted DNS on the wire | Read from Servo's source and tested with a trap name; not measured with a network capture, which needs administrator rights | 4 |
-| Page code can run in a separate, restricted process on Windows | Needed for the sandbox | 5 |
+| A message the browser sends itself, on a channel that then moves to a page | The page could not fetch handles in it and would stop loading. Not seen in any test | 5 |
+| The sandbox on Windows 10 | Only Windows 11 was tried | 7 |
 | Clearing one site's IndexedDB | Servo 0.9.0 offers no way | 5 |
 | Everyday sites work well enough | Only simple pages were tried | 7 |
 | All keyboard shortcuts, by hand | Not covered by the tests | 7 |
