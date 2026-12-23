@@ -64,6 +64,6 @@ version was removed (D-029).
 | A message the browser sends itself, on a channel that then moves to a page | The page could not fetch handles in it and would stop loading. Not seen in any test | 5 |
 | The sandbox on Windows 10 | Only Windows 11 was tried | 7 |
 | Clearing one site's IndexedDB | Servo 0.9.0 offers no way. It is off now | 5 |
-| How much phishing Link Guard finds | Needs a list of real cases, which is a download to agree on first. Only addresses made for the tests were tried | 7 |
+| False alarms of Link Guard on whole addresses, free hosting and page texts | The measured ordinary addresses are front pages only (D-036) | 7 |
 | Everyday sites work well enough | Only simple pages were tried | 7 |
 | All keyboard shortcuts, by hand | Not covered by the tests | 7 |

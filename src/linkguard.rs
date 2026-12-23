@@ -48,15 +48,21 @@ fn finding(rule: &'static str, points: u32, text: impl Into<String>) -> Finding 
 // ---- Addresses ----
 
 /// Names that phishing often imitates, and the sites that really use them.
+/// shortcut: only the larger country sites, add others when they are reported.
 #[rustfmt::skip]
 const BRANDS: &[(&str, &[&str])] = &[
     ("paypal", &["paypal.com", "paypal.me", "paypal-community.com", "paypalobjects.com"]),
     ("microsoft", &["microsoft.com", "microsoftonline.com", "microsoftstore.com"]),
     ("outlook", &["outlook.com"]),
     ("office365", &["office365.com"]),
-    ("google", &["google.com", "googleapis.com", "googleblog.com", "withgoogle.com"]),
+    ("google", &["google.com", "googleapis.com", "googleblog.com", "withgoogle.com", "google.org",
+        "google.co.in", "google.co.uk", "google.de", "google.fr", "google.it", "google.es", "google.ca",
+        "google.nl", "google.pl", "google.co.jp", "google.com.au", "google.com.br", "google.com.mx"]),
     ("gmail", &["gmail.com"]),
-    ("amazon", &["amazon.com", "amazonaws.com"]),
+    ("amazon", &["amazon.com", "amazonaws.com", "amazon.in", "amazon.co.uk", "amazon.de", "amazon.fr",
+        "amazon.it", "amazon.es", "amazon.ca", "amazon.nl", "amazon.se", "amazon.pl", "amazon.sg",
+        "amazon.ae", "amazon.sa", "amazon.eg", "amazon.co.jp", "amazon.com.au", "amazon.com.br",
+        "amazon.com.mx", "amazon.com.tr", "amazon.com.be", "amazon.jobs"]),
     ("apple", &["apple.com"]),
     ("icloud", &["icloud.com"]),
     ("netflix", &["netflix.com"]),
@@ -81,11 +87,38 @@ const BRANDS: &[(&str, &[&str])] = &[
     ("sbi", &["sbi.co.in", "onlinesbi.sbi", "sbi.com"]),
     ("hdfcbank", &["hdfcbank.com"]),
     ("icicibank", &["icicibank.com"]),
-    ("axisbank", &["axisbank.com"]),
+    // Axos is another real bank, one letter away.
+    ("axisbank", &["axisbank.com", "axosbank.com"]),
     ("paytm", &["paytm.com"]),
     ("phonepe", &["phonepe.com"]),
     ("flipkart", &["flipkart.com"]),
     ("irctc", &["irctc.co.in"]),
+    ("yahoo", &["yahoo.com", "yahoo.co.jp", "yahoo.net"]),
+    ("att", &["att.com", "att.net"]),
+    ("adobe", &["adobe.com", "adobe.io"]),
+    ("onedrive", &["onedrive.com"]),
+    ("sharepoint", &["sharepoint.com"]),
+    ("dhl", &["dhl.com", "dhl.de"]),
+    ("usps", &["usps.com"]),
+    ("opensea", &["opensea.io"]),
+    ("uniswap", &["uniswap.org"]),
+    ("pancakeswap", &["pancakeswap.finance"]),
+    ("trustwallet", &["trustwallet.com"]),
+    ("smbc", &["smbc-card.com", "smbc.co.jp", "smbcgroup.com"]),
+    ("ekinet", &["eki-net.com"]),
+    ("rakuten", &["rakuten.co.jp", "rakuten.com", "rakuten-card.co.jp", "rakuten-bank.co.jp", "rakuten-sec.co.jp"]),
+    ("mercari", &["mercari.com", "mercari.jp"]),
+];
+
+/// Services where anyone can publish a page under a name of their choice.
+#[rustfmt::skip]
+const FREE_HOSTING: &[&str] = &[
+    "amazonaws.com", "azurewebsites.net", "blogspot.com", "cloudflare-ipfs.com", "firebaseapp.com",
+    "fleek.co", "framer.app", "github.io", "glitch.me", "godaddysites.com", "herokuapp.com",
+    "infura-ipfs.io", "jimdosite.com", "netlify.app", "onrender.com", "pages.dev", "plesk.page",
+    "r2.dev", "rf.gd", "square.site", "surge.sh", "vercel.app", "w3s.link", "web.app",
+    "web.core.windows.net", "webcindario.com", "webflow.io", "webwave.dev", "weebly.com",
+    "weeblysite.com", "wixsite.com", "workers.dev",
 ];
 
 /// Only checked organisations get names that end like this.
@@ -193,6 +226,14 @@ pub fn covers(url: &Url) -> bool {
             Some(Host::Domain(name)) => name != "localhost",
             None => false,
         }
+}
+
+/// The chosen name and the service, when `host` is a page on free hosting.
+fn free_hosting(host: &str) -> Option<(&str, &'static str)> {
+    FREE_HOSTING.iter().find_map(|service| {
+        let name = host.strip_suffix(service)?.strip_suffix('.')?;
+        (name != "www").then_some((name, *service))
+    })
 }
 
 /// Signs in the address itself, before anything is requested.
@@ -304,6 +345,20 @@ fn check_name(host: &str, site: &str, visits: &Visits, found: &mut Vec<Finding>)
         ));
     }
 
+    let account_word = |name: &str| {
+        name.split(['.', '-', '_'])
+            .any(|word| ACCOUNT_WORDS.contains(&word))
+    };
+    if let Some((_, service)) = free_hosting(&host).filter(|(name, _)| account_word(name)) {
+        found.push(finding(
+            "hosting.account-words",
+            5,
+            format!(
+                "Its name has words about accounts, but anyone can publish a page on {service}."
+            ),
+        ));
+    }
+
     let checked = CHECKED_ENDINGS
         .iter()
         .any(|e| site == *e || site.ends_with(&format!(".{e}")));
@@ -312,7 +367,7 @@ fn check_name(host: &str, site: &str, visits: &Visits, found: &mut Vec<Finding>)
             BRANDS
                 .iter()
                 .filter(|(_, official)| !official.contains(&site.as_str()))
-                .filter_map(|(brand, official)| check_brand(brand, official[0], own, &before, real))
+                .filter_map(|(brand, official)| check_brand(brand, official, own, &before, real))
                 .max_by_key(|f| f.points)
         })
         .flatten();
@@ -338,11 +393,12 @@ fn check_name(host: &str, site: &str, visits: &Visits, found: &mut Vec<Finding>)
 /// How `own` (the site's name) or the parts `before` it use a brand they are not.
 fn check_brand(
     brand: &str,
-    official: &str,
+    all_official: &[&str],
     own: &str,
     before: &[&str],
     site: &str,
 ) -> Option<Finding> {
+    let official = all_official[0];
     let words = |label: &'_ str| -> Vec<String> {
         label
             .split(['-', '_'])
@@ -352,7 +408,15 @@ fn check_brand(
     };
     let own_words = words(own);
     let before_words: Vec<String> = before.iter().flat_map(|label| words(label)).collect();
-    let imitates = |word: &String| word != brand && appearance(word) == appearance(brand);
+    // Names of two or three letters look like too many honest ones.
+    let imitates =
+        |word: &String| brand.len() >= 4 && word != brand && appearance(word) == appearance(brand);
+    // `paypal-com.example`, `www--paypal--com--x.example`
+    let hyphened = [&own_words[..], &before_words[..]].iter().any(|words| {
+        let label = format!("-{}-", words.join("-"));
+        let written = |site: &&str| label.contains(&format!("-{}-", site.replace('.', "-")));
+        all_official.iter().any(written)
+    });
     let slipped = |word: &String| {
         brand.len() >= 8 && word.len() + 1 >= brand.len() && one_slip(word, brand) && word != brand
     };
@@ -368,7 +432,7 @@ fn check_brand(
         brand.len() >= 5 && rest.is_some_and(|rest| ACCOUNT_WORDS.contains(&rest))
     });
 
-    if format!(".{}.", before.join(".")).contains(&format!(".{official}.")) {
+    if hyphened || format!(".{}.", before.join(".")).contains(&format!(".{official}.")) {
         Some(finding(
             "brand.address-inside",
             8,
@@ -400,7 +464,11 @@ fn check_brand(
             5,
             format!("{site} is one letter away from {official}."),
         ))
-    } else if own_words.iter().any(|word| word == brand) {
+    } else if own_words
+        .iter()
+        .chain(&before_words)
+        .any(|word| word == brand)
+    {
         Some(finding(
             "brand.name-used",
             3,
@@ -501,8 +569,17 @@ pub fn check_password(url: &Url, earlier: &[Finding], known: bool) -> Vec<Findin
             "It asks for a password right after that wording.",
         ));
     }
+    let site = site_of(url).unwrap_or_default();
+    let service = url.host_str().and_then(free_hosting).map(|(_, s)| s);
+    // On some services all pages count as one site, so knowing it says nothing.
+    if let Some(service) = service.filter(|service| !known || site == *service) {
+        found.push(finding(
+            "password.free-hosting",
+            5,
+            format!("It asks for a password, but anyone can publish a page on {service}."),
+        ));
+    }
     if !known {
-        let site = site_of(url).unwrap_or_default();
         found.push(finding(
             "password.new-site",
             2,
@@ -605,6 +682,14 @@ mod tests {
             ("brand.account-words", "https://secure-paypal.a.example/", "https://secure.a.example/"),
             ("brand.typing-slip", "https://mircosoft.com/", "https://micro.com/"),
             ("brand.name-used", "https://amazon-shop.example/", "https://amazonas.example/"),
+            ("brand.name-used", "https://netflix.a.example/", "https://www.netflix.com/"),
+            ("brand.name-used", "https://amazon.example/", "https://www.amazon.co.jp/"),
+            ("brand.address-inside", "https://paypal-com.example/", "https://paypal-comics.example/"),
+            ("brand.address-inside", "https://www--paypal--com--x1.example/", "https://paypal.example/"),
+            ("brand.typing-slip", "https://axisbamk.com/", "https://axosbank.com/"),
+            ("brand.lookalike", "https://rnercari.com/", "https://sbl-site.org/"),
+            ("hosting.account-words", "https://account-check.web.app/", "https://recipes.web.app/"),
+            ("hosting.account-words", "https://login-1.weeblysite.com/", "https://login.weeblysite.example/"),
         ];
         for (rule, with, without) in cases {
             assert!(
@@ -694,6 +779,14 @@ mod tests {
         assert_eq!(judged(&[], true), Level::None);
         assert_eq!(judged(&[], false), Level::Notice);
         assert_eq!(judged(&check("http://a.example/"), true), Level::Block);
+        let hosted = |url: &str, known| {
+            let found = check_password(&Url::parse(url).unwrap(), &[], known);
+            level(&found, false)
+        };
+        assert_eq!(hosted("https://recipes.web.app/", false), Level::Caution);
+        assert_eq!(hosted("https://recipes.web.app/", true), Level::None);
+        assert_eq!(hosted("https://a.weeblysite.com/", true), Level::Caution);
+        assert_eq!(hosted("https://www.weeblysite.com/", true), Level::None);
         let wording = [check_text("Verify your account").unwrap()];
         assert_eq!(judged(&wording, true), Level::Caution);
         assert!(check_password_target("a.example", "a.example").is_none());
@@ -762,5 +855,56 @@ mod tests {
         );
         assert!(sites.len() > 100_000);
         assert!(stopped.len() <= 10, "{stopped:?}");
+    }
+
+    /// Counts what the address rules say about lists of addresses, one per line.
+    /// `AEGIS_LISTS` names a folder of .txt files. Nothing is requested.
+    #[test]
+    #[ignore = "needs lists that are not part of the project"]
+    fn measure_lists() {
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::fmt::Write;
+        let folder = std::env::var("AEGIS_LISTS").expect("AEGIS_LISTS names a folder");
+        for file in std::fs::read_dir(folder).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_none_or(|e| e != "txt") {
+                continue;
+            }
+            let (visits, ledger) = (Visits::new(), Ledger::default());
+            let (mut levels, mut rules) = (BTreeMap::new(), BTreeMap::new());
+            let (mut sites, mut stopped) = (BTreeSet::new(), BTreeSet::new());
+            let (mut total, mut lines) = (0, String::new());
+            let mut with_password = BTreeMap::new();
+            for line in std::fs::read_to_string(&file).unwrap().lines() {
+                let Ok(url) = Url::parse(line) else { continue };
+                let found = check_address(&url, &visits, &ledger);
+                let level = super::level(&found, false);
+                // As if the page had a password field that the user clicks.
+                let mut later = found.clone();
+                later.extend(check_password(&url, &found, false));
+                *with_password
+                    .entry(super::level(&later, false))
+                    .or_insert(0) += 1;
+                let site = site_of(&url).unwrap_or_default();
+                if level > Level::Notice {
+                    stopped.insert(site.clone());
+                }
+                sites.insert(site.clone());
+                total += 1;
+                *levels.entry(level).or_insert(0) += 1;
+                let names: Vec<_> = found.iter().map(|f| f.rule).collect();
+                for rule in &names {
+                    *rules.entry(*rule).or_insert(0) += 1;
+                }
+                writeln!(lines, "{level:?}\t{site}\t{}\t{url}", names.join(",")).unwrap();
+            }
+            println!(
+                "{}: {total} addresses {levels:?}; {} of {} sites stopped; with a password field {with_password:?}; {rules:?}",
+                file.display(),
+                stopped.len(),
+                sites.len()
+            );
+            std::fs::write(file.with_extension("result"), lines).unwrap();
+        }
     }
 }

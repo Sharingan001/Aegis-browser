@@ -161,11 +161,12 @@ looked up before the check.
 | Only a number instead of a name; an unusual port | 3; 1 |
 | A link shortener; a link that can send you on; very long; many parts | 2; 1; 1; 1 |
 | Letters of different alphabets, or another alphabet that looks Latin | 6 |
-| A famous address inside another one (`paypal.com.login.example`) | 8 |
+| A famous address inside another one (`paypal.com.login.example`, `paypal-com.example`) | 8 |
 | Written to look like a famous name (`paypa1`, `rnicrosoft`) | 8 |
 | A famous name with words such as "login" (`paypal-login.example`) | 6 |
 | One letter away from a famous name of 8 or more letters | 5 |
 | A famous name on another site | 3 |
+| Words such as "login" in a name on free hosting (`login-1.web.app`) | 5 |
 | Looks like a site you have visited | 5 |
 | The text of the link names another site | 4 |
 
@@ -175,6 +176,7 @@ looked up before the check.
 |---|---|
 | A password field gets the keyboard on an unencrypted page | 10 |
 | The same after wording that is typical of scams; on a site that is new to you | 3; 2 |
+| A password field gets the keyboard on a page on free hosting that is new to you | 5 |
 | The wording itself (prizes, threats, KYC, "press Windows + R") | 1 to 4, so it never stops a page alone |
 | A form sends a password to another site. It is stopped before it leaves | 6 |
 
@@ -184,8 +186,25 @@ looked up before the check.
 - A page that is written into the link itself (`data:`) does not open.
 
 **Measured false alarms:** of 166,958 names of real sites (the encryption list that Servo
-ships), 5 are stopped, and some of those may not be harmless. More than 10 fail a test. This
-measures names only: whole addresses, page texts and unencrypted sites would give more.
+ships), 6 are stopped, and some of those may not be harmless. More than 10 fail a test.
+
+**Measured on real phishing** (2026-12-23, addresses only, no site was opened). The rules were
+improved with one half of the lists. These are the results on the other half:
+
+| List | Addresses | Stopped before opening | Stopped or marked | Stopped if a password field is clicked |
+|---|---|---|---|---|
+| JPCERT/CC, July to September 2026 | 8,124 | 8 (0.1%) | 306 (3.8%) | 544 (6.7%) |
+| PhiUSIIL, older | 44,589 | 928 (2.1%) | 25,972 (58%) | 28,560 (64%) |
+| PhiUSIIL, ordinary sites | 64,990 | 1 | 11 | 10 |
+
+- **Link Guard misses most phishing.** Most of these addresses show nothing: random names, or
+  ordinary sites that were broken into. Only a list of known fraud could find those.
+- The older list looks better mainly because half of it is unencrypted, which is now rare.
+- The last column is calculated. It assumes a first visit and an ordinary password field.
+- The ordinary addresses are encrypted front pages. False alarms on other pages, on free
+  hosting and from page texts are not measured. The first list is mostly about Japan.
+- To repeat it: put lists with one address per line into a folder as .txt files, name the
+  folder in `AEGIS_LISTS`, and run `cargo test --release --lib measure_lists -- --ignored --nocapture`.
 
 ## What phase 6 enforces: Trust Ledger
 
@@ -202,8 +221,9 @@ measures names only: whole addresses, page texts and unencrypted sites would giv
 **What Link Guard does not do:**
 
 - It does not know which sites are fraudulent. A new name without any of these signs shows
-  nothing. How much phishing it finds was not measured: that needs a list of real cases.
-- The list of famous names is short (36), and the wording is English only.
+  nothing, and that is most phishing (see the measurement above).
+- The list of famous names is short (51), and the wording is English only.
+- Some free hosting services count as one site. Turning off cautions there covers all its pages.
 - A page can hide its text and links from the check, or draw a password field that is not one.
 - Frames inside a page are not checked, and scripts can send away what you typed.
 - Fake windows, OAuth and device-code tricks, passkeys and full-screen tricks are not looked

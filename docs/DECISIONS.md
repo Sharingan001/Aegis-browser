@@ -964,3 +964,27 @@ encrypted addresses); checking after the page opened (too late); a machine-learn
 be explained); an online list (tells someone which sites you open).
 
 **Not built:** see "What Link Guard does not do" in WINDOWS_PORT.md.
+
+## D-036 — 2026-12-23 — Link Guard measured on real phishing
+
+**Sources:** the 2026 files of JPCERT/CC's phishurl-list (no license stated) and the PhiUSIIL
+dataset (UCI, CC BY 4.0, A. Prasad and S. Chandra). The owner agreed to the download. The lists
+are not part of the project, and no site was opened.
+
+**Result:** 0.1% of the recent cases are stopped before opening, and 6.7% if a password field is
+clicked. The table is in WINDOWS_PORT.md. Before the change it was 0.2% on the first half of that
+list and 1.5% on the first half of the older one; after it, 0.3% and 3.7%.
+
+**Decision:** change only what was not found in ordinary addresses: names written with hyphens
+(`paypal-com`), a famous name in front of the real site, 15 more names, words about accounts on
+free hosting, and a question before a password is typed there. Country sites of Amazon and Google
+and Axos Bank are no longer taken for imitations, and names of three letters no longer for
+lookalikes.
+
+**Alternatives:** marking every page on free hosting (a third of the older list, but also many
+honest pages); points for random names or endings such as `.cn` and `.top` (cannot be explained
+fairly, and hits honest sites); a famous name in the path (the ordinary list has no paths, so its
+false alarms cannot be measured).
+
+**Open:** a list of known fraud on this computer would find much more. It needs a source, a
+license and signed updates.
