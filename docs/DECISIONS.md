@@ -1,0 +1,755 @@
+# Aegis Browser — Design Decisions
+
+Format: ID | Date | Decision | Why | Alternatives considered | Open questions
+
+---
+
+## D-001 — 2026-10-23 — Engine choice: Gecko (Firefox ESR)
+
+**Decision:** Use Gecko (Firefox ESR) as the sole browser engine.
+
+**Why:**
+- Hard requirement: no Chromium, Blink, Electron, CEF, or Chromium WebView.
+- Gecko has strong privacy/anti-tracking foundations, process isolation, RLBox library
+  sandboxing, enterprise policy mechanism, large extension API, and a known path used by
+  hardened forks (Tor Browser, Mullvad Browser, LibreWolf).
+- The ESR line provides ~18 months of security support per major version.
+
+**Alternatives:**
+- WebKit: weaker cross-platform story for a Linux-first project.
+- Servo/Ladybird: pre-production; research only.
+- Custom engine: excluded (non-goal, spec section 1.4).
+
+**Open questions:** none at engine-choice level.
+
+**Spec reference:** Part 2.
+
+---
+
+## D-002 — 2026-10-23 — Pinned ESR version: 153.5.1esr
+
+**Decision:** Pin to Firefox ESR **153.5.1** as the baseline for Phase 0.
+
+**Why:**
+- Confirmed as current ESR on 2026-10-23 via Mozilla's organizations/all/ page
+  (`data-esr-versions="153.5.1"`).
+- Source: https://www.mozilla.org/en-US/firefox/organizations/all/ (live fetch).
+- SHA-256 of linux-x86_64/en-US tarball:
+  `e289bdc532decf2b54dea9b5ac64cf6f84a62eeec4d4a9ec2f69590f61b0ff1c`
+
+**Context:**
+- ESR 128 reached EOL September 2025 (per owner; consistent with Mozilla's ~18-month cycle).
+- ESR 140 reached EOL 2026-09-29 (per owner; confirmed consistent with calendar).
+- ESR 153 initial release: 2026-07-21 (per owner).
+
+**Alternatives:** pinning 140 (EOL) is not acceptable.
+
+**Open questions:** none.
+
+---
+
+## D-003 — 2026-10-23 — Fast path first; no source build in Phase 0
+
+**Decision:** Phase 0 uses a stock Firefox ESR 153.5.1 tarball extracted to `firefox-esr/`
+(not system-installed), with enterprise policies and autoconfig applied. Source build is
+deferred until the fast path is working and explicitly approved.
+
+**Why:**
+- Source build is slow (hours) and consumes tens of GB of disk. The fast path can verify
+  all axis-level policy logic first.
+- System Firefox (156) must not be touched.
+- Launched with: `firefox-esr/firefox -profile profiles/aegis-fastpath --no-remote`
+- Policies file: `firefox-esr/distribution/policies.json`
+- Autoconfig: `firefox-esr/defaults/pref/autoconfig.js` + `firefox-esr/aegis.cfg`
+
+**Alternatives:** building from source immediately (rejected per owner instruction).
+
+**Open questions:** owner must explicitly approve before any source build begins.
+
+---
+
+## D-004 — 2026-10-23 — S4 JavaScript per-origin control: design spike deferred to Phase 2
+
+**Decision:** The S4 per-origin JavaScript allow-list is an open design problem. Two options
+exist: (a) a built-in system extension with elevated privileges (Tor Browser / NoScript
+approach), or (b) an engine patch. A design spike comparing both will be done in Phase 2.
+Phase 0 only records the question.
+
+**Why:** Firefox has no public per-origin script-control API for ordinary extensions (confirmed
+in spec Part 5, "Engineering risk" note). Neither option can be decided without first
+evaluating ESR 153's system extension capabilities and their implications for the patch set.
+
+**Alternatives:** not investigated yet.
+
+**Open questions:** SPIKE-001 — see docs/VERIFY.md.
+
+**Spec reference:** Part 5.2, S axis, JavaScript row.
+
+---
+
+## D-005 — 2026-10-23 — I3 seeded noise: evaluation deferred to Phase 2
+
+**Decision:** Evaluate what Firefox ESR 153's `privacy.fingerprintingProtection` prefs
+already provide (seeded randomization, normalization) before designing a custom I3
+implementation. Phase 0 lists the relevant pref names as VERIFY items. Phase 2 does the
+evaluation and reports.
+
+**Why:** The spec (Part 5.3) says "research first: check whether the engine's newer
+fingerprinting protection already provides seeded randomization before building your own."
+
+**Open questions:** VERIFY-006 through VERIFY-009 — see docs/VERIFY.md.
+
+**Spec reference:** Part 5.3, I3 design note.
+
+---
+
+## D-006 — 2026-10-23 — Repository root: ./ (Ageis)
+
+**Decision:** The cloned repository directory (`./`) is the repository root. No rename to `aegis-browser/` is
+proposed at this time; the directory name does not affect the build or tests.
+
+**Why:** Owner instruction. Renaming requires explicit approval.
+
+**Open questions:** none.
+
+---
+
+## D-007 — 2026-10-23 — CI: local pre-commit hook + GitHub Actions YAML (not yet active)
+
+**Decision:** Phase 0 ships `tests/runner.sh` (local), a pre-commit hook calling it, and
+`build/ci-github.yml` (GitHub Actions YAML, not pushed or activated). Hosted CI is
+deferred until the owner sets up a remote repository.
+
+**Why:** No hosted CI system exists yet. Local hook gives immediate feedback.
+
+**Open questions:** owner to decide when to enable the GitHub Actions workflow.
+
+---
+
+## D-008 — 2026-10-23 — Instance-wide scope of autoconfig & locked prefs vs per-Cell Surface levels
+
+**Decision:** Document that autoconfig (`aegis.cfg`) and Firefox locked preferences operate
+at the instance/process level. Because autoconfig files reside in the application directory
+shared by all profiles using that binary, and engine preferences (`javascript.options.baselinejit`,
+`ion`, `wasm`) are global process-wide primitives in Gecko, per-Cell Surface levels (S1–S4)
+cannot be enforced by these preferences alone within a single Gecko instance.
+
+**Options for Phase 2 spike (SPIKE-005):**
+1. **Separate instance per surface tier:** Launch an isolated process per active S level
+   (e.g., S3 instance with JIT disabled, S1 instance with JIT enabled).
+2. **Per-profile autoconfig:** Key autoconfig logic to an environment variable or profile
+   file. (Requires verifying `VERIFY-S-022`: check whether `getenv` or profile path inspection
+   is permitted in the autoconfig sandbox).
+3. **Tor-Browser-style global level with restart:** Security level applies globally with
+   restart prompt upon change.
+4. **Engine patch:** Patch SpiderMonkey / Gecko runtime to evaluate JIT/WASM policy per
+   browsing context or container rather than process-wide flags.
+
+**Status:** Marked as an open design spike for early Phase 2. The specification text remains
+unmodified, but Parts 5.1, 5.2, and 6.1 are flagged as requiring architectural amendment once
+SPIKE-005 is decided.
+
+## D-009 — 2026-10-23 — Phase 0 Approval and Carried-Forward Items
+
+**Decision:** Phase 0 is approved. Four items are carried forward and resolved immediately
+as part of completing Phase 0 wrap-up:
+1. **CI Activation:** Activate the GitHub Actions workflow (.github/workflows/ci.yml)
+   for unit tests and static checks only (no live browser runtime). Verify the initial run.
+2. **Build Guide Reproducibility:** Dry-run docs/BUILD.md Part A in an isolated test directory,
+   identify missing prerequisites or unstated assumptions, and amend BUILD.md accordingly.
+3. **S3 Profile Isolation as Named Fixture:** The default profile (`profiles/aegis-default`)
+   must not lock JIT or WebAssembly off, as the default experience must remain functional
+   for daily browsing. S3 controls (JIT/WASM disabled) are isolated to a named fixture
+   (`profiles/aegis-s3` or invoked via fixture scripts) used for verification tests.
+4. **Robust JIT Microbenchmark:** Make the JIT enforcement timing test robust by running
+   multiple iterations, computing the median, using a relative ratio threshold against
+   the control profile, and explicitly documenting hardware/system load flakiness boundaries.
+
+**Why:** Ensures reproducible baseline, non-destructive defaults, and deterministic CI.
+
+**Spec references:** Parts 10, 13, 14, 16.
+---
+
+## D-010 — 2026-10-23 — Phase 1b Deferral and mozconfig Validation Policy
+
+**Decision:** Phase 1b compiled source build is deferred. Do not download source archives or
+initiate source compilation at this time. Prior to any future source compilation:
+1. **Pre-flight configure validation:** Run `./mach configure` (or dry configure check) to validate
+   all mozconfig options against the engine's build system before launching a full compile.
+   Specifically verify whether `--disable-telemetry` is a valid configure option in ESR 153
+   (modern Gecko typically regulates telemetry via channel/branding and prefs rather than a configure flag)
+   and whether exporting `RUSTFLAGS` is accepted or interferes with `mach` build orchestration.
+2. **Empirical resource measurement:** All disk (~45-55 GB), RAM (~6-7.5 GB), and time (~50-75 min)
+   estimates are recorded strictly as planning estimates and must be measured empirically on the first
+   approved run.
+
+**Why:** Avoids premature multi-gigabyte downloads and prevents long compilation aborts caused by
+invalid mozconfig flags on a constrained-disk system (~86 GB free).
+
+**Spec reference:** Part 16, Part 18 (Phase 1b).
+---
+
+## D-011 — 2026-10-23 — Phase 2a Surface Architecture, Single Source of Truth Generator, and Memory Lower Bound
+
+**Decision:**
+1. **Separation of Policy Scope:** Enterprise policy (`config/policy/policies.json`) is strictly restricted to tier-independent controls (`DisableTelemetry`, `DisableFirefoxStudies`, `DisablePocket`, `EnableTrackingProtection`). Tier-specific surface controls (`webgl.disabled`, `dom.security.https_only_mode`, etc.) must never be placed in `policies.json` because enterprise policies apply unconditionally across all instances and profiles, overriding autoconfig.
+2. **Single Source of Truth (`tools/generate_autoconfig.py`):** `config/axes/surface/s*.json` is the sole source of truth for surface levels. `tools/generate_autoconfig.py` validates strict cumulativity across tiers (S4 >= S3 >= S2 >= S1 with documented overrides), generates ASCII-only `config/autoconfig/aegis.cfg`, and provides a `--check` flag enforced by CI to prevent configuration drift.
+3. **Autoconfig Sandbox Integrity:** `general.config.sandbox_enabled: true` is strictly enforced. In the ESR 153 autoconfig sandbox, XPCOM (`Components` and `Services`) is isolated/undefined. Tier selection is performed safely using native sandbox primitives: `getenv("AEGIS_SURFACE_TIER")` (orchestrator environment) and `getPref("aegis.profile.tier")` (profile `user.js`). Any unset, invalid, or mismatched tier selection fails closed to S4.
+4. **Empirical Memory Baseline:** The multi-process Firefox ESR 153 instance consumes ~596 MB RSS under 3 local pages (`/benign`, `/phishing-mock`, `/axes`). This figure is explicitly labeled as an empirical **lower bound** for light local pages, not an upper bound for heavy production web workloads.
+
+**Spec references:** Parts 5.1, 5.2, 7.1, 14.
+
+---
+
+## D-012 — 2026-10-24 — Phase 2b Fingerprinting Evaluation, Identity Direction (Hybrid), and Offline Defaults
+
+**Decision:**
+1. **FPP Remote Overrides Disabled by Default:** `privacy.fingerprintingProtection.remoteOverrides.enabled` is locked to `false` across all tiers in accordance with Hard Rule 7 (local-first, no telemetry). Disabling Mozilla's remote WebCompat override lists means domain-specific exemptions pushed by Mozilla will not be received, which may increase breakage on sites that rely on unrandomized canvas or unmasked hardware. An opt-in web-compat module may be designed in later phases with explicit disclosure.
+2. **External Fingerprinting Sites:** External fingerprinting test sites (Cover Your Tracks, BrowserLeaks, CreepJS, AmIUnique) remain unapproved. All verification must be performed using local defanged test pages served by `tests/tools/local_test_server.py`.
+3. **JIT Measurement Under Quantized Timers:** Because RFP quantizes `performance.now()` (~16.667ms frame-rate clamping by default; 100ms when configured), in-page microbenchmark duration is supplemented with:
+   - Behavioral verification (Option B): Operation frequency counting per timer tick edge (measuring completed iterations within a discrete clock quantum).
+   - Live pref verification (Option C): Direct query of `javascript.options.baselinejit` and `ion` via Marionette chrome context.
+   - Fallback (Option A): Scaled macro-benchmark workload (duration >> 1,000ms so quantum error is < 5%).
+4. **Identity Direction (Hybrid Model):**
+   - Standard / Guarded tiers (I1, I2): Deploy `privacy.fingerprintingProtection: true` (FPP) with remote overrides disabled. Provides origin-keyed canvas salting (`EfficientCanvasRandomization`), font restrictions (`FontVisibilityLangPack`), and concurrency tiering (`NavigatorHWConcurrencyTiered`) while preserving site compatibility (local timezone, native window sizes, unmasked WebGL).
+   - Strict / Research / Detonation tiers (I3, I4): Deploy `privacy.resistFingerprinting: true` (RFP) with standard upstream defaults and no custom deviations. Enforces strict uniformity (UTC timezone, rounded viewports, 1ms/16.67ms timer clamping with jitter, sanitized WebGL vendor/renderer `"Mozilla"`).
+5. **Container Canvas Isolation Limitation:** Empirical testing on ESR 153.5.1 confirmed that `EfficientCanvasRandomization` (FPP) keys the random noise seed strictly by site / eTLD+1 principal, NOT by container (`userContextId`). Two tabs visiting the same origin in different containers (`userContextId: 1` vs `userContextId: 2`) within the same instance produce the **exact same canvas noise** (`dataUrlHash` identical). Multi-Account Containers isolate cookies and storage, but do NOT isolate canvas fingerprint noise within a single instance. True canvas isolation across Cell identities requires separate process instances (supporting the Process-Tiered architecture of A-001).
+6. **FPP Per-Target Override Mechanism:** Verified that `privacy.fingerprintingProtection.overrides` accepts comma-separated `+TargetName,-TargetName` strings (e.g., `+CanvasRandomization,-EfficientCanvasRandomization,+JSDateTimeUTC`), evaluated on top of `DefaultTargetsFPP`.
+
+**Why:** Balances daily usability in lower tiers against rigorous Tor-aligned uniformity in strict tiers, honors offline constraints, and grounds architecture in empirical Gecko behavior.
+
+**Spec references:** Parts 5.3, 7.1, 7.3, docs/spec-amendments/A-001.md.
+
+---
+
+## D-013 — 2026-10-24 — Tor Launch Failure Policy (Strict Option A: Refuse to Launch)
+
+**Decision:**
+1. **Strict Fail-Closed on Tor Failure (Option A):** If the Tor daemon is offline, unavailable, unresponsive, or fails connection to the local SOCKS proxy (`127.0.0.1:9050`) at launch or during route initialization, any tier configured for Tor routing (N2 / N3) MUST fail closed and refuse to launch.
+2. **Tor Tier Invariance (A Tor tier must never become non-Tor):** Silent, automatic, or in-place fallback to direct internet access (N0) or clearnet DoH (N1) within the same instance or profile is strictly prohibited. Once an instance is designated as a Tor instance, it is cryptographically and procedurally locked to Tor routing.
+3. **Separate, Explicit Non-Tor Action:** If launch fails due to Tor unavailability, the launcher/orchestrator may offer the user a distinct, explicit user action to open a DIFFERENT, clearly named non-Tor tier (such as Tier 1: Standard or Tier 2: Guarded). This ensures the user consciously acknowledges that they are transitioning from an anonymous onion-routed context to a clearnet-routed context under a completely different profile and identity posture.
+
+**Why:** Prevents catastrophic deanonymization and silent cleartext leaks where sensitive onion links, intelligence sessions, or pseudonym identities are unexpectedly transmitted across cleartext clearnet IP addresses.
+
+**Spec references:** Parts 5.4, 6.1, 7.1, 14, docs/spec-amendments/A-001.md.
+
+---
+
+## D-014 — 2026-10-24 — Dedicated Banking Preset Instance and Extension Isolation Policy
+
+**Decision:**
+1. **Dedicated Banking Preset (`banking`):** Anchored Cells (banking, high-value accounts) are assigned a dedicated preset instance (`banking`: `{S2, I3, N1}`) operating under an isolated profile directory (`profiles/aegis-banking/`).
+2. **Instance-Wide Extension Isolation:** In the Gecko engine, WebExtensions execute process-wide across all containers; Multi-Account Containers (`userContextId`) cannot restrict or disable extension scripts. To satisfy Master Spec Part 5.5 ("extensions off"), the `banking` preset disables extensions instance-wide (`extensions.enabledScopes: 0`), ensuring third-party extensions cannot access banking DOM or intercept credentials.
+3. **On-Demand Concurrency:** Because presets spawn on demand up to the configurable concurrency cap (default: max 4 concurrently running instances), the `banking` preset consumes zero RAM when not actively in use. When active, it provides absolute extension isolation without violating memory safety bounds.
+
+**Why:** Enforces the spec's "extensions off" invariant for sensitive banking while acknowledging engine-level container limitations honestly, and prevents anti-fraud account lockouts via I3 site-keyed noise (Amendment A-003).
+
+**Spec references:** Parts 5.2, 5.5, 6.2, docs/spec-amendments/A-001.md, docs/spec-amendments/A-003.md.
+
+---
+
+## D-015 — 2026-10-24 — Banking Instance Extension Policy: Strict Zero Extensions
+
+**Decision:**
+1. **Strict Zero Extensions in Banking:** Adopt Proposal 4 (zero extensions by design) for the Banking preset instance. The banking instance operates with strictly zero WebExtensions loaded or active, including Aegis built-in modules (`link-cleaner`, `download-inspector`, `session-sweeper`, etc.).
+2. **Technical Enforcement:** Configured via `extensions.enabledScopes: 0` and `extensions.autoDisableScopes: 15`. In Gecko ESR 153.5.1esr, `AddonManager` scopes are bitwise flags:
+   - `SCOPE_PROFILE = 1`
+   - `SCOPE_USER = 2`
+   - `SCOPE_APPLICATION = 4`
+   - `SCOPE_SYSTEM = 8`
+   - `SCOPE_ALL = 31`
+   Setting `extensions.enabledScopes: 0` masks all scopes, disabling all extensions across all directories.
+3. **Rejection of Proposal 1 (policies.json ExtensionSettings):**
+   Proposal 1 (using enterprise `ExtensionSettings` allowlists to permit built-in extensions in banking while blocking others) was evaluated and REJECTED:
+   - **Conflict with Decision D-011:** D-011 establishes that `policies.json` is a single, shared, immutable enterprise policy across all Aegis instances. Introducing per-instance `policies.json` variants directly contradicts D-011.
+   - **Attack Surface Minimization:** Master Spec Part 5.5 explicitly designates Anchored Cells as "Extensions: Off". Financial transactions require absolute DOM, header, and network purity. A zero-extension environment guarantees zero tampering from any extension background script or content script.
+
+**Why:** Adheres strictly to Master Spec Part 5.5 without violating Decision D-011, eliminates extension whitelist maintenance, and guarantees zero script injection or interception on banking portals.
+
+**Spec references:** Parts 5.2, 5.5, Decision D-011, Decision D-014.
+
+
+
+---
+
+## D-015: Launcher/Orchestrator MVP — Python Prototype, Inherited-Socketpair IPC, Domain-Only HMAC Flight Recorder
+
+**Date:** 2026-10-24
+**Status:** DECIDED (MVP shipped; production hardening deferred to Phase 3)
+**References:** SPIKE-006 (as amended), A-001, D-008, D-011, D-013
+
+**Decision:**
+1. **Language: Python prototype now, Rust for the production launcher (Phase 3).**
+   Rationale: the MVP's purpose is to freeze the *protocol and fail-closed semantics* (fd passing, framing, escalation-only hand-off, hash chain), and the project's entire test tooling is Python. The socketpair/fd-inheritance mechanics map 1:1 to Rust later (`socketpair2`, `execve`, `CLOEXEC`); nothing in the protocol depends on Python.
+2. **Layout:** `services/launcher/` — `protocol.py` (framing), `validation.py` (scheme + escalation direction), `recorder.py` (HMAC chain), `orchestrator.py` (supervision + hand-off broker), `instance_agent.py` (per-instance connector). Tests in `tests/launcher/` (unit + live integration).
+3. **IPC transport:** connected `AF_UNIX` `SOCK_STREAM` socketpair created before spawn; the child end is inherited via `pass_fds` and passed as `--aegis-ipc-fd=N` (argv, not env). No filesystem socket, no env-var token. The instance agent is an external connector process that drives its Firefox over Marionette (Firefox cannot speak the Aegis protocol yet); the production connector is a native component in the Phase 3 build.
+4. **Hand-off rules:** only `http`/`https` schemes; the target surface tier must be STRICTLY stricter than the source (same-tier and downgrade rejected); the agent independently re-validates scheme and target tier (defense in depth, exercised by hostile-client tests that bypass the orchestrator).
+5. **Flight Recorder:** append-only, HMAC-SHA-256 hash chain keyed by an ephemeral in-memory 256-bit key; entries are DOMAIN-ONLY (registrable domain via the PSL; IP literals as-is). Events: `SPAWN`, `HANDOFF`, `HANDOFF_ERROR` (delivered but load failed), `REJECT`. Honest limits: (a) tail truncation is only detectable against the orchestrator's authoritative entry count (signed checkpoints are Phase 3); (b) the log is tamper-evident, not immutable against root.
+6. **Measured engine facts recorded with the MVP:**
+   - Marionette is single-client; the agent connects on demand per operation.
+   - `WebDriver:Navigate` on ESR 153.5.1 headless can return an error envelope even when navigation succeeds; success is verified via `location.href`.
+   - Strict tiers (S2+) upgrade plain-http hand-offs to https (HTTPS-only posture); such hand-offs are delivered but audited as `HANDOFF_ERROR`. Loopback targets are exempt from the upgrade.
+7. **Out of scope (deferred):** Tor tiers, heartbeat timers and crash-restart supervision, signed checkpoints, S4/detonation RAM profiles, the Rust rewrite.
+
+**Why:** Delivers the owner-approved smallest slice of SPIKE-006 with live two-tier verification and hostile-client coverage while keeping every claim behavior-tested.
+
+**Spec references:** SPIKE-006 sections 3-6, A-001, Master Spec Part 13 (Phase 3).
+
+---
+
+## D-016: SPIKE-008 Option S Approved (Production Receiver) — Conditions and Filesystem-Socket Reversal
+
+**Date:** 2026-10-24
+**Status:** DECIDED (design; no implementation yet — Phase 3)
+**References:** SPIKE-008 v2, D-015, D-011, D-014, docs/protocols/handoff-v1.md
+
+**Decision:**
+1. **Option S is the production receiver design** (single Firefox-spawned Rust
+   connector host; per-instance `ctl.sock` in a 0700 user-owned directory under
+   `$XDG_RUNTIME_DIR/aegis/<instance-id>/`; orchestrator authenticates every
+   accepted connection by `SO_PEERPIDFD` lineage — `SO_PEERCRED` + start-time
+   fallback — to that instance's Firefox; no second host, no HMAC key, no
+   rendezvous).
+2. **Filesystem-socket reversal, explained.** Earlier rules (SPIKE-006 as
+   amended) prohibited filesystem sockets because they are connectable and
+   raceable by same-UID processes. Option S accepts one because the
+   authentication model changed: v1.0.0 treated the transport as carrying an
+   implicit secret (unguessable abstract address + HMAC) — protecting the
+   NODE was load-bearing. Option S carries NO secret: the socket path is
+   public to the UID, the directory merely namespaces it, and every
+   connection is authenticated by kernel-mediated process lineage. A
+   same-UID process can connect — and is rejected. Under a threat model that
+   already treats same-UID as able to read profiles and ptrace, the
+   filesystem socket concedes nothing the abstract socket protected, while
+   gaining tmpfs lifecycle (auto-cleanup at logout) and per-instance
+   namespacing. Other users are excluded by the 0700 directory (abstract
+   sockets cannot exclude them).
+3. **Safe directory creation (implementation contract):**
+   - The orchestrator creates `$XDG_RUNTIME_DIR/aegis` and each
+     `<instance-id>` subdirectory itself, with mode `0700`; it verifies the
+     runtime dir is owned by the current EUID before creating anything.
+   - **No symlink following:** creation uses `mkdir` (fails if the path
+     exists as anything, including a symlink); the socket is bound with
+     `bind()` only if the target path does not exist (unlink stale sockets
+     only after `stat` confirms socket type + same-UID ownership).
+   - On any check failure (wrong owner, wrong mode, existing non-directory,
+     symlink anywhere in the path) the instance FAILS CLOSED (refuses to
+     launch) and the condition is logged.
+4. **Accept-loop rate limiting (implementation contract):** the orchestrator
+   caps authentication attempts per instance (default: 10 failures/min);
+   beyond the cap the listening socket is drained but further accepts are
+   closed immediately for a cool-down window (default 30 s), and every
+   rejected attempt is recorded domain-only in the flight recorder. The rate
+   limiter must not block the orchestrator's event loop (per-instance
+   counters, no per-packet work).
+5. **Native host manifest:** unique host name `org.aegis.connector.v1`
+   (versioned, distinct from any other native messaging host on the system);
+   `allowed_extensions` = exactly `["aegis-connector@aegis.local"]`;
+   per-user manifests are same-UID writable (documented in SPIKE-008 §4.3)
+   — **root-owned system install (manifest + binary) is required for
+   production**; per-user is dev-only.
+6. **Install path verified on the stock tarball** (no source build needed
+   for the modules; `tests/launcher/test_profile_install.py`): engine
+   defaults REJECT unsigned per-profile sideloads
+   (`xpinstall.signatures.required` defaults true; V1: not registered);
+   with signatures off they register but stay user-disabled pending action
+   (V2; `extensions.autoDisableScopes` defaults 15); with both prefs seeded
+   (`signatures.required=false`, `autoDisableScopes=0`) **all five Tier-1
+   modules load ACTIVE at profile scope in a fresh profile with NO
+   Marionette** (V3). The orchestrator seeds exactly these two prefs in
+   tier profiles (locked via autoconfig). For DISTRIBUTED Aegis, unsigned
+   sideloading is not acceptable: the source build must provide a signed
+   connector XPI (and signed modules), or the build config ships a
+   trusted-chain exception documented in BUILD.md.
+
+**Why:** owner approval 2026-10-24 with the conditions above; the reversal is
+sound because authentication no longer depends on transport secrecy.
+
+**Spec references:** SPIKE-008 §5, handoff-v1 §1, D-011, D-014.
+
+---
+
+## D-014 Addendum: Banking Instances Are Non-Receiving
+
+**Date:** 2026-10-24
+**Status:** DECIDED (owner approval with SPIKE-008 v2)
+
+**Decision:** Banking instances run NO connector and NO extensions (the
+zero-extension rule is unchanged); the orchestrator REFUSES hand-offs
+targeting the banking preset. **The UI must say so when an external link is
+refused for this reason**: when a user action would hand a link into (or open
+an external link from a non-receiving context toward) a banking instance, the
+browser shows an explicit refusal notice ("Banking cells do not accept
+external links; open the address manually in the banking cell") — never a
+silent no-op, never an automatic fallback to another tier.
+
+**Why:** preserves D-014's absolute extension ban while keeping the user
+informed; recorded as an addendum at owner direction (SPIKE-008 condition 4).
+
+**Spec references:** D-014, SPIKE-008 §4.1/§4.2, Part 5.5.
+
+
+---
+
+## D-017: Phase 3a Decisions — N1 Strict DoH (Quad9), Install Hard-Block, Test Egress Policy
+
+**Date:** 2026-10-25
+**Status:** DECIDED (3a implemented; 3b design approved, not implemented)
+**References:** Phase 3a/3b design note (owner-approved with changes), D-013, D-015, D-016, handoff-v1
+
+**Decision:**
+1. **N1 = Strict DoH:** `network.trr.mode: 3` LOCKED (no plaintext fallback;
+   resolver failure is a connection failure). Fail-closed default for the
+   whole network axis: an unset/invalid/mismatched network tier resolves to
+   N1, never N0 (direct must be explicit).
+2. **DoH provider:** default Quad9 (`https://dns.quad9.net/dns-query`,
+   bootstrap `9.9.9.9`) — endpoint and bootstrap VERIFIED live on 2026-10-25
+   (DNS-wire GET returned 200 via both the hostname and a --resolve pin to
+   9.9.9.9). The provider prefs are SET but NOT LOCKED: user-configurable by
+   owner decision, with the documented coupling that changing the provider
+   requires changing/clearing the bootstrap address.
+3. **Install hard-block (owner condition 1, promoted from a Phase-3
+   contract to a tested requirement):** `xpinstall.enabled` is LOCKED false
+   in the generated autoconfig (every tier), and the deployed
+   `policies.json` sets `InstallAddonsPermission: {Default: false}`.
+   Behaviorally proven: navigating a page to a real .xpi installs NOTHING
+   (AddonManager unchanged), while per-profile sideloading still loads
+   modules ACTIVE (the two mechanisms do not interfere). Honest note:
+   `Services.policies.isAllowed("Install")` is not the observable for
+   InstallAddonsPermission on this build (stays true while the policy is
+   active) — the enforced proofs are the lock and the behavioral attempt.
+4. **3b decisions recorded for implementation:** K1 = kill the tier on tor
+   daemon death, NO auto-restart; restart is user-initiated with full
+   re-verification. Tor binary: distro package for development (ask before
+   any install; record the version), pinned signature-verified Tor Project
+   release for production. Endpoint: `check.torproject.org/api/ip`, Tor
+   tier only, gated by BOTH test mode and `AEGIS_ALLOW_EXTERNAL_CHECK=1`,
+   at most once per test run. ECH: record-only (default enabled on this
+   build; observed, not configured).
+5. **Expected external traffic, listed explicitly:** (a) N1 production
+   browsing sends DoH queries to the configured resolver (Quad9 by default)
+   — this is the product's designed egress, and TESTS never trigger it
+   (offline discipline proven: localDomains resolution is internal under
+   TRR-only); (b) [3b] Tor network bootstrap traffic when a Tor tier
+   launches — expected, and the FIRST real Tor run happens only after the
+   owner is asked; (c) [3b] the single check endpoint of item 4.
+6. **Plaintext-DNS witness without root:** the leak tests use an
+   UNPRIVILEGED user+mount+network namespace (`unshare --map-root-user
+   --mount --net`): inside it, loopback is brought up, a resolv.conf
+   pointing at 127.0.0.1 is bind-mounted, and a UDP:53 sink COUNTS and
+   ANSWERS native queries. The CONTROL (N0) proves the witness sees native
+   queries; the N1 run proves ZERO plaintext queries. No host root is used
+   or requested; the test self-skips with an explanation if unprivileged
+   namespaces are unavailable. Root use of any kind still requires asking
+   the owner first.
+7. **Proxy-bypass VERIFY items (3b input, names verified live):**
+   `network.proxy.no_proxies_on` (default ""), `network.proxy.
+   allow_hijacking_localhost` (default false), `network.proxy.type`
+   (default 5). Tor tiers must lock these (3b tests).
+
+**Why:** owner approvals 2026-10-25 (design note approved with changes;
+SPIKE-008 conditions accepted; FPP classifier puzzle parked as OPEN).
+
+**Spec references:** Part 5.4, PHASE3A_NETWORK_AXIS.md, handoff-v1 §6, D-013.
+
+
+---
+
+## D-018: Phase 3a Review Fixes — NO-NETWORK Fail-Closed, DoH IP-Literal (Hostname-Leak Finding), Witness Coverage, AMO Note
+
+**Date:** 2026-10-25
+**Status:** DECIDED (owner-required fixes for 3a, delivered same day)
+**References:** D-017, D-013, PHASE3A design note
+
+**Decision:**
+1. **Network fail-closed target changed (owner fix 1):** an
+   omitted/invalid/mismatched network tier now fails to **NO NETWORK**, not
+   locked N1: a LOCKED dead proxy (all protocols pinned to 127.0.0.1:9,
+   SOCKS v5 with remote DNS, `no_proxies_on` locked empty). Rationale
+   (owner): when the intended tier is unknown the config cannot tell
+   whether Tor was meant; strict DoH would still send the user's IP
+   directly, violating D-013. Behaviorally proven: an unknown-tier instance
+   cannot load any non-loopback page (fixture on the machine's LAN address
+   is unreachable; only loopback stays reachable — MEASURED ENGINE FACT:
+   Firefox hardcodes loopback proxy-bypass (`allow_hijacking_localhost`
+   semantics); loopback-only connections never leave the machine and are
+   recorded as a Tor-tier design consideration).
+2. **MEASURED LEAK FINDING + fix (owner fix 2 work):** with the DoH
+   resolver unreachable, the HOSTNAME-form DoH URL
+   (`https://dns.quad9.net/dns-query`) causes Firefox to re-resolve the
+   resolver hostname via NATIVE PLAINTEXT DNS — 96–180 UDP:53 queries
+   observed in the netns witness; `network.trr.bootstrapAddress` (default-
+   and user-level) and disabling ECH do NOT stop it on ESR 153.5.1.
+   **Fix adopted:** the N1 default DoH URL is the IP-LITERAL form
+   `https://9.9.9.9/dns-query` (no hostname to resolve → witness-verified
+   ZERO plaintext queries). Live-verified: HTTP 200 with a valid
+   certificate (IP SAN) for the IP-literal endpoint. The hostname form
+   must NOT be used (documented in n1.json).
+3. **Live Quad9 checks made (complete list, owner fix 3):**
+   (a) `GET https://dns.quad9.net/dns-query?dns=<wire>` → HTTP 200
+       (DNS-wire GET, 2026-10-25);
+   (b) same request with `--resolve dns.quad9.net:443:9.9.9.9` → HTTP 200
+       (bootstrap-IP reachability, 2026-10-25);
+   (c) `GET https://9.9.9.9/dns-query?dns=<wire>` → HTTP 200 with
+       `ssl_verify_result==0` (IP-literal endpoint + certificate valid for
+       the IP; 2026-10-25). These three requests are the only external
+   traffic made for 3a; recorded per the egress policy (D-017 §5).
+4. **Witness coverage (owner fix 2):** fixed 12s post-startup window plus
+   a forced `network:link-status-changed` trigger phase; the CONTROL (N0)
+   run shows the sink observes ~122–130 background-service DNS queries at
+   startup (firefox.settings.services.mozilla.com, aus5.mozilla.org,
+   update.googleapis.com, ciscobinary.openh264.org — update/bundled-media
+   services, all default ON) plus 200+ navigation-driven queries. TRR
+   exclusion lists: `network.trr.excluded-domains` default "" (locked
+   empty under N1); `network.trr.builtin-excluded-domains` default
+   **"localhost,local"** — LOCKED EMPTY under N1 (native-bypass channel
+   closed). MEASURED: `.local` probes go to mDNS multicast
+   (224.0.0.251:5353), not unicast :53 — recorded; the unicast witness
+   covers the plaintext channel that exists. Captive-portal and
+   connectivity services are LOCKED OFF under N1 (and mandatory-off in the
+   Tor-tier design).
+5. **AMO note (owner fix 4, product decision):** `xpinstall.enabled=false`
+   blocks ALL web-initiated add-on installs, INCLUDING from
+   addons.mozilla.org (AMO). Per-profile sideloading of Aegis-blessed
+   modules is the only extension install path. This is a deliberate
+   product decision: extension installs arrive only via Aegis-controlled
+   profile seeding, never via web pages or marketplace flows.
+
+**Why:** owner review of 3a (fixes required before 3b).
+
+**Spec references:** D-013, D-017, config/axes/network/n1.json,
+tests/axes/test_network_n1.py, PHASE3A_NETWORK_AXIS.md.
+
+---
+
+## D-019 — 2026-11-08 — Multi-Axis Autoconfig Combination Matrix Allow-List (34 Valid Triples)
+
+**Decision:**
+1. **Engine-Side Allow-List (Default-Deny):** In `aegis.cfg`, the runtime check on `(activeSurface, activeIdentity, activeNetwork)` enforces an explicit ALLOW-LIST (`ALLOWED_COMBINATIONS`) containing exactly the 34 valid triples (8 canonical presets + 26 mapped safe promotions) derived from `tools/tier_matrix.py`. Any triple outside this set is strictly rejected with default-deny fail-closed behavior: `activeNetwork = "NONE"`, `isFailClosedNetwork = true`, locking dead loopback proxy (`127.0.0.1:9`).
+2. **Security Justification for 34 Triples:**
+   - 8 Canonical Presets: The foundational configurations (`standard`: S1/I3/N1, `guarded`: S2/I3/N1, `banking`: S2/I3/N1, `strict`: S3/I2/N1, `research_tor`: S1/I2/N2, `research_strict`: S3/I2/N2, `detonation`: S4/I2/N2, `detonation_local`: S4/I1/N0).
+   - 26 Safe Mappings: Triples where the requested combination safely promotes/upgrades to an equal or stronger canonical preset without security downgrade (e.g. S1/I1/N1 promoted to standard; S2/I2/N1 promoted to strict; N0 promoted to N1).
+   - 30 Strictly Prohibited Triples: Excluded from the allow-list due to critical security invariants:
+     - R2 / D-012: Tor routing without I2 RFP (`S*/I1/N2`, `S*/I3/N2`) is strictly prohibited. Tor browsing requires uniform RFP fingerprinting; clearnet or site-keyed FPP leaks clearnet identity or divides the anonymity pool.
+     - D-014: I4 on Tor (`S*/I4/N2`) splits the Tor crowd by exposing minimal/disabled Web APIs.
+     - D-011: Strict Surface without FPP/RFP (`S3/I1/*`) violates surface hardening integrity.
+     - D-008: Detonation without RAM profile or non-isolated network is prohibited.
+3. **Execution Modes (Production vs Test):**
+   - In production (`AEGIS_STRICT_CANONICAL=1`), `aegis.cfg` restricts execution strictly to the 8 canonical presets, rejecting any mapped triples.
+   - In standard mode / development, all 34 triples in the allow-list are supported.
+
+**Why:** Addresses reviewer Finding 4 (C4); eliminates default-allow failure modes; prevents unsafe Tor/Identity pairings at the autoconfig engine layer.
+
+**Spec references:** D-012, D-013, D-014, tools/tier_matrix.py, config/autoconfig/aegis.cfg.
+
+---
+
+## D-020 — 2026-11-08 — Browser Update Strategy and Staleness Gate (C5)
+
+**Decision:**
+1. **Launcher-Owned Side-by-Side Updates:** Browser updates are decoupled from individual tier profiles. The launcher orchestrator manages browser binary installations side-by-side. New Firefox ESR releases are downloaded and signature-verified exclusively by the launcher over clearnet (never through the Tor tier or in-browser background services).
+2. **In-App Updaters Locked Off Across All Tiers:** All internal Gecko update mechanisms, background services, and remote asset fetchers are locked false across all profiles and tiers (`app.update.auto = false`, `app.update.enabled = false`, `media.gmp-provider.enabled = false`, `extensions.update.enabled = false`, `browser.search.update = false`, `browser.region.update.enabled = false`). In addition, `policies.json` sets `"DisableAppUpdate": true` app-wide.
+3. **Staleness Gate Policy (45 Days):**
+   - Tor (N2/N3) and Detonation (S4) tiers: Refuse to launch if the installed browser build date exceeds 45 days from release. Launching an outdated browser in high-risk anonymity or malware-analysis tiers is a critical vulnerability.
+   - Standard/Guarded/Strict tiers: Display a prominent warning to the user if the build exceeds 45 days, but allow user override with explicit confirmation.
+
+**Why:** Addresses reviewer Finding 12 (C5); eliminates background telemetry and update leaks while preventing execution of stale browsers against active exploits.
+
+**Spec references:** D-013, Master Spec Part 14, docs/AUDIT-2026-10.md.
+
+---
+
+## D-021 — 2026-11-08 — Remote Settings Trade-Off Decision and Tier Policy (C5)
+
+**Context:**
+Gecko's Remote Settings subsystem (`services.settings.*`) synchronizes critical security collections from Mozilla servers:
+1. **CRLite Revocation Data:** Fast, privacy-preserving certificate revocation lists avoiding slow OCSP leaks.
+2. **Add-on Blocklist:** Remote revocation of malicious or compromised extensions.
+3. **Tracking Protection Lists & Interventions:** URL classification lists and anti-fingerprinting site interventions.
+
+**Security Trade-Off Analysis:**
+- **Risk of keeping Remote Settings ON in Tor/Detonation tiers:**
+  Periodic background synchronization polls Mozilla CDN endpoints (`firefox.settings.services.mozilla.com`). Even routed through SOCKS/Tor, these requests introduce distinct polling cadence, clock skews, and query patterns that can aid circuit linking or cross-session fingerprinting. In detonation (malware analysis) tiers, any external polling is an unacceptable communication channel.
+- **Risk of turning Remote Settings OFF:**
+  Disabling Remote Settings completely freezes CRLite, extension blocklists, and tracking protection lists to whatever snapshot was baked into the installed package (`omni.ja`). Revoked certificates remain trusted until the next full browser update.
+
+**Proposal for Owner Approval (Tier Partitioning):**
+1. **Standard / Guarded / Banking Tiers (Clearnet / DoH N1):**
+   - Keep Remote Settings **ON** (`services.settings.server` active).
+   - Rationale: High benefit of live CRLite certificate revocation and add-on blocklists on everyday clearnet browsing; egress goes through encrypted DoH / TLS without anonymity risks.
+2. **Tor / Detonation Tiers (N2/N3 / S4):**
+   - Keep Remote Settings **OFF** (`services.settings.server = ""` locked, `services.settings.loglevel = "off"`).
+   - Rationale: Strict isolation and zero background correlation outweigh incremental CRLite updates.
+   - Freshness note (corrected, Package 2 / R05): The 45-day staleness gate (D-020) bounds package age, but does not establish or guarantee the currency of the CRLite revocation database or add-on blocklist collections baked into the installed package. Package age and CRLite collection age are distinct properties. This is a known limitation tracked in D-022.
+
+**Implementation Status:**
+Proposal accepted and ratified by Owner Decision in AUDIT-2026-10 Round 5 (implemented in D-022).
+
+**Spec references:** D-013, D-019, D-020, Master Spec Part 14.
+
+---
+
+## D-022 — 2026-11-08 — Remote Settings Tier Partitioning Enforcement (Owner Decision)
+
+**Context:**
+Owner formal decision in AUDIT-2026-10 Round 5 ratifying D-021: Remote Settings (`services.settings.*`) is kept ON for Standard, Guarded, and Banking tiers, and locked OFF for Tor and Detonation tiers.
+
+**Decision:**
+1. **Standard / Guarded / Banking Tiers (`N1` with `S1`, `S2`, or `S3`):**
+   - Remote Settings is **ON**:
+     - `defaultPref("services.settings.server", "https://firefox.settings.services.mozilla.com/v1");`
+     - `defaultPref("services.settings.poll_interval", 86400);`
+   - CRLite certificate revocation, add-on blocklists, and security interventions update normally via encrypted DoH resolver `9.9.9.9` and TLS.
+
+2. **Tor and Detonation Tiers (`N2`, `N3`, or `S4`), Direct Clearnet (`N0`), and Fail-Closed Default (`NONE`):**
+   - Remote Settings is locked **OFF**:
+     - `lockPref("services.settings.server", "data:,#remote-settings-dummy/v1");`
+     - `lockPref("services.settings.poll_interval", 0);`
+   - **Rationale by tier:**
+     - **Tor / Tor+Bridges (`N2`, `N3`):** Eliminates non-Tor background egress and prevents identity correlation across Tor circuits without user intent.
+     - **Static surface (`S4`):** Remote Settings is disabled; the network axis still determines browsing connectivity. `detonation_local` uses network-enabled N1.
+     - **Fail-Closed Network Default (`NONE`):** Unconfigured or invalid tier selections fail closed to a dead proxy (`127.0.0.1:9`, IANA Discard port), blocking all background egress.
+     - **Direct Clearnet (`N0`):** Resolves DNS via unencrypted native OS nameservers (UDP 53). Leaving Remote Settings active would trigger automatic periodic background synchronization resolving `firefox.settings.services.mozilla.com` over unencrypted native system DNS, leaking host presence and IP to local network sniffers in the absence of active user browsing.
+   - In addition, the instance launcher sets `MOZ_REMOTE_SETTINGS_DEVTOOLS=1` in the tier environment. On ESR builds, this instructs Gecko's `Utils.allowServerURL` to honor the preference override and sets `Utils.shouldSkipRemoteActivity = true`, ensuring zero background connections to `firefox.settings.services.mozilla.com` or Mozilla CDNs over Tor.
+   - **Staleness Caveat (Package 2 / R05 correction):** The 45-day launcher staleness gate (D-020) uses the **package build date** (extracted from the browser binary). This does **not** establish or guarantee the currency of the CRLite revocation database or add-on blocklist collections baked into the installed package. Package age and CRLite collection age are distinct: a package built 44 days ago may contain CRLite data that is weeks older than the build date. The gate provides a coarse lower bound on how stale the entire installation can be, but does NOT guarantee that individual security collections (CRLite, blocklist, tracking protection) are fresh. For tiers where Remote Settings is locked OFF (`N2`, `N3`, `S4`, `N0`, `NONE`), security-collection freshness must be tracked separately from package age and is currently UNVERIFIED beyond the coarse 45-day package bound. This is a known limitation, not a closed guarantee.
+
+
+**Verification:**
+Verified by `tools/egress_witness.py`:
+- In N2 (Tor), Remote Settings SOCKS CONNECT requests = 0.
+- In N1 (Clearnet DoH), Remote Settings contacts permitted allow-listed endpoints (`firefox.settings.services.mozilla.com`, CDN attachments).
+
+**Spec references:** D-013, D-019, D-020, D-021, AUDIT-2026-10 Round 5.
+
+---
+
+## D-023 — 2026-11-12 — Safe Browsing Policy Outside Tor Tiers, Detonation Presets, and MOZ_REMOTE_SETTINGS_DEVTOOLS Scoping
+
+**Context:**
+Audit Round 7 review identified three related policy and mechanism clarifications:
+1. **Safe Browsing Outside Tor:** Safe Browsing (`browser.safebrowsing.*`) is locked OFF in Tor tiers (`N2`/`N3`) to prevent query leaks and circuit correlation. The policy for non-Tor tiers required explicit decision evaluation across three options.
+2. **Detonation Preset Differentiation:** Distinguishing `detonation_local` vs `detonation_doh`.
+3. **MOZ_REMOTE_SETTINGS_DEVTOOLS Scoping:** The exact mechanism and per-tier activation rules for `MOZ_REMOTE_SETTINGS_DEVTOOLS`.
+
+**1. Safe Browsing Policy Options (PROPOSAL ONLY — NOT APPROVED, NOT IMPLEMENTED):**
+- **Option A (Keep ON via Encrypted DoH):**
+  - Safe Browsing remains enabled in clearnet tiers (`N1`).
+  - Hash-prefix list downloads and URL checks resolve strictly via TRR DoH (`9.9.9.9`).
+  - *Pros:* Protects users in Standard (`S1/I3/N1`), Guarded (`S2/I3/N1`), and Banking (`S2/I3/N1`) from known phishing, malware, and deceptive sites.
+  - *Cons:* Contacts Mozilla/Google SafeBrowsing infrastructure during updates.
+- **Option B (Universal Lock OFF):**
+  - Disable and lock `browser.safebrowsing.malware.enabled = false` and `browser.safebrowsing.phishing.enabled = false` everywhere.
+  - *Pros:* Zero SafeBrowsing egress across all profiles.
+  - *Cons:* Complete loss of anti-malware and anti-phishing protection on clearnet, where malicious campaigns actively target end users.
+- **Option C (Tier-Partitioned Policy Proposal — PROPOSAL ONLY, NOT APPROVED):**
+  - **Tor (`N2`), Detonation (`S4`), and Fail-Closed (`NONE`, `OFFLINE`):** Safe Browsing is strictly LOCKED OFF (`browser.safebrowsing.malware.enabled = false`, `browser.safebrowsing.phishing.enabled = false`, `browser.safebrowsing.downloads.enabled = false`). Tor circuits and offline quarantine must never trigger SafeBrowsing updates or lookups.
+  - **Standard (`S1/I3/N1`), Guarded (`S2/I3/N1`), Banking (`S2/I3/N1`):** Safe Browsing remains ON by default, routing all queries through TRR DoH (`9.9.9.9`). Egress is covered under the N1 allow-list (`safebrowsing.googleapis.com` / Mozilla tables).
+  - *Note:* This remains an unapproved proposal. No implementation status is claimed.
+
+**2. Detonation Presets and Offline vs Direct Separation (R06, corrected 2026-11-17):**
+- The implemented `detonation_local` preset is `S4/I4/N1`: network-enabled static browsing with strict DoH. Its name does not imply offline isolation.
+- There is no implemented `detonation_doh` preset or canonical `OFFLINE` preset. Invalid network selections resolve to internal `NONE`, which sets offline preferences and a dead proxy.
+- The package 3 static source check establishes that offline preferences are present. It does not establish resistance to hostile content or a listener occupying proxy port 9; that behavioral acceptance test remains open.
+- `N0` is direct networking, available only under the non-canonical test override. `N3` is rejected until bridge support exists.
+
+**3. MOZ_REMOTE_SETTINGS_DEVTOOLS Mechanism & Scoping:**
+Gecko's Remote Settings client (`modules/services-settings/Utils.sys.mjs`) includes a build guard for ESR/Beta/Release:
+```javascript
+if (AppConstants.RELEASE_OR_BETA) {
+  if (!Services.env.get("MOZ_REMOTE_SETTINGS_DEVTOOLS")) {
+    return false; // Ignores non-production services.settings.server URI
+  }
+}
+```
+When `MOZ_REMOTE_SETTINGS_DEVTOOLS` is unset, Gecko silently rejects dummy/custom URIs (`data:,#dummy`) and falls back to Mozilla's production servers, causing unexpected egress in Tor and offline tiers.
+
+Setting `MOZ_REMOTE_SETTINGS_DEVTOOLS=1` allows `allowServerURL` to accept `data:,#remote-settings-dummy/v1` and sets `Utils.shouldSkipRemoteActivity = true`.
+
+**Scoping Rule:**
+- Set `MOZ_REMOTE_SETTINGS_DEVTOOLS=1` **ONLY** in OFF tiers: `N0`, `N2`, `S4`, and `NONE`.
+  (N3 is unconditionally REJECTED per RULE_N3_BRIDGES_UNIMPLEMENTED before any environment is built.)
+- `MOZ_REMOTE_SETTINGS_DEVTOOLS` is **stripped** from ON tiers (`N1` presets: `standard`, `guarded`, `banking`, `strict`).
+  Stripping ensures that an inherited shell variable cannot disable Remote Settings polling in network-on tiers.
+
+**Spec references:** D-013, D-019, D-020, D-021, D-022, AUDIT-2026-10 Round 7.
+
+**M0 Package 4 — Offline Mode Honest Naming and Design Note:**
+
+The NONE/OFFLINE fallback sets **browser-level offline** preferences and routes
+browser traffic to the configured dead proxy. In the WSL 2 comparison, Firefox
+sent requests to a local listener occupying port 9 with Gecko offline active.
+The launcher now checks for a TCP listener on that port before starting Firefox.
+This startup check covers listeners already present in the inherited namespace.
+A privileged process can acquire the port after startup.
+
+The NONE fallback also locks `network.disable-localhost-when-offline`.
+The paired test against an occupied port observed zero matching requests while
+Gecko offline mode was active. The same startup test reads Gecko's initial
+offline state before changing it. Provisioned NONE started online in WSL 2,
+so activating and enforcing offline mode at startup remains open.
+The test launcher checks the effective Gecko tier state before advertising
+readiness. It shuts down Firefox if Gecko reports a fallback or a different
+preset. Firefox has already started by the time this check runs.
+
+The global policies disable Firefox Accounts and Sync through Firefox ESR's
+`DisableAccounts` policy. This implements the local-first default. Built-in
+sync remains a separate research item.
+
+**Design Note — Namespace-Enforced Offline (Future Work / Detonation):**
+For the Detonation tier (`S4`) used in malware analysis, true isolation requires a kernel-enforced network
+namespace (`unshare --net`) so that even a compromised Gecko process cannot reach the host network.
+This is distinct from browser-level offline preferences. Implementing namespace-enforced offline for
+Detonation is tracked as future work (not yet implemented). Until implemented, any claim of offline egress
+isolation for Detonation must qualify: *"browser-level offline preferences set; kernel-namespace enforcement
+is not yet implemented."*
+
+**M0 startup correction, 2026-11-21.** The Linux launcher checks the inherited
+network namespace's `net.ipv4.ip_unprivileged_port_start` before spawning Firefox.
+It refuses startup if the threshold is at or below the configured dead-proxy
+port or cannot be read. Any launch may enter the fail-closed configuration if
+Gecko rejects a tier or its profile disagrees. The browser offline preferences
+stay in place. The guard does not establish kernel isolation or rule out a
+privileged local listener. The runtime comparison is tracked in [VERIFY](VERIFY.md#m0-final-fixes-verification).
+
+
+
+
+## D-015 implementation addendum — 2026-11-12 — Durable handoff intent
+
+Status: implementation correction under the existing fail-closed audit contract; no wire-protocol change.
+
+Before dispatching OPEN_TAB, the orchestrator appends HANDOFF_INTENT and waits for
+flush/fsync. It then records HANDOFF, HANDOFF_ERROR or REJECT as the observed
+outcome. A lost reply, transport failure or unexpected reply is HANDOFF_UNKNOWN:
+no claim is made that navigation did not occur. If outcome logging fails, the
+exception carries delivery_state and explicitly warns that dispatch has occurred.
+A durable intent without an outcome is an incomplete operation, not proof of
+success or rejection. This remains session-only tamper evidence.
+
+A recorder whose write/flush/fsync fails refuses further appends for its lifetime;
+sequence and MAC state advance only after successful synchronization. Retrying a
+possibly partially written chain would otherwise authorize unauditable actions.
+No new log fields or IPC messages are introduced; event names are extended.
+
+The Tor listener gate now validates the full quoted endpoint list and the exact
+configured 127.0.0.1 port. IPv6 endpoints can be parsed in a list but do not
+substitute for the IPv4 endpoint this launcher configures. Unsupported listener
+formats fail closed. Real-Tor interoperability remains untested.
+
+Evidence: docs/evidence/stabilization-1.txt (failing baseline and subsequent checks).
+Tests: tests/launcher/test_stabilization.py and the live handoff integration suite.
+
+## D-024 — 2026-12-23 — Windows and Rust become the target platform
+
+**Decision (owner):** Aegis targets Windows, and its own programs are written in Rust.
+This replaces the Linux-only scope in `CHANGE_PLAN.md` section 8.
+
+**How:** one crate at the repository root, ported in the phases listed in
+[WINDOWS_PORT.md](WINDOWS_PORT.md). Firefox ESR stays the engine; extensions stay JavaScript.
+
+**Dead-proxy port:** Windows lets any program open port 9, so the Linux check cannot be
+ported. The launcher takes exclusive hold of `127.0.0.1:9` before it starts Firefox and
+keeps it until the browser exits. Firefox started without the launcher does not have this protection.
+
+**Base branch:** the work starts from `m0-final-fixes`, whose CI passed, and adds the
+`extensions.systemAddon.update.enabled` lock that only `main` had.

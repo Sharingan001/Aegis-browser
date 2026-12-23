@@ -1,0 +1,5 @@
+*.sh text eol=lf
+*.ps1 text eol=crlf
+# Embedded in aegis.exe and compared byte for byte.
+config/** text eol=lf
+src/** text eol=lf
