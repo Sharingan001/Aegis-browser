@@ -1,5 +1,12 @@
+//! Aegis: a privacy-first browser for Windows, written in Rust on the Servo engine.
+
 #![cfg(windows)]
 
-pub mod config;
-pub mod install;
-pub mod launch;
+pub mod downloads;
+pub mod engine;
+pub mod links;
+pub mod palette;
+pub mod preset;
+pub mod profile;
+pub mod window;
+pub mod xray;

@@ -1,0 +1,739 @@
+//! Enforcement tests against the running engine, using only local servers.
+//!
+//! The engine can start once per process, so each scenario runs in its own
+//! process, all at the same time. Wherever a rule blocks something, another
+//! scenario shows that the same thing works when the rule is off.
+
+use std::cell::RefCell;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use aegis::downloads::Saved;
+use aegis::engine::{Config, Engine, Event};
+use aegis::preset::Preset;
+use aegis::profile::{Profile, now};
+use aegis::xray::Finding;
+use servo::{EventLoopWaker, JSValue, LoadStatus, SoftwareRenderingContext, WebView};
+use url::Url;
+
+type Scenario = (&'static str, fn(&Path));
+
+const SCENARIOS: &[Scenario] = &[
+    ("pages_run", pages_run),
+    ("new_address_while_loading", new_address_while_loading),
+    ("nothing_can_ask_for_permission_in_banking", |dir| {
+        no_permission_features("banking", dir)
+    }),
+    ("nothing_can_ask_for_permission_in_standard", |dir| {
+        no_permission_features("standard", dir)
+    }),
+    ("link_cleaner_on", link_cleaner_on),
+    ("link_cleaner_off", link_cleaner_off),
+    (
+        "link_cleaner_absent_in_banking",
+        link_cleaner_absent_in_banking,
+    ),
+    ("http_allowed_in_standard", http_allowed_in_standard),
+    ("http_refused_in_guarded", |dir| {
+        http_refused("guarded", dir)
+    }),
+    ("http_refused_in_banking", |dir| {
+        http_refused("banking", dir)
+    }),
+    ("certificate_override_refused_in_standard", |dir| {
+        certificate_override_refused("standard", dir)
+    }),
+    ("certificate_override_refused_in_guarded", |dir| {
+        certificate_override_refused("guarded", dir)
+    }),
+    ("certificate_override_refused_in_banking", |dir| {
+        certificate_override_refused("banking", dir)
+    }),
+    (
+        "downloads_are_offered_and_checked",
+        downloads_are_offered_and_checked,
+    ),
+    ("site_xray", site_xray),
+    ("session_sweeper", session_sweeper),
+    ("cookies_stay_in_their_preset", cookies_stay_in_their_preset),
+];
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, name, dir] = arguments.as_slice()
+        && flag == "--scenario"
+    {
+        let (_, scenario) = SCENARIOS
+            .iter()
+            .find(|(n, _)| n == name)
+            .expect("known scenario");
+        scenario(Path::new(dir));
+        // Skips static destructors of a library that expects to live forever.
+        std::process::exit(0);
+    }
+    let filter = arguments.iter().find(|a| !a.starts_with('-'));
+    let selected: Vec<_> = SCENARIOS
+        .iter()
+        .filter(|(n, _)| filter.is_none_or(|f| n.contains(f.as_str())))
+        .collect();
+    let next = Mutex::new(selected.iter());
+    let failed = Mutex::new(0);
+    // A few at a time: each one is a whole browser engine.
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                loop {
+                    let Some((name, _)) = next.lock().unwrap().next() else {
+                        return;
+                    };
+                    let started = Instant::now();
+                    let result = run_apart(name);
+                    let seconds = started.elapsed().as_secs_f32();
+                    match result {
+                        Ok(()) => println!("test {name} ... ok ({seconds:.1}s)"),
+                        Err(output) => {
+                            println!("test {name} ... FAILED ({seconds:.1}s)\n{output}");
+                            *failed.lock().unwrap() += 1;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().unwrap();
+    println!(
+        "\nlive result: {} passed; {failed} failed",
+        selected.len() - failed
+    );
+    if failed == 0 && !selected.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn run_apart(name: &str) -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let log = dir.path().join("log.txt");
+    let file = fs::File::create(&log).map_err(|e| e.to_string())?;
+    let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .args(["--scenario", name])
+        .arg(dir.path())
+        .env_remove("HOST_FILE")
+        .stdout(Stdio::null())
+        .stderr(file)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let failure = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => break status.to_string(),
+            None if Instant::now() > deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break "timed out".into();
+            }
+            None => thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    Err(format!(
+        "{failure}\n{}",
+        fs::read_to_string(log).unwrap_or_default()
+    ))
+}
+
+// ---- A local web server that records what it is asked for ----
+
+struct Server {
+    port: u16,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+fn page(headers: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+fn read_request(stream: &mut impl Read) -> String {
+    let mut request = Vec::new();
+    let mut byte = [0];
+    while !request.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut byte) {
+            Ok(1) => request.push(byte[0]),
+            _ => break,
+        }
+        // An encrypted greeting starts with this byte. It is not a request.
+        if request == [0x16] {
+            return "TLS".into();
+        }
+    }
+    String::from_utf8_lossy(&request).into_owned()
+}
+
+impl Server {
+    fn start(answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Self {
+        Self::listen(move |mut stream: TcpStream, seen| {
+            let request = read_request(&mut stream);
+            let path = request.split(' ').nth(1).unwrap_or("").to_owned();
+            seen.lock().unwrap().push(request);
+            let _ = stream.write_all(&answer(&path));
+        })
+    }
+
+    /// Answers over TLS with a certificate no one trusts.
+    fn start_untrusted_tls() -> Self {
+        let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(made.signing_key.serialize_der().into());
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key)
+        .unwrap();
+        let config = Arc::new(config);
+        Self::listen(move |stream, seen| {
+            let connection = rustls::ServerConnection::new(config.clone()).unwrap();
+            let mut tls = rustls::StreamOwned::new(connection, stream);
+            let request = read_request(&mut tls);
+            if !request.is_empty() {
+                seen.lock().unwrap().push(request);
+                let _ = tls.write_all(&page("", "<title>reached</title>"));
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        })
+    }
+
+    fn listen(serve: impl Fn(TcpStream, &Mutex<Vec<String>>) + Send + Sync + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (record, serve) = (seen.clone(), Arc::new(serve));
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let (record, serve) = (record.clone(), serve.clone());
+                thread::spawn(move || serve(stream, &record));
+            }
+        });
+        Self { port, seen }
+    }
+
+    fn url(&self, host: &str, path: &str) -> Url {
+        Url::parse(&format!("http://{host}:{}{path}", self.port)).unwrap()
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    fn asked_for(&self, path: &str) -> Option<String> {
+        self.requests()
+            .into_iter()
+            .find(|r| r.starts_with(&format!("GET {path} ")))
+    }
+}
+
+// ---- A browser without a window ----
+
+#[derive(Clone)]
+struct Waker(Sender<()>);
+
+impl EventLoopWaker for Waker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+    fn wake(&self) {
+        let _ = self.0.send(());
+    }
+}
+
+struct Browser {
+    engine: Engine,
+    tab: WebView,
+    woken: Receiver<()>,
+    offers: Vec<Url>,
+    notices: Vec<String>,
+    downloaded: Vec<Result<Saved, String>>,
+    findings: Vec<Result<Vec<Finding>, String>>,
+}
+
+/// Local names the engine resolves to this computer, so that the rules for
+/// ordinary sites apply. Loopback addresses are exempt from HTTPS-only.
+const HOSTS: &str =
+    "127.0.0.1 plain.test\n127.0.0.1 old.test\n127.0.0.1 fresh.test\n127.0.0.1 kept.test\n";
+
+impl Browser {
+    fn start(preset: &str, dir: &Path) -> Self {
+        Self::start_in(preset, dir, &dir.join(preset))
+    }
+
+    fn start_in(preset: &str, dir: &Path, profile: &Path) -> Self {
+        let host_file = dir.join("hosts");
+        fs::write(&host_file, HOSTS).unwrap();
+        let (sender, woken) = channel();
+        let context =
+            SoftwareRenderingContext::new(winit::dpi::PhysicalSize::new(800, 600)).unwrap();
+        let engine = Engine::new(Config {
+            preset: Preset::startable(preset).unwrap(),
+            profile: Profile::open(profile).unwrap(),
+            waker: Box::new(Waker(sender)),
+            context: Rc::new(context),
+            host_file: Some(host_file),
+        });
+        let tab = engine.open(Url::parse("about:blank").unwrap(), 1.0);
+        tab.show();
+        tab.set_focused(true);
+        let mut browser = Self {
+            engine,
+            tab,
+            woken,
+            offers: Vec::new(),
+            notices: Vec::new(),
+            downloaded: Vec::new(),
+            findings: Vec::new(),
+        };
+        browser.wait("the empty tab", |b| {
+            b.tab.load_status() == LoadStatus::Complete
+        });
+        browser
+    }
+
+    fn turn(&mut self) {
+        let _ = self.woken.recv_timeout(Duration::from_millis(20));
+        for event in self.engine.pump() {
+            match event {
+                Event::Redraw => self.tab.paint(),
+                Event::OfferDownload(url) => self.offers.push(url),
+                Event::Notice(text) => self.notices.push(text),
+                Event::Downloaded(_, result) => self.downloaded.push(result),
+                Event::Xray(_, result) => self.findings.push(result),
+                _ => {}
+            }
+        }
+    }
+
+    #[track_caller]
+    fn wait(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(self) {
+            assert!(
+                Instant::now() < deadline,
+                "waited too long for {what}. Title: {:?}, address: {:?}, notices: {:?}",
+                self.tab.page_title(),
+                self.tab.url().map(String::from),
+                self.notices
+            );
+            self.turn();
+        }
+    }
+
+    #[track_caller]
+    fn wait_title(&mut self, title: &str) {
+        self.wait(&format!("title '{title}'"), |b| {
+            b.tab.page_title().as_deref() == Some(title)
+        });
+    }
+
+    /// Runs the engine for a while, to show that something does not happen.
+    fn settle(&mut self) {
+        let end = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < end {
+            self.turn();
+        }
+    }
+
+    #[track_caller]
+    fn js(&mut self, script: &str) -> JSValue {
+        let answer = Rc::new(RefCell::new(None));
+        let slot = answer.clone();
+        self.tab
+            .evaluate_javascript(script, move |r| *slot.borrow_mut() = Some(r));
+        self.wait("a script", |_| answer.borrow().is_some());
+        answer
+            .take()
+            .unwrap()
+            .unwrap_or_else(|e| panic!("{script}: {e:?}"))
+    }
+
+    fn close(self) {
+        let Self { engine, tab, .. } = self;
+        drop(tab);
+        engine.close().unwrap();
+    }
+}
+
+fn text(value: &str) -> JSValue {
+    JSValue::String(value.into())
+}
+
+// ---- Scenarios ----
+
+fn pages_run(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>loading</title><p id=p>hi</p><script>document.title = 'sum ' + (40 + 2)</script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("sum 42");
+    assert_eq!(b.js("document.getElementById('p').textContent"), text("hi"));
+    // Features that are switched off in every preset.
+    for name in ["RTCPeerConnection", "Notification", "GPU", "XRSystem"] {
+        assert_eq!(
+            b.js(&format!("typeof window.{name}")),
+            text("undefined"),
+            "{name}"
+        );
+    }
+    assert_eq!(b.js("typeof navigator.geolocation"), text("undefined"));
+    // A page cannot send the browser to a file on this computer.
+    b.js("location.href = 'file:///C:/Windows/win.ini'; 0");
+    b.settle();
+    assert_eq!(b.tab.url().unwrap().scheme(), "http");
+}
+
+/// The page is on a loopback address, which counts as secure, so these are
+/// missing because Aegis turns them off and not for want of HTTPS.
+fn no_permission_features(preset: &str, dir: &Path) {
+    let server = Server::start(|_| page("", "<title>ready</title>"));
+    let mut b = Browser::start(preset, dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    assert_eq!(b.js("isSecureContext"), JSValue::Boolean(true));
+    for name in [
+        "permissions",
+        "storage",
+        "geolocation",
+        "mediaDevices",
+        "bluetooth",
+        "clipboard",
+    ] {
+        assert_eq!(
+            b.js(&format!("typeof navigator.{name}")),
+            text("undefined"),
+            "{name}"
+        );
+    }
+    assert_eq!(b.js("typeof window.Notification"), text("undefined"));
+}
+
+/// Servo alone ignores an address given while another page is loading.
+fn new_address_while_loading(dir: &Path) {
+    let server = Server::start(|path| {
+        if path == "/slow" {
+            thread::sleep(Duration::from_secs(2));
+        }
+        page("", &format!("<title>{path}</title>"))
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/slow"));
+    b.wait("the slow request", |_| server.asked_for("/slow").is_some());
+    b.engine
+        .navigate(&b.tab, server.url("127.0.0.1", "/wanted"));
+    b.wait_title("/wanted");
+    b.settle();
+    assert_eq!(b.tab.page_title().as_deref(), Some("/wanted"));
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.starts_with("GET /wanted "))
+            .count(),
+        1
+    );
+}
+
+/// `/start` links to a page with trackers, which also holds a tracked frame.
+fn tracked_site() -> Server {
+    Server::start(|path| match path.split('?').next().unwrap() {
+        "/start" => page(
+            "",
+            "<title>start</title><a id=a href='/shop?id=7&utm_source=mail&fbclid=x'>go</a>",
+        ),
+        "/shop" => page(
+            "",
+            "<title>shop</title><iframe src='/frame?gclid=1&k=v'></iframe>",
+        ),
+        _ => page("", "<title>frame</title>"),
+    })
+}
+
+fn link_cleaner_on(dir: &Path) {
+    let server = tracked_site();
+    let mut b = Browser::start("standard", dir);
+    b.engine
+        .navigate(&b.tab, server.url("127.0.0.1", "/start?utm_campaign=z"));
+    b.wait_title("start");
+    assert_eq!(b.tab.url().unwrap().query(), None);
+    b.js("document.getElementById('a').click()");
+    b.wait_title("shop");
+    b.wait("the frame", |_| server.asked_for("/frame?k=v").is_some());
+    assert!(server.asked_for("/shop?id=7").is_some());
+    let all = server.requests().join("\n");
+    for tracker in ["utm_", "fbclid", "gclid"] {
+        assert!(
+            !all.contains(tracker),
+            "{tracker} reached the server:\n{all}"
+        );
+    }
+}
+
+fn link_cleaner_off(dir: &Path) {
+    let server = tracked_site();
+    let mut b = Browser::start("standard", dir);
+    b.engine.with_profile(|p| p.settings.link_cleaner = false);
+    b.engine
+        .navigate(&b.tab, server.url("127.0.0.1", "/shop?utm_source=mail"));
+    b.wait("the frame", |_| {
+        server.asked_for("/frame?gclid=1&k=v").is_some()
+    });
+    assert!(server.asked_for("/shop?utm_source=mail").is_some());
+}
+
+fn link_cleaner_absent_in_banking(dir: &Path) {
+    let server = tracked_site();
+    let mut b = Browser::start("banking", dir);
+    b.engine
+        .navigate(&b.tab, server.url("127.0.0.1", "/shop?utm_source=mail"));
+    b.wait("the frame", |_| {
+        server.asked_for("/frame?gclid=1&k=v").is_some()
+    });
+}
+
+fn http_allowed_in_standard(dir: &Path) {
+    let server = Server::start(|_| page("", "<title>plain</title>"));
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("plain");
+}
+
+fn http_refused(preset: &str, dir: &Path) {
+    let server = Server::start(|_| page("", "<title>plain</title>"));
+    let mut b = Browser::start(preset, dir);
+    b.engine
+        .navigate(&b.tab, server.url("plain.test", "/secret"));
+    b.wait("a connection", |_| !server.requests().is_empty());
+    b.settle();
+    assert!(
+        server.requests().iter().all(|r| r == "TLS"),
+        "{:?}",
+        server.requests()
+    );
+    assert_ne!(b.tab.page_title().as_deref(), Some("plain"));
+    // Aegis's own downloads follow the same rule.
+    b.engine
+        .download(server.url("plain.test", "/a.pdf"), dir.join("downloads"));
+    b.wait("the download", |b| !b.downloaded.is_empty());
+    assert!(
+        b.downloaded[0]
+            .as_ref()
+            .unwrap_err()
+            .contains("not encrypted")
+    );
+    assert!(server.asked_for("/a.pdf").is_none());
+}
+
+fn open_untrusted(preset: &str, dir: &Path) -> (Server, Browser) {
+    let server = Server::start_untrusted_tls();
+    let mut b = Browser::start(preset, dir);
+    let url = Url::parse(&format!("https://127.0.0.1:{}/", server.port)).unwrap();
+    b.engine.navigate(&b.tab, url);
+    b.wait_title("Certificate error");
+    assert!(server.requests().is_empty());
+    b.js("document.getElementById('allow').click()");
+    (server, b)
+}
+
+/// Servo 0.9.0 has no working override to compare with, so the notice is what
+/// shows that Aegis's own rule acted.
+fn certificate_override_refused(preset: &str, dir: &Path) {
+    let (server, mut b) = open_untrusted(preset, dir);
+    b.wait("the refusal", |b| {
+        b.notices.iter().any(|n| n.contains("certificate error"))
+    });
+    b.settle();
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
+}
+
+fn downloads_are_offered_and_checked(dir: &Path) {
+    let server = Server::start(|path| {
+        match path {
+        "/" => page("Set-Cookie: sid=1\r\n", "<title>files</title><a id=a href='/invoice.pdf.exe'>get</a>"),
+        "/invoice.pdf.exe" => page("", "MZ not really a program"),
+        "/moved.pdf" => b"HTTP/1.1 302 Found\r\nLocation: /real.pdf\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        _ => page("", "%PDF-1.7"),
+    }
+    });
+    let downloads: PathBuf = dir.join("downloads");
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("files");
+    b.js("document.getElementById('a').click()");
+    b.wait("the offer", |b| !b.offers.is_empty());
+    b.settle();
+    assert!(
+        server.asked_for("/invoice.pdf.exe").is_none(),
+        "requested before the user agreed"
+    );
+    assert_eq!(b.tab.page_title().as_deref(), Some("files"));
+
+    let url = b.offers.remove(0);
+    b.engine.download(url, downloads.clone());
+    b.wait("the download", |b| !b.downloaded.is_empty());
+    let saved = b.downloaded.remove(0).unwrap();
+    assert!(saved.quarantined && !downloads.join("invoice.pdf.exe").exists());
+    assert!(
+        server
+            .asked_for("/invoice.pdf.exe")
+            .unwrap()
+            .to_lowercase()
+            .contains("cookie: sid=1")
+    );
+
+    b.engine
+        .download(server.url("127.0.0.1", "/moved.pdf"), downloads.clone());
+    b.wait("the second download", |b| !b.downloaded.is_empty());
+    let saved = b.downloaded.remove(0).unwrap();
+    assert!(!saved.quarantined);
+    assert_eq!(saved.path, downloads.join("real.pdf"));
+    assert!(
+        !server
+            .asked_for("/real.pdf")
+            .unwrap()
+            .to_lowercase()
+            .contains("cookie")
+    );
+}
+
+fn site_xray(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "Set-Cookie: sid=TOPSECRET\r\nX-Content-Type-Options: nosniff\r\nServer: demo/1.2\r\n",
+            "<title>x</title>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("x");
+    b.engine.xray(server.url("127.0.0.1", "/reviewed"));
+    b.wait("the findings", |b| !b.findings.is_empty());
+    let found = format!("{:?}", b.findings.remove(0).unwrap());
+    assert!(found.contains("Content-Security-Policy") && found.contains("version number"));
+    assert!(!found.contains("nosniff") && !found.contains("TOPSECRET"));
+    let request = server.asked_for("/reviewed").unwrap().to_lowercase();
+    assert!(!request.contains("cookie:"));
+}
+
+fn session_sweeper(dir: &Path) {
+    let server = Server::start(|path| {
+        let cookie = if path == "/set" {
+            "Set-Cookie: sid=1; Max-Age=9999\r\n"
+        } else {
+            ""
+        };
+        page(
+            cookie,
+            &format!("<title>{path}</title><script>localStorage.setItem('k', 'v')</script>"),
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    for host in ["old.test", "kept.test", "fresh.test"] {
+        b.engine.navigate(&b.tab, server.url(host, "/set"));
+        b.wait("the page", |b| {
+            b.tab.url().is_some_and(|u| u.host_str() == Some(host))
+                && b.tab.page_title().as_deref() == Some("/set")
+        });
+        assert_eq!(b.js("document.cookie"), text("sid=1"));
+    }
+    assert!(b.engine.sweep_preview().is_empty(), "nothing is old yet");
+    b.engine.with_profile(|p| {
+        for host in ["old.test", "kept.test"] {
+            assert!(
+                p.visits.contains_key(host),
+                "{host} was not recorded: {:?}",
+                p.visits
+            );
+            p.visits.insert(host.into(), now() - 15 * 86_400);
+        }
+        p.settings.sweep_keep = vec!["kept.test".into()];
+    });
+    let stale = b.engine.sweep_preview();
+    assert_eq!(stale, ["old.test"]);
+    b.engine.sweep(&stale);
+    for (host, expected) in [
+        ("old.test", ""),
+        ("kept.test", "sid=1"),
+        ("fresh.test", "sid=1"),
+    ] {
+        b.engine.navigate(&b.tab, server.url(host, "/look"));
+        b.wait("the page", |b| {
+            b.tab.url().is_some_and(|u| u.host_str() == Some(host))
+                && b.tab.page_title().as_deref() == Some("/look")
+        });
+        assert_eq!(b.js("document.cookie"), text(expected), "{host}");
+    }
+}
+
+/// The engine starts once per process, so each visit is a process of its own.
+fn cookies_stay_in_their_preset(dir: &Path) {
+    if let Ok(visit) = std::env::var("AEGIS_TEST_VISIT") {
+        let (preset, url) = visit.split_once(' ').unwrap();
+        let mut b = Browser::start(preset, dir);
+        b.engine.navigate(&b.tab, Url::parse(url).unwrap());
+        b.wait_title("done");
+        b.close();
+        return;
+    }
+    let server = Server::start(|path| {
+        page(
+            if path == "/set" {
+                "Set-Cookie: sid=1; Max-Age=9999\r\n"
+            } else {
+                ""
+            },
+            "<title>done</title>",
+        )
+    });
+    for (preset, path) in [
+        ("standard", "/set"),
+        ("standard", "/again"),
+        ("banking", "/bank"),
+    ] {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--scenario", "cookies_stay_in_their_preset"])
+            .arg(dir)
+            .env(
+                "AEGIS_TEST_VISIT",
+                format!("{preset} {}", server.url("127.0.0.1", path)),
+            )
+            .status()
+            .unwrap();
+        assert!(status.success(), "{preset} {path}: {status}");
+    }
+    let sent = |path: &str| {
+        server
+            .asked_for(path)
+            .unwrap()
+            .to_lowercase()
+            .contains("cookie: sid=1")
+    };
+    assert!(sent("/again"), "Standard did not keep its own cookie");
+    assert!(!sent("/bank"), "Banking received Standard's cookie");
+}

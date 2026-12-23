@@ -1,19 +1,45 @@
 [package]
 name = "aegis"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MPL-2.0"
 publish = false
 
 [dependencies]
+content-security-policy = "=0.9.0"
+egui = "0.34.3"
+egui-winit = { version = "0.34.3", default-features = false, features = ["clipboard"] }
+egui_glow = { version = "0.34.3", features = ["winit"] }
+euclid = "0.22"
+http = "1"
+percent-encoding = "2"
+rfd = "0.15"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# WebGL, WebGPU, WebXR, Bluetooth, gamepads and developer tools are left out on
+# purpose: code that is not built in cannot be attacked.
+servo = { version = "=0.9.0", default-features = false, features = [
+    "aws-lc-rs",
+    "bundled",
+    "clipboard",
+    "harfrust",
+    "js_jit",
+] }
+sha2 = "0.10"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+url = "2.5"
+winit = "0.30.13"
 
-[target.'cfg(windows)'.dependencies.windows-sys]
-version = "0.101"
-features = [
-    "Win32_Foundation",
-    "Win32_Networking_WinSock",
-    "Win32_Security",
-    "Win32_System_JobObjects",
-    "Win32_System_Threading",
-]
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tempfile = "3"
+
+[[test]]
+name = "live"
+harness = false
+
+# Servo is only practical to run optimized, so builds and tests share --release.
+[profile.release]
+debug = false
+strip = true

@@ -1,11 +1,11 @@
 # Aegis Browser
 
 [![Aegis CI](https://github.com/Sharingan001/Aegis-browser/actions/workflows/ci.yml/badge.svg)](https://github.com/Sharingan001/Aegis-browser/actions/workflows/ci.yml)
-[![Engine: Firefox ESR](https://img.shields.io/badge/engine-Firefox_ESR_153.5.1esr-orange.svg)](https://www.mozilla.org/en-US/firefox/organizations/)
+[![Engine: Servo](https://img.shields.io/badge/engine-Servo_0.9.0-orange.svg)](https://servo.org)
 [![License: MPL 2.0](https://img.shields.io/badge/license-MPL_2.0-blue.svg)](https://www.mozilla.org/en-US/MPL/2.0/)
 [![Status: Phase 2d Complete](https://img.shields.io/badge/status-Phase_2d_Complete-brightgreen.svg)](docs/spec/part-13-unified-roadmap.md)
 
-A privacy- and security-first desktop browser based on the **Gecko** engine (Mozilla Firefox ESR). Aegis provides multi-level attack-surface reduction, isolated task-specific **Cells**, adaptive phishing protection (Link Guard), and an explainable, auditable security architecture.
+A privacy- and security-first desktop browser. The Windows version is its own Rust browser on the **Servo** engine; the earlier Linux version configures Firefox ESR. Aegis aims to provide multi-level attack-surface reduction, isolated task-specific **Cells**, adaptive phishing protection (Link Guard), and an explainable, auditable security architecture.
 
 ---
 
@@ -214,17 +214,27 @@ Aegis/
 
 ## Windows (Rust)
 
-Aegis is being ported to Windows and Rust; [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md) lists the
-phases and what works so far. You need Rust, the Visual Studio C++ build tools, and a separate copy of
-the pinned Firefox ESR. Do not use the Firefox you browse with: `install` changes the folder you give it.
+On Windows, Aegis is its own browser, written in Rust on the independent
+[Servo](https://servo.org) engine. It does not use or change Firefox.
+[docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md) lists what works, what each preset enforces, and the limits.
+
+**Do not use it for real banking yet.** Page code is not in a sandbox on Windows until phase 5.
+
+You need Rust and the Visual Studio C++ build tools. The first build downloads about 260 MB and
+compiles the whole engine; later builds only compile Aegis.
 
 ```powershell
 cargo build --release
-.\target\release\aegis.exe install C:\aegis-firefox
-.\target\release\aegis.exe launch standard C:\aegis-firefox
+.\target\release\aegis.exe standard
+.\target\release\aegis.exe banking https://example.com
 ```
 
-The sections below describe the earlier Linux version.
+If linking fails with `LNK1104`, the folder path is too long: set `CARGO_TARGET_DIR` to a short path.
+
+Tests: `cargo test --release` runs the unit tests and the rules against the running engine,
+using only servers on your own computer.
+
+The sections below describe the earlier Linux version, which configured Firefox.
 ## Getting Started & Fast-Path Setup
 
 ### Prerequisites

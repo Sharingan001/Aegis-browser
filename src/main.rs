@@ -1,71 +1,64 @@
-use aegis::{config, install, launch};
-use std::path::{Path, PathBuf};
+//! `aegis [preset] [address]` opens the browser. The default preset is Standard.
+
+use std::error::Error;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage:
-  aegis install <firefox-folder>           Set up a dedicated copy of Firefox ESR
-  aegis verify <firefox-folder>            Check that the setup was not changed
-  aegis launch <preset> <firefox-folder>   Start the browser
-  aegis gen-config [--check]               Rebuild or check aegis.cfg (run in the repository)";
+use aegis::engine::parse_address;
+use aegis::preset::{PRESETS, Preset};
+use aegis::profile::Profile;
+use aegis::window;
 
-fn run(args: &[&str]) -> Result<(), String> {
-    match args {
-        ["install", dir] => {
-            let dir = Path::new(dir);
-            install::check_version(dir)?;
-            install::write_files(dir)?;
-            println!("Installed and verified: {}", dir.display());
+fn folder(variable: &str) -> Result<PathBuf, String> {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .ok_or(format!("{variable} is not set"))
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
+    // SAFETY: no other thread exists yet. The engine would read this variable to
+    // send host names to other addresses, so a stray value must not reach it.
+    unsafe { std::env::remove_var("HOST_FILE") };
+
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        arguments.first().map(String::as_str),
+        Some("help" | "--help" | "-h")
+    ) {
+        println!("Usage: aegis [preset] [address]\n\nPresets:");
+        for preset in PRESETS {
+            println!(
+                "  {:18}{}",
+                preset.name,
+                preset
+                    .blocked
+                    .map_or("ready".into(), |b| format!("not ready: {b}"))
+            );
         }
-        ["verify", dir] => {
-            let dir = Path::new(dir);
-            install::check_version(dir)?;
-            install::verify_files(dir)?;
-            println!("OK: {}", dir.display());
-        }
-        ["launch", name, dir] => {
-            let preset = config::PRESETS
-                .iter()
-                .find(|p| p.name == *name)
-                .ok_or_else(|| {
-                    let names: Vec<_> = config::PRESETS.iter().map(|p| p.name).collect();
-                    format!("unknown preset {name}; choose one of: {}", names.join(", "))
-                })?;
-            let dir = Path::new(dir);
-            install::check_version(dir)?;
-            let data = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
-            let profile = PathBuf::from(data)
-                .join("Aegis")
-                .join("profiles")
-                .join(preset.name);
-            launch::start(preset, dir, &profile, |_| {})?.wait()?;
-        }
-        ["gen-config"] => {
-            std::fs::write(config::CFG_PATH, config::generate(Path::new("."))?)
-                .map_err(|e| format!("{}: {e}", config::CFG_PATH))?;
-            println!("Wrote {}", config::CFG_PATH);
-        }
-        ["gen-config", "--check"] => {
-            let current = std::fs::read_to_string(config::CFG_PATH)
-                .map_err(|e| format!("{}: {e}", config::CFG_PATH))?;
-            if current != config::generate(Path::new("."))? {
-                return Err(format!(
-                    "{} is out of date; run gen-config",
-                    config::CFG_PATH
-                ));
-            }
-            println!("OK: {} is up to date", config::CFG_PATH);
-        }
-        _ => return Err(USAGE.into()),
+        return Ok(());
     }
-    Ok(())
+    let preset = Preset::startable(arguments.first().map_or("standard", String::as_str))?;
+    let address = arguments.get(1).map_or("about:blank", String::as_str);
+    let first = parse_address(address, false).ok_or(format!("'{address}' is not a web address"))?;
+    let profile = Profile::open(
+        &folder("LOCALAPPDATA")?
+            .join("Aegis")
+            .join("browser")
+            .join(preset.name),
+    )?;
+    window::run(
+        preset,
+        profile,
+        first,
+        folder("USERPROFILE")?.join("Downloads"),
+    )
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+    match run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("{message}");
+        Err(e) => {
+            eprintln!("aegis: {e}");
             ExitCode::FAILURE
         }
     }

@@ -9,33 +9,29 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 240
+    env:
+      # A short path: the engine's build files exceed Windows' limit otherwise.
+      CARGO_TARGET_DIR: C:\t
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - name: Get the pinned Firefox ESR
-        shell: pwsh
-        run: |
-          $version = (Get-Content upstream/VERSION -Raw).Trim()
-          $setup = "$env:RUNNER_TEMP\firefox-setup.exe"
-          curl.exe -fL -o $setup "https://releases.mozilla.org/pub/firefox/releases/$version/win64/en-US/Firefox%20Setup%20$version.exe"
-          if ((Get-FileHash $setup).Hash -ne (Get-Content upstream/ESR_SHA256_WIN64 -Raw).Trim()) { throw "checksum mismatch" }
-          7z x $setup "-o$env:RUNNER_TEMP\esr" | Out-Null
-          if ($LASTEXITCODE) { throw "extraction failed" }
-      - name: Set up and verify with the command line
-        shell: pwsh
-        run: |
-          Copy-Item "$env:RUNNER_TEMP\esr\core" "$env:RUNNER_TEMP\aegis-firefox" -Recurse
-          cargo run --locked -- install "$env:RUNNER_TEMP\aegis-firefox"
-          if ($LASTEXITCODE) { exit 1 }
-          cargo run --locked -- verify "$env:RUNNER_TEMP\aegis-firefox"
-      - name: Check the presets in the pinned Firefox ESR
-        shell: pwsh
-        run: |
-          $env:AEGIS_TEST_FIREFOX = "$env:RUNNER_TEMP\esr\core"
-          cargo test --locked --test live_firefox -- --ignored --exact presets_apply_in_firefox
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            C:\t
+          key: servo-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release --locked --all-targets
+      - run: cargo clippy --release --locked --all-targets -- -D warnings
+      - name: Unit tests
+        run: cargo test --release --locked --lib
+      - name: Rules in the running engine
+        run: cargo test --release --locked --test live

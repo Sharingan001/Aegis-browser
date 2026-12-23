@@ -1,0 +1,492 @@
+//! Downloads and the Download Inspector. A file is checked while it is saved;
+//! anything suspicious stays under a `.quarantine` name until the user keeps it.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+
+use http::HeaderMap;
+use percent_encoding::percent_decode_str;
+use sha2::{Digest, Sha256};
+use url::{Host, Url};
+
+const MAGIC: &[(&[u8], &str)] = &[
+    (b"MZ", "windows-executable"),
+    (b"\x7fELF", "linux-executable"),
+    (b"%PDF", "pdf"),
+    (b"PK\x03\x04", "zip-or-office"),
+    (b"\x89PNG", "png"),
+    (b"\xff\xd8\xff", "jpeg"),
+    (b"GIF8", "gif"),
+    (b"#!", "script"),
+];
+#[rustfmt::skip]
+const RISKY: &[&str] = &[
+    "exe", "scr", "msi", "bat", "cmd", "ps1", "vbs", "js", "jse", "wsf",
+    "hta", "lnk", "jar", "com", "dll", "sh", "iso", "img",
+];
+#[rustfmt::skip]
+const DECOY: &[&str] = &[
+    "pdf", "doc", "docx", "xls", "xlsx", "jpg", "jpeg", "png", "txt", "mp4", "mp3", "zip",
+];
+/// Navigating to one of these offers a download, since the engine cannot show it.
+/// Script types are absent: visiting `/app.js` should show the text.
+#[rustfmt::skip]
+const DOWNLOAD: &[&str] = &[
+    "exe", "scr", "msi", "msix", "appx", "bat", "cmd", "ps1", "vbs", "hta", "lnk", "jar", "dll", "iso", "img",
+    "zip", "7z", "rar", "gz", "xz", "tar", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "apk", "dmg",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub sha256: String,
+    pub size: u64,
+    pub detected: &'static str,
+    pub level: Level,
+    pub flags: Vec<String>,
+}
+
+fn extension(name: &str) -> Option<String> {
+    let (stem, ext) = name.trim_end_matches(['.', ' ', '\t']).rsplit_once('.')?;
+    (!stem.is_empty()).then(|| ext.to_lowercase())
+}
+
+pub fn is_download(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && extension(url.path()).is_some_and(|ext| DOWNLOAD.contains(&ext.as_str()))
+}
+
+fn detect(start: &[u8]) -> &'static str {
+    MAGIC
+        .iter()
+        .find(|(magic, _)| start.starts_with(magic))
+        .map_or("unknown", |(_, kind)| kind)
+}
+
+/// Judges a file by its name and first bytes.
+pub fn inspect(name: &str, start: &[u8]) -> (Level, Vec<String>, &'static str) {
+    let detected = detect(start);
+    let ext = extension(name).unwrap_or_default();
+    let risky = RISKY.contains(&ext.as_str());
+    let executable = detected.ends_with("-executable");
+    let mut level = Level::Low;
+    let mut flags = Vec::new();
+    let mut flag = |at: Level, text: String| {
+        level = level.max(at);
+        flags.push(text);
+    };
+
+    if name.ends_with(['.', ' ', '\t']) {
+        flag(
+            Level::Medium,
+            "The name ends in dots or spaces, which hides its real type".into(),
+        );
+    }
+    let parts: Vec<_> = name
+        .to_lowercase()
+        .split('.')
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if let [_, .., decoy, _] = parts.as_slice()
+        && DECOY.contains(&decoy.as_str())
+        && risky
+    {
+        flag(
+            Level::High,
+            format!("Double extension: looks like .{decoy} but is .{ext}"),
+        );
+    }
+    if risky {
+        flag(
+            Level::Medium,
+            format!("Programs and scripts (.{ext}) can change your computer when opened"),
+        );
+    }
+    if executable && !risky {
+        flag(
+            Level::High,
+            format!("The content is a program ({detected}) but the name does not say so"),
+        );
+    }
+    let expected = match ext.as_str() {
+        "jpg" | "jpeg" => Some("jpeg"),
+        "pdf" => Some("pdf"),
+        "png" => Some("png"),
+        "gif" => Some("gif"),
+        _ => None,
+    };
+    if expected.is_some_and(|e| e != detected) && detected != "unknown" && !executable {
+        flag(
+            Level::Medium,
+            format!("The name says .{ext} but the content looks like {detected}"),
+        );
+    }
+    if name.contains(['\u{202e}', '\u{202d}']) {
+        flag(
+            Level::High,
+            "The name contains a character that reverses text to hide its type".into(),
+        );
+    }
+    if name.chars().count() > 120 {
+        flag(Level::Low, "Very long file name".into());
+    }
+    (level, flags, detected)
+}
+
+/// The name a server or address suggests, before it is made fit for disk.
+fn suggested_name(url: &Url, headers: &HeaderMap) -> String {
+    let header = headers
+        .get("content-disposition")
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+        .unwrap_or_default();
+    let parameter = |key: &str| {
+        header.split(';').skip(1).find_map(|part| {
+            let (name, value) = part.split_once('=')?;
+            name.trim()
+                .eq_ignore_ascii_case(key)
+                .then(|| value.trim().trim_matches('"').to_owned())
+        })
+    };
+    let decode = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
+    parameter("filename*")
+        .and_then(|v| v.splitn(3, '\'').nth(2).map(decode))
+        .or_else(|| parameter("filename"))
+        .or_else(|| url.path_segments()?.next_back().map(decode))
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "download".into())
+}
+
+/// A name that Windows stores as written, inside the chosen folder.
+fn disk_name(name: &str) -> String {
+    let mut safe: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    safe.truncate(safe.trim_end_matches(['.', ' ']).len());
+    // Keep the end when shortening, because the end carries the type.
+    let excess = safe.chars().count().saturating_sub(120);
+    let mut safe: String = safe.chars().skip(excess).collect();
+    let stem = safe
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.chars().count() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")));
+    if safe.is_empty() || reserved {
+        safe.insert(0, '_');
+    }
+    safe
+}
+
+/// `report.pdf`, then `report (1).pdf`, and so on.
+fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (name, String::new()),
+    };
+    (0u32..)
+        .map(|n| match n {
+            0 => dir.join(name),
+            n => dir.join(format!("{stem} ({n}){ext}")),
+        })
+        .find(|p| !p.exists() && !with_suffix(p, "quarantine").exists())
+        .expect("an unused name exists")
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(suffix);
+    name.into()
+}
+
+/// Whether Aegis itself may connect: the same rule the engine applies to pages.
+pub fn may_connect(url: &Url, https_only: bool) -> bool {
+    let local = match url.host() {
+        Some(Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => return false,
+    };
+    url.scheme() == "https" || (url.scheme() == "http" && (local || !https_only))
+}
+
+pub struct Fetch {
+    pub url: Url,
+    pub https_only: bool,
+    pub user_agent: String,
+    /// Sent to the first address only, never to where it redirects.
+    pub cookies: Option<String>,
+}
+
+impl Fetch {
+    /// Requests the address, checking every redirect against the preset's rules.
+    pub fn send(mut self) -> Result<(Url, http::Response<ureq::Body>), String> {
+        let tls = ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build();
+        let agent = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .http_status_as_error(false)
+            .timeout_connect(Some(std::time::Duration::from_secs(30)))
+            .user_agent(&self.user_agent)
+            .tls_config(tls)
+            .build()
+            .new_agent();
+        for _ in 0..10 {
+            if !may_connect(&self.url, self.https_only) {
+                return Err("Refused: the address is not encrypted (HTTPS).".into());
+            }
+            let mut request = agent.get(self.url.as_str());
+            if let Some(cookies) = self.cookies.take() {
+                request = request.header("Cookie", cookies);
+            }
+            let response = request
+                .call()
+                .map_err(|e| format!("Could not connect: {e}"))?;
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|l| l.to_str().ok());
+            match location {
+                Some(location) if response.status().is_redirection() => {
+                    self.url = self
+                        .url
+                        .join(location)
+                        .map_err(|e| format!("Bad redirect: {e}"))?;
+                }
+                _ => return Ok((self.url, response)),
+            }
+        }
+        Err("Stopped after 10 redirects.".into())
+    }
+}
+
+#[derive(Debug)]
+pub struct Saved {
+    pub path: PathBuf,
+    pub quarantined: bool,
+    pub report: Report,
+}
+
+/// Downloads into `dir`, inspecting on the way. Runs on a worker thread.
+pub fn download(fetch: Fetch, dir: &Path) -> Result<Saved, String> {
+    let (url, response) = fetch.send()?;
+    if !response.status().is_success() {
+        return Err(format!("The server answered {}.", response.status()));
+    }
+    let name = suggested_name(&url, response.headers());
+    let length = response
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok()?.parse().ok());
+    save(&name, length, response.into_body().into_reader(), dir)
+        .map_err(|e| format!("Could not save the file: {e}"))
+}
+
+fn save(name: &str, length: Option<u64>, mut body: impl Read, dir: &Path) -> io::Result<Saved> {
+    fs::create_dir_all(dir)?;
+    let target = free_path(dir, &disk_name(name));
+    let partial = with_suffix(&target, "aegis-part");
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)?;
+    let result = write_checked(name, length, &mut body, file, &partial).and_then(|report| {
+        let quarantined = report.level > Level::Low;
+        let path = if quarantined {
+            with_suffix(&target, "quarantine")
+        } else {
+            target
+        };
+        fs::rename(&partial, &path)?;
+        Ok(Saved {
+            path,
+            quarantined,
+            report,
+        })
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    result
+}
+
+fn write_checked(
+    name: &str,
+    length: Option<u64>,
+    body: &mut impl Read,
+    mut file: File,
+    path: &Path,
+) -> io::Result<Report> {
+    // Windows then warns before opening it, as for any file from the internet.
+    let marked = fs::write(with_stream(path), "[ZoneTransfer]\r\nZoneId=3\r\n").is_ok();
+    let mut hash = Sha256::new();
+    let mut size = 0u64;
+    let mut start = Vec::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = match body.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let chunk = &buffer[..read];
+        if start.len() < 16 {
+            start.extend_from_slice(&chunk[..read.min(16)]);
+        }
+        hash.update(chunk);
+        file.write_all(chunk)?;
+        size += read as u64;
+    }
+    if length.is_some_and(|expected| size < expected) {
+        return Err(io::Error::new(
+            ErrorKind::UnexpectedEof,
+            "the connection ended early",
+        ));
+    }
+    file.sync_all()?;
+    let (level, mut flags, detected) = inspect(name, &start);
+    if !marked {
+        flags.push("This drive cannot record that the file came from the internet".into());
+    }
+    let sha256 = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(Report {
+        sha256,
+        size,
+        detected,
+        level,
+        flags,
+    })
+}
+
+fn with_stream(path: &Path) -> PathBuf {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    stream.into()
+}
+
+/// The user chose to keep a quarantined file: give it its real name.
+pub fn release(quarantined: &Path) -> io::Result<PathBuf> {
+    let original = quarantined.with_extension("");
+    let (Some(dir), Some(name)) = (original.parent(), original.file_name()) else {
+        return Err(ErrorKind::InvalidInput.into());
+    };
+    let mut target = original.clone();
+    if target.exists() {
+        target = free_path(dir, &name.to_string_lossy());
+    }
+    fs::rename(quarantined, &target)?;
+    Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn level(name: &str, start: &[u8]) -> Level {
+        inspect(name, start).0
+    }
+
+    #[test]
+    fn flags_disguised_and_risky_files() {
+        assert_eq!(level("invoice.pdf.exe", b"MZ"), Level::High);
+        assert_eq!(level("invoice.pdf..exe", b""), Level::High);
+        assert_eq!(level("invoice.pdf.exe. ", b""), Level::High);
+        assert_eq!(level("photo.png", b"MZ\x90"), Level::High);
+        assert_eq!(level("gpj.\u{202e}exe", b""), Level::High);
+        assert_eq!(level("setup.exe", b"MZ"), Level::Medium);
+        assert_eq!(level("photo.png", b"%PDF-1"), Level::Medium);
+        assert_eq!(level("report.pdf", b"%PDF-1"), Level::Low);
+        assert_eq!(level("v1.2.zip", b"PK\x03\x04"), Level::Low);
+        assert_eq!(level("README", b"hello"), Level::Low);
+    }
+
+    #[test]
+    fn names_from_servers_cannot_leave_the_folder() {
+        let url = Url::parse("https://a.example/x/my%20file.zip?y=1").unwrap();
+        let name = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("content-disposition", value.parse().unwrap());
+            suggested_name(&url, &headers)
+        };
+        assert_eq!(suggested_name(&url, &HeaderMap::new()), "my file.zip");
+        assert_eq!(name("attachment; filename=\"a.txt\""), "a.txt");
+        assert_eq!(
+            name("attachment; filename=a.txt; filename*=UTF-8''%C3%A9.txt"),
+            "é.txt"
+        );
+        assert_eq!(disk_name("..\\..\\evil.exe"), ".._.._evil.exe");
+        assert_eq!(disk_name("a.txt:stream"), "a.txt_stream");
+        assert_eq!(disk_name("nul.txt"), "_nul.txt");
+        assert_eq!(disk_name("a\u{202e}b. . "), "a_b");
+        assert_eq!(disk_name("..."), "_");
+        assert!(disk_name(&format!("{}.exe", "a".repeat(400))).ends_with(".exe"));
+    }
+
+    #[test]
+    fn only_loopback_may_be_unencrypted_when_https_only() {
+        let may = |url: &str, only| may_connect(&Url::parse(url).unwrap(), only);
+        assert!(may("https://a.example/", true) && may("http://127.0.0.1:8/", true));
+        assert!(may("http://a.example/", false) && !may("http://a.example/", true));
+        assert!(!may("http://localhost.evil.example/", true));
+        assert!(!may("file:///C:/Windows/win.ini", false));
+    }
+
+    #[test]
+    fn saves_marks_quarantines_and_releases() {
+        let dir = tempfile::tempdir().unwrap();
+        let clean = save("a.pdf", Some(5), &b"%PDF-"[..], dir.path()).unwrap();
+        assert!(!clean.quarantined);
+        assert_eq!(clean.path, dir.path().join("a.pdf"));
+        assert_eq!(
+            clean.report.sha256,
+            Sha256::digest(b"%PDF-")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let mark = fs::read_to_string(with_stream(&clean.path)).unwrap();
+        assert!(mark.contains("ZoneId=3"));
+        assert_eq!(
+            save("a.pdf", None, &b"%PDF-"[..], dir.path()).unwrap().path,
+            dir.path().join("a (1).pdf")
+        );
+
+        let bad = save("b.pdf.exe", None, &b"MZ"[..], dir.path()).unwrap();
+        assert!(bad.quarantined);
+        assert_eq!(bad.path, dir.path().join("b.pdf.exe.quarantine"));
+        let kept = release(&bad.path).unwrap();
+        assert_eq!(kept, dir.path().join("b.pdf.exe"));
+        assert!(
+            fs::read_to_string(with_stream(&kept))
+                .unwrap()
+                .contains("ZoneId=3")
+        );
+
+        assert!(save("c.zip", Some(9), &b"PK"[..], dir.path()).is_err());
+        assert!(!fs::read_dir(dir.path()).unwrap().any(|f| {
+            f.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("aegis-part")
+        }));
+    }
+}

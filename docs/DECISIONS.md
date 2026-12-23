@@ -753,3 +753,26 @@ keeps it until the browser exits. Firefox started without the launcher does not 
 
 **Base branch:** the work starts from `m0-final-fixes`, whose CI passed, and adds the
 `extensions.systemAddon.update.enabled` lock that only `main` had.
+
+## D-025 — 2026-12-23 — Aegis becomes its own browser on Servo
+
+**Decision (owner):** Aegis is its own Rust program, not a configured or modified
+Firefox. It embeds Servo 0.9.0. This replaces the engine part of D-024 and the
+"research only" status of Servo in spec part 02.
+
+**Alternatives:** keep Firefox ESR (the owner does not want a Firefox-based browser);
+Ladybird (no Windows version); write an engine (years of work for a large team).
+
+**Consequences:** the Firefox launcher from phase 1 is removed. The extensions become
+built-in Rust modules, because Servo has no extension interface. Presets that need
+Tor, a uniform fingerprint or a sandbox refuse to start until those exist.
+
+**Certificate errors:** no preset lets the user continue past one. The button on
+Servo 0.9.0's error page does nothing, and Aegis also refuses its request.
+
+**Accepted risk:** Servo has no sandbox on Windows, so Banking must not be used for
+real accounts yet. JavaScript still runs in Mozilla's SpiderMonkey.
+
+**Left out of the build:** WebGL, WebGPU, WebXR, Bluetooth, gamepads, media playback
+and developer tools. Pages draw through Windows' own OpenGL instead of ANGLE, because
+ANGLE needs LLVM installed to build.

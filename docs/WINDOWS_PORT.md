@@ -1,46 +1,68 @@
-# Windows port in Rust
+# Aegis for Windows, in Rust
 
-Aegis is moving from Linux and Python to Windows and Rust, one phase at a time.
-A phase is done when its checks pass on Windows. The Python and shell version of
-a part stays as the reference until its Rust version passes the same checks, and
-is then deleted.
+Aegis is its own browser: a Rust program with its own window, tabs, storage and
+protection rules. It no longer starts or configures Firefox (decision D-025).
+Work goes one phase at a time, and a phase is done when its checks pass on Windows.
 
-## What stays outside Rust
+## What is ours and what is not
 
-- **The browser engine** is Firefox ESR. It sets page speed, so the Rust port
-  makes Aegis's own programs faster, not web pages.
-- **Extensions** (`modules/`, `ui/`) are JavaScript, the language Firefox runs
-  extensions in. Checks that need more access move to a Rust helper program.
-- **`aegis.cfg`** is JavaScript because Firefox reads it that way. Rust generates it.
+- **Ours:** everything in `src/`: the window, presets, Link Cleaner, Download
+  Inspector, Site X-ray, Session Sweeper, Command Palette and downloads.
+- **The engine is [Servo](https://servo.org) 0.9.0**, an independent engine written
+  in Rust. It is used unmodified, as a library. It draws pages and runs their code.
+- **Servo runs JavaScript with SpiderMonkey**, a C++ component made by Mozilla. No
+  mature JavaScript engine for browsers exists in Rust. This is the one large part
+  Aegis shares with Firefox.
 
-## Linux features and their Windows replacements
-
-| Linux | Windows | Phase |
-|---|---|---|
-| `prctl(PR_SET_PDEATHSIG)` | Job object that ends the browser with the launcher | 1, done |
-| `ip_unprivileged_port_start` | The launcher holds dead-proxy port 9 itself | 1, done |
-| Unix socket pair | Named pipe limited to the current user | 3 |
-| `SO_PEERPIDFD` | `GetNamedPipeClientProcessId` and a held process handle | 3 |
-| Native messaging folder | Per-user registry key | 3 |
-| `unshare --net` leak tests | Windows Filtering Platform rules or packet capture (to be decided) | 4 |
-| RAM-backed profile | Disposable profile, deleted on exit; this is on disk, not in RAM | 5 |
+The Python and shell version stays as the reference until each part has a Rust
+replacement that passes the same checks. It only works with Firefox on Linux.
 
 ## Phases
 
 | Phase | Result | Done when |
 |---|---|---|
-| **1. Base** | `aegis.exe` generates the configuration, installs it and starts Standard, Guarded and Strict | Live tests pass on the pinned ESR in Windows CI |
-| **2. Extensions and Banking** | The five extensions and Cell Indicator load on Windows; Banking loads none; signature checks are back on | Extension tests pass live; both signature release blockers are closed |
-| **3. Launcher service** | Several presets at once, link hand-off between them, audit log | The Python launcher's tests have passing Rust versions; `services/` is deleted |
-| **4. Tor** | Real Tor with fail-closed start and stop | The leak tests pass with real Tor |
-| **5. Cells and Detonation** | Separate storage per Cell; disposable profiles | No data crosses Cells; cleanup is verified |
-| **6. Link Guard and Trust Ledger** | Phishing checks and explained decisions, in Rust | Each rule is tested; false positives are measured |
+| **1. Launcher** | Replaced by phase 2; it configured Firefox | Closed by D-025 |
+| **2. Browser, extensions and Banking** | Standard, Guarded and Banking open in our own window; the five extensions are built in | Every rule has a test against the running engine |
+| **3. Several presets at once** | Link hand-off between windows, with Banking receiving none; audit log | The Python launcher's tests have passing Rust versions |
+| **4. Network** | Encrypted DNS, then Tor with fail-closed start and stop | Leak tests pass with real Tor |
+| **5. Isolation** | Page code in a Windows sandbox; Cells; disposable profiles | A page process cannot read the user's files; no data crosses Cells |
+| **6. Link Guard and Trust Ledger** | Phishing checks and explained decisions | Each rule is tested; false positives are measured |
 | **7. Release** | Installer, signed updates, license file | Clean-machine install works; outside security review is done |
 
-## Known limits of phase 1
+## What phase 2 enforces
 
-- Only one preset can run at a time, because each launcher holds port 9.
-- `aegis launch` checks the installed files, but does not yet ask the running
-  browser whether they took effect. The live tests do.
-- Strict does not clear its profile on exit yet.
-- The browser still uses Firefox's name and look.
+| Rule | Standard | Guarded | Banking |
+|---|---|---|---|
+| Unencrypted pages and downloads | Allowed | Refused, except on this computer | Refused, except on this computer |
+| Continuing past a certificate error | Refused | Refused | Refused |
+| Link Cleaner, Site X-ray, Session Sweeper | On | On | Off |
+| Features that need a site permission (location, camera, notifications) | Off | Off | Off |
+| Words typed in the address bar | Search DuckDuckGo | Search DuckDuckGo | Refused |
+| Own cookies and storage | Yes | Yes | Yes |
+
+In every preset, downloads need the user's agreement before anything is requested,
+suspicious files are held back, and saved files carry the Windows internet mark.
+Strict, both Research presets and both Detonation presets refuse to start, because
+the engine cannot keep their promises yet.
+
+## Known limits
+
+- **Not ready for real banking or for hostile pages.** Page code runs in the same
+  process as the browser, with the user's rights. Servo has no Windows sandbox, so
+  an engine bug could expose the whole account until phase 5.
+- **No fingerprinting protection and no encrypted DNS yet.** The I3 and N1 levels
+  of the running presets are therefore only partly met. The preset panel says so.
+- Servo is young. Some sites look wrong or do not work, and video does not play.
+- A download is recognized by its address (`.zip`, `.pdf` and so on). Files served
+  from other addresses need "Download Current Address" in the Command Palette.
+- A form that sends data to such an address is requested again without that data.
+- When Link Cleaner changes a link, the destination does not learn which page it
+  came from.
+- Servo closes a dropdown when it gains focus, so Aegis repeats the click that opened
+  it. The page sees that click twice.
+- Site X-ray sends one extra request, without cookies. The answer can differ from
+  what a signed-in visitor receives.
+- Session Sweeper clears cookies, local storage and session storage. Servo offers
+  no way to clear a single site's IndexedDB.
+- Not built yet: right-click menus, typing through an input method (such as for
+  Japanese), color pickers, browser sign-in dialogs, bookmarks and history.
