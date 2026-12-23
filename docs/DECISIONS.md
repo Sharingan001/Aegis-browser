@@ -998,3 +998,18 @@ and method: FRAUD_LIST_PLAN.md. The owner agreed to the downloads; no site was o
 
 **Alternatives, not measured:** PhishTank (own key, passing on not stated); Google Safe Browsing (no
 commercial use without an agreement, sends part of a hash on a possible match, opt-in only).
+
+## D-038 — 2026-12-23 — Aegis always asks before the first password on a site
+
+**Decision (owner):** when a password field gets the keyboard on a site where the user never agreed
+to type a password, Aegis asks first. Neither rules nor lists find most phishing (D-036, D-037), and
+this question does not have to recognise it.
+
+- The answers are kept in `ledger.json`. Before, a site counted as known after its first page, so a
+  fake front page with a "Sign in" link, or a reload, was enough to pass.
+- The question is worded calmly and does not raise the site, because it says nothing against it.
+- An earlier yes to another warning does not count. On free hosting a yes covers one address.
+
+**Cost:** one question for each site with a password, honest ones included. People may get used to
+clicking "Go on". **Alternative:** asking only on sites never visited (passed too easily, see above).
+**Tests:** `the_first_password_is_always_asked_about`, `a_password_raises_what_was_found_before`.

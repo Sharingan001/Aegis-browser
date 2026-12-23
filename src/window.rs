@@ -36,7 +36,7 @@ use crate::downloads::{self, Saved};
 use crate::engine::{Config, Engine, Event, Warning, parse_address, site_of};
 use crate::handoff::{self, Outcome};
 use crate::ledger::{Change, Site};
-use crate::linkguard::{Finding as Sign, Level, level};
+use crate::linkguard::{FIRST_PASSWORD, Finding as Sign, Level, level};
 use crate::palette::{self, Action};
 use crate::preset::{PRESETS, Preset};
 use crate::profile::{Profile, now};
@@ -1601,7 +1601,10 @@ impl View<'_> {
             Panel::Guard { warning, sure } => {
                 let site = site_of(&warning.url).unwrap_or_default();
                 let block = warning.level == Level::Block;
+                // Nothing speaks against the site, so it must not look like an alarm.
+                let routine = matches!(&warning.signs[..], [s] if s.rule == FIRST_PASSWORD);
                 ui.heading(match (warning.open, block) {
+                    _ if routine => format!("First password on {site}"),
                     (false, false) => format!("Look twice before opening {site}"),
                     (false, true) => format!("Aegis stopped {site}"),
                     (true, false) => format!("Be careful on {site}"),
@@ -1612,6 +1615,9 @@ impl View<'_> {
                 sign_list(ui, &warning.signs);
                 ui.add_space(6.0);
                 ui.label(match (warning.open, warning.form) {
+                    _ if routine => {
+                        "Aegis asks this once for each site. Is this the address you wanted? Aegis cannot tell whether a site is honest."
+                    }
                     (true, _) => "The page is open. These signs do not prove that it is a fraud.",
                     (_, true) => {
                         "What you typed was not sent. These signs do not prove that it is a fraud."
@@ -1652,6 +1658,7 @@ impl View<'_> {
                         actions.push(Do::Proceed(false));
                     }
                     if !block
+                        && !routine
                         && ui
                             .button("Go on, no more cautions here")
                             .on_hover_text(

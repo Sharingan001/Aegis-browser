@@ -96,6 +96,10 @@ const SCENARIOS: &[Scenario] = &[
     ("handoff_needs_the_audit_log", handoff_needs_the_audit_log),
     ("audit_log_records_blocks", audit_log_records_blocks),
     (
+        "the_first_password_is_always_asked_about",
+        the_first_password_is_always_asked_about,
+    ),
+    (
         "link_guard_lets_the_user_go_on",
         link_guard_lets_the_user_go_on,
     ),
@@ -1620,6 +1624,61 @@ fn passwords_are_watched(dir: &Path) {
     });
     assert!(b.warnings.is_empty());
     assert!(b.log().contains(&"site-lowered plain.test ".into()));
+}
+
+/// Looking around on a site first, or an earlier yes to something else, does not
+/// answer the question about a password. One yes does, and only for that site.
+fn the_first_password_is_always_asked_about(dir: &Path) {
+    let server = Server::start(|path| match path {
+        "/" => page("", "<title>front</title>Computer is infected! Act now!"),
+        _ => page("", "<title>sign in</title><input id=pin type=password>"),
+    });
+    let mut b = Browser::start("standard", dir);
+    let ask = |b: &mut Browser, host: &str, path: &str| {
+        let url = server.url(host, path);
+        b.engine.navigate(&b.tab, url.clone());
+        b.wait("the page", |b| {
+            b.tab.url().as_ref() == Some(&url) && b.tab.page_title().as_deref() == Some("sign in")
+        });
+        b.js("pin.focus(); 0");
+        let (warning, rules) = b.warning();
+        assert!(
+            warning.open && rules.contains(&"password.first-here"),
+            "{rules:?}"
+        );
+        warning
+    };
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    let (wording, rules) = b.warning();
+    assert!(rules.contains(&"page.scam-wording"), "{rules:?}");
+    assert!(b.engine.proceed(&wording));
+    b.engine.change_trust("plain.test", Change::Lower).unwrap();
+
+    ask(&mut b, "plain.test", "/one");
+    // Without a yes the next page asks again. The first one raised the site, for
+    // its missing encryption, so it is lowered to get there.
+    b.engine.change_trust("plain.test", Change::Lower).unwrap();
+    let again = ask(&mut b, "plain.test", "/two");
+    assert!(b.engine.proceed(&again));
+    let first_here = |b: &Browser| {
+        let signs = b.engine.signs(&b.tab);
+        signs.iter().any(|s| s.rule == "password.first-here")
+    };
+    assert!(!first_here(&b));
+    // The question itself is never a reason to raise a site.
+    b.engine.with_profile(|p| {
+        assert_eq!(
+            p.ledger.passwords.iter().collect::<Vec<_>>(),
+            ["plain.test"]
+        );
+        let mut reasons = p.ledger.sites.values().flat_map(|s| &s.reasons);
+        assert!(reasons.all(|r| r.rule != "password.first-here"));
+    });
+    ask(&mut b, "other.test", "/one");
+    // Even a yes at the highest level does not cover a password not agreed to.
+    b.engine.with_profile(|p| p.ledger.passwords.clear());
+    b.engine.change_trust("plain.test", Change::Lower).unwrap();
+    ask(&mut b, "plain.test", "/three");
 }
 
 fn password_forms_stay_on_their_site(dir: &Path) {

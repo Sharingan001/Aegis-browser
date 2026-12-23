@@ -552,7 +552,7 @@ pub fn check_text(text: &str) -> Option<Finding> {
 }
 
 /// Signs that count once a page has a password field in use. `earlier` are the
-/// signs already found, and `known` says whether the user came here before.
+/// signs already found, and `known` says whether the user agreed to one here before.
 pub fn check_password(url: &Url, earlier: &[Finding], known: bool) -> Vec<Finding> {
     let mut found = Vec::new();
     if earlier.iter().any(|f| f.rule == "address.unencrypted") {
@@ -569,24 +569,36 @@ pub fn check_password(url: &Url, earlier: &[Finding], known: bool) -> Vec<Findin
             "It asks for a password right after that wording.",
         ));
     }
-    let site = site_of(url).unwrap_or_default();
-    let service = url.host_str().and_then(free_hosting).map(|(_, s)| s);
-    // On some services all pages count as one site, so knowing it says nothing.
-    if let Some(service) = service.filter(|service| !known || site == *service) {
-        found.push(finding(
-            "password.free-hosting",
-            5,
-            format!("It asks for a password, but anyone can publish a page on {service}."),
-        ));
-    }
     if !known {
+        if let Some((_, service)) = url.host_str().and_then(free_hosting) {
+            found.push(finding(
+                "password.free-hosting",
+                3,
+                format!("Anyone can publish a page on {service}."),
+            ));
+        }
+        // Always asks. It is no sign of fraud by itself, so it raises no site.
         found.push(finding(
-            "password.new-site",
-            2,
-            format!("It asks for a password, and you have not used {site} here before."),
+            FIRST_PASSWORD,
+            5,
+            format!(
+                "It asks for a password, and you have not agreed to type one on {} before.",
+                password_place(url)
+            ),
         ));
     }
     found
+}
+
+pub const FIRST_PASSWORD: &str = "password.first-here";
+
+/// What a yes to typing a password covers: the site, but on free hosting only the
+/// one address, because its neighbours belong to other people.
+pub fn password_place(url: &Url) -> String {
+    match url.host_str().filter(|host| free_hosting(host).is_some()) {
+        Some(host) => host.to_owned(),
+        None => site_of(url).unwrap_or_default(),
+    }
 }
 
 /// A form with a password that leaves the site it was typed on.
@@ -777,7 +789,7 @@ mod tests {
             level(&all, false)
         };
         assert_eq!(judged(&[], true), Level::None);
-        assert_eq!(judged(&[], false), Level::Notice);
+        assert_eq!(judged(&[], false), Level::Caution);
         assert_eq!(judged(&check("http://a.example/"), true), Level::Block);
         let hosted = |url: &str, known| {
             let found = check_password(&Url::parse(url).unwrap(), &[], known);
@@ -785,8 +797,9 @@ mod tests {
         };
         assert_eq!(hosted("https://recipes.web.app/", false), Level::Caution);
         assert_eq!(hosted("https://recipes.web.app/", true), Level::None);
-        assert_eq!(hosted("https://a.weeblysite.com/", true), Level::Caution);
-        assert_eq!(hosted("https://www.weeblysite.com/", true), Level::None);
+        let place = |url: &str| password_place(&Url::parse(url).unwrap());
+        assert_eq!(place("https://login.a.example/x"), "a.example");
+        assert_eq!(place("https://a.weeblysite.com/"), "a.weeblysite.com");
         let wording = [check_text("Verify your account").unwrap()];
         assert_eq!(judged(&wording, true), Level::Caution);
         assert!(check_password_target("a.example", "a.example").is_none());

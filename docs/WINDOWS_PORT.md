@@ -175,11 +175,15 @@ looked up before the check.
 | Sign | Points |
 |---|---|
 | A password field gets the keyboard on an unencrypted page | 10 |
-| The same after wording that is typical of scams; on a site that is new to you | 3; 2 |
-| A password field gets the keyboard on a page on free hosting that is new to you | 5 |
+| The same after wording that is typical of scams | 3 |
+| The first password on a site. Aegis always asks, until you agree once | 5 |
+| The same on free hosting. A yes there covers only that one address | 3 more |
 | The wording itself (prizes, threats, KYC, "press Windows + R") | 1 to 4, so it never stops a page alone |
 | A form sends a password to another site. It is stopped before it leaves | 6 |
 
+- **The first password on every site needs a yes**, also after earlier visits, and also in Tor
+  and disposable windows, which forget the answer when they close. The question alone does not
+  raise a site in the Trust Ledger. "Never raise or caution here" turns it off for that site.
 - While a warning about the open page is on screen, nothing you type reaches the page.
 - **Commands for the clipboard** (PowerShell, `mshta`, `curl ... | sh` and similar) are held
   back until you have seen them. This also asks when you copy such a command yourself.
@@ -201,7 +205,8 @@ improved with one half of the lists. These are the results on the other half:
   ordinary sites that were broken into. Two free lists of known fraud did not find them either
   (D-037).
 - The older list looks better mainly because half of it is unencrypted, which is now rare.
-- The last column is calculated. It assumes a first visit and an ordinary password field.
+- The last column is calculated. It assumes a first visit and an ordinary password field. It was
+  measured before D-038; since then, Aegis asks at every such field, on honest sites too.
 - The ordinary addresses are encrypted front pages. False alarms on other pages, on free
   hosting and from page texts are not measured. The first list is mostly about Japan.
 - To repeat it: put lists with one address per line into a folder as .txt files, name the
@@ -225,6 +230,8 @@ improved with one half of the lists. These are the results on the other half:
   nothing, and that is most phishing (see the measurement above).
 - The list of famous names is short (51), and the wording is English only.
 - Some free hosting services count as one site. Turning off cautions there covers all its pages.
+- The question about the first password helps only if you look at the address. Pages that ask for
+  card numbers or codes instead of a password do not cause it.
 - A page can hide its text and links from the check, or draw a password field that is not one.
 - Frames inside a page are not checked, and scripts can send away what you typed.
 - Fake windows, OAuth and device-code tricks, passkeys and full-screen tricks are not looked

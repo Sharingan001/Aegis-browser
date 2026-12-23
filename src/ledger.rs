@@ -37,6 +37,8 @@ pub struct Ledger {
     pub sites: BTreeMap<String, Site>,
     /// Sites that were encrypted on an earlier visit.
     pub encrypted: BTreeSet<String>,
+    /// Where the user agreed to type a password.
+    pub passwords: BTreeSet<String>,
     /// Lowered since the window opened.
     #[serde(skip)]
     lowered: BTreeSet<String>,

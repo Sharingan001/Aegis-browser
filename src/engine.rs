@@ -25,7 +25,7 @@ use url::Url;
 use crate::cell::{self, Cell as Compartment, Kind};
 use crate::downloads::{self, Fetch, Saved};
 use crate::handoff::{self, Arrival, Outcome};
-use crate::ledger::Change;
+use crate::ledger::{Change, Ledger};
 use crate::linkguard::{self, Finding as Sign, Level};
 use crate::links;
 use crate::preset::{Preset, Surface};
@@ -78,9 +78,9 @@ struct Watch {
     signs: Vec<Sign>,
     /// Signs of the page on its way, until it takes the place of this one.
     coming: Option<Vec<Sign>>,
-    /// The first visit of this site.
-    new: bool,
     password: bool,
+    /// The user was asked about the first password on this site.
+    asked: bool,
     /// The last page asked for was stopped. Servo goes on calling it loading.
     halted: bool,
     /// The highest level the user was told about since the page opened.
@@ -92,10 +92,11 @@ struct Watch {
 }
 
 impl Watch {
-    fn all_signs(&self, url: &Url) -> Vec<Sign> {
+    fn all_signs(&self, url: &Url, ledger: &Ledger) -> Vec<Sign> {
         let mut signs = self.signs.clone();
         if self.password && linkguard::covers(url) {
-            signs.extend(linkguard::check_password(url, &self.signs, !self.new));
+            let known = ledger.passwords.contains(&linkguard::password_place(url));
+            signs.extend(linkguard::check_password(url, &self.signs, known));
         }
         signs
     }
@@ -325,13 +326,12 @@ impl Rules {
         self.push(Event::Changed);
     }
 
-    /// Returns whether this is known to be the first visit of the site.
-    fn record_visit(&self, url: &Url) -> bool {
+    fn record_visit(&self, url: &Url) {
         if !self.cell.keeps_data() {
-            return false;
+            return;
         }
         let Some(site) = site_of(url) else {
-            return false;
+            return;
         };
         let mut profile = self.profile.borrow_mut();
         if url.scheme() == "https" {
@@ -345,7 +345,6 @@ impl Rules {
             drop(profile);
             self.push(Event::Notice(format!("Could not save visit times: {e}")));
         }
-        last == 0
     }
 }
 
@@ -361,7 +360,11 @@ impl Rules {
         let profile = self.profile.borrow();
         let level = linkguard::level(signs, profile.ledger.is_raised(site));
         let accepted = self.accepted.borrow();
-        let accepted = accepted.get(&(site.to_owned(), open)).copied();
+        // An earlier yes was not about typing a password.
+        let accepted = accepted
+            .get(&(site.to_owned(), open))
+            .filter(|_| !is_first_password(signs))
+            .copied();
         let quiet = profile.ledger.is_quiet(site).then_some(Level::Caution);
         (level >= Level::Caution && Some(level) > accepted.max(quiet)).then_some(level)
     }
@@ -403,7 +406,7 @@ impl Rules {
     }
 
     /// Notes that `webview` now shows `url`.
-    fn arrived(&self, webview: &WebView, url: &Url, new: bool) {
+    fn arrived(&self, webview: &WebView, url: &Url) {
         let site = site_of(url).unwrap_or_default();
         let mut watches = self.watches.borrow_mut();
         let watch = watches.entry(webview.id()).or_default();
@@ -413,7 +416,6 @@ impl Rules {
             *watch = Watch {
                 signs: coming.unwrap_or_else(|| self.check(url)),
                 site,
-                new,
                 forwarded: watch.forwarded.take(),
                 ..Watch::default()
             };
@@ -464,23 +466,25 @@ impl Rules {
         let Some(watch) = watches.get_mut(&webview.id()) else {
             return;
         };
-        let signs = watch.all_signs(&url);
+        let signs = watch.all_signs(&url, &self.profile.borrow().ledger);
         self.push(Event::Changed);
         let shown = |s: &Sign| s.rule.starts_with("page.") || s.rule.starts_with("password.");
         if !signs.iter().any(shown) {
             return; // the address was judged before the page opened
         }
         let site = watch.site.clone();
+        let first = is_first_password(&signs);
         let Some(level) = self
             .question(&site, &signs, true)
-            .filter(|l| *l > watch.told)
+            .filter(|l| *l > watch.told || (first && !watch.asked))
         else {
             return;
         };
         watch.told = level;
+        watch.asked |= first;
         drop(watches);
         self.record_page("link-guard-warned", &site, &summary(level, &signs));
-        self.raise(&site, level, &signs);
+        self.raise(&site, &signs);
         self.push(Event::Warning(Warning {
             webview: webview.clone(),
             url,
@@ -491,20 +495,32 @@ impl Rules {
         }));
     }
 
-    fn raise(&self, site: &str, level: Level, signs: &[Sign]) {
+    /// Raises `site` if the signs of fraud alone call for it.
+    fn raise(&self, site: &str, signs: &[Sign]) {
+        let mut signs = signs.to_vec();
+        signs.retain(|sign| sign.rule != linkguard::FIRST_PASSWORD);
         let mut profile = self.profile.borrow_mut();
-        if !profile.ledger.raise(site, level, signs, now()) {
+        let level = linkguard::level(&signs, profile.ledger.is_raised(site));
+        if !profile.ledger.raise(site, level, &signs, now()) {
             return;
         }
         let saved = profile.save();
         drop(profile);
-        self.record_page("site-raised", site, &summary(level, signs));
+        self.record_page("site-raised", site, &summary(level, &signs));
+        self.tell_unsaved(saved);
+    }
+
+    fn tell_unsaved(&self, saved: std::io::Result<()>) {
         if let Err(e) = saved {
             self.push(Event::Notice(format!(
                 "Could not save the Trust Ledger: {e}"
             )));
         }
     }
+}
+
+fn is_first_password(signs: &[Sign]) -> bool {
+    signs.iter().any(|s| s.rule == linkguard::FIRST_PASSWORD)
 }
 
 /// The rules behind a warning, for the audit log. It holds no address.
@@ -635,8 +651,8 @@ impl WebViewDelegate for Rules {
     }
 
     fn notify_url_changed(&self, webview: WebView, url: Url) {
-        let new = self.record_visit(&url);
-        self.arrived(&webview, &url, new);
+        self.record_visit(&url);
+        self.arrived(&webview, &url);
         self.started(&webview, &url);
         self.progressed(&webview);
     }
@@ -939,7 +955,7 @@ impl Engine {
     pub fn signs(&self, webview: &WebView) -> Vec<Sign> {
         let watches = self.rules.watches.borrow();
         match (watches.get(&webview.id()), webview.url()) {
-            (Some(watch), Some(url)) => watch.all_signs(&url),
+            (Some(watch), Some(url)) => watch.all_signs(&url, &self.rules.profile.borrow().ledger),
             _ => Vec::new(),
         }
     }
@@ -953,7 +969,15 @@ impl Engine {
             return false;
         }
         if warning.level == Level::Block {
-            self.rules.raise(&site, warning.level, &warning.signs);
+            self.rules.raise(&site, &warning.signs);
+        }
+        if is_first_password(&warning.signs) {
+            let mut profile = self.rules.profile.borrow_mut();
+            let place = linkguard::password_place(&warning.url);
+            profile.ledger.passwords.insert(place);
+            let saved = profile.save();
+            drop(profile);
+            self.rules.tell_unsaved(saved);
         }
         let key = (site, warning.open);
         self.rules.accepted.borrow_mut().insert(key, warning.level);
