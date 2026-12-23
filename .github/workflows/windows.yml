@@ -31,16 +31,18 @@ jobs:
           key: servo-${{ hashFiles('Cargo.lock') }}
       # GitHub's machines have no graphics driver the engine can use, so it is built
       # with ANGLE, which can draw in software. Releases use Windows' own OpenGL.
-      - run: cargo build --release --locked --all-targets --features angle
-      - run: cargo clippy --release --locked --all-targets --features angle -- -D warnings
+      - run: cargo build --release --locked --all-targets --features angle 2>&1 | Tee-Object log.txt
+      - run: cargo clippy --release --locked --all-targets --features angle -- -D warnings 2>&1 | Tee-Object log.txt
       - name: Unit tests
-        run: cargo test --release --locked --features angle --lib
+        run: cargo test --release --locked --features angle --lib 2>&1 | Tee-Object log.txt
       - name: Rules in the running engine
         run: |
           Get-ChildItem C:\t\release\build -Recurse -Include libEGL.dll, libGLESv2.dll | Copy-Item -Destination C:\t\release\deps
-          cargo test --release --locked --features angle --test live | Tee-Object live.txt
-          if ($LASTEXITCODE -ne 0) {
-            # Shown on the run's page, which can be read without signing in.
-            echo "::error::$((Select-String live.txt -Pattern 'FAILED|panicked|result' -Context 0,3 | Select-Object -First 8 | Out-String) -replace '\r?\n', '%0A')"
-            exit 1
-          }
+          cargo test --release --locked --features angle --test live 2>&1 | Tee-Object log.txt
+      # Shown on the run's page, which can be read without signing in.
+      - name: What failed
+        if: failure()
+        run: |
+          $found = Select-String log.txt -Pattern '^error|error( [A-Z]+\d+)?:|FAILED|panicked|result:' -Context 1,4 | Select-Object -First 12 | Out-String -Width 400
+          if ($found.Length -gt 3500) { $found = $found.Substring(0, 3500) }
+          echo "::error::$($found -replace '%', '%25' -replace '\r?\n', '%0A')"
