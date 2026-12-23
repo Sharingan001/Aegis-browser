@@ -783,8 +783,8 @@ ANGLE needs LLVM installed to build.
 `main` is the main build.
 
 **Removed:** the Firefox configuration, extensions, Python launcher, prototypes, their
-tests, the Linux CI job, and the reports about them. Everything is in the Git history up
-to commit `c29be25`. Entries above this one mention files that now exist only there.
+tests, the Linux CI job, and the reports about them. Entries
+above this one mention files and commits that no longer exist here (see D-029).
 
 **Kept:** the design (`docs/spec`, amendments, master blueprint), this log and the branding.
 
@@ -818,3 +818,12 @@ without the proxy. Revoked certificates are not noticed, because Windows' check 
 look up names unencrypted; that check already let a page through when it got no answer.
 
 **Not built:** a switch to unencrypted DNS, a settings page for the server, and a cache.
+
+## D-029 — 2026-12-23 — The Git history starts at the Windows Rust browser
+
+**Decision (owner):** commits, branches and tags from before the Windows Rust version are
+removed. The remaining commits were rewritten without the Linux files, so their numbers
+changed.
+
+**Cost:** the old version, including the Link Guard prototype phase 6 builds on, exists
+only in the owner's backup file (`aegis-history-backup.bundle`).

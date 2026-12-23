@@ -2,7 +2,7 @@
 
 Engine behavior Aegis relies on, checked against the pinned version, **Servo 0.9.0**.
 Run every check again before changing the version. The log for the removed Firefox
-version is in the Git history.
+version was removed (D-029).
 
 ## Verified in the running engine
 

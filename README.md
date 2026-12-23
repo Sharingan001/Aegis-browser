@@ -68,8 +68,8 @@ only servers on your own computer.
 | `docs/` | Phases, decisions, open checks, protocols and the full design (`docs/spec/`) |
 | `branding/` | Logo, icons and colors |
 
-The earlier Linux version, which configured Firefox, was removed (decision D-026). It
-is in the Git history up to commit `c29be25`.
+The earlier Linux version, which configured Firefox, was removed (decisions D-026
+and D-029).
 
 ## Security and license
 

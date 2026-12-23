@@ -16,7 +16,7 @@ Work goes one phase at a time, and a phase is done when its checks pass on Windo
   Aegis shares with Firefox.
 
 The earlier Python and shell version, which only worked with Firefox on Linux, was
-removed in phase 3 (decision D-026). It is in the Git history up to commit `c29be25`.
+removed in phase 3 (decision D-026) and from the Git history in phase 4 (D-029).
 
 ## Phases
 

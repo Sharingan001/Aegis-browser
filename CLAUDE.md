@@ -4,8 +4,9 @@ Project: "Aegis Browser", our own desktop browser for Windows, written in Rust o
 Servo engine (decision D-025), with multi-level security, isolated Cells, phishing
 protection, and modules. It is not based on Firefox.
 Phases, what is enforced, and known limits: docs/WINDOWS_PORT.md.
-The older Linux version that configured Firefox was removed (D-026). To read it:
-`git show c29be25:<path>` (for example `prototypes/linkguard_prototype.py` for phase 6).
+The older Linux version that configured Firefox was removed, also from the Git history
+(D-026, D-029). Only the owner's backup file has it, including
+`prototypes/linkguard_prototype.py` for phase 6; docs/spec/part-17 describes that prototype.
 Where the spec describes Firefox or Gecko, D-025 wins.
 Spec: docs/spec/INDEX.md lists one file per Part of the master blueprint. Read only the
 Parts the current phase needs. Full text: Aegis_Browser_MASTER_Blueprint_A-to-Z.md.
