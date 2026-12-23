@@ -27,8 +27,9 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{
     Key as WinitKey, KeyCode, KeyLocation, ModifiersState, NamedKey as WinitNamedKey, PhysicalKey,
 };
+use winit::platform::windows::IconExtWindows;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use winit::window::{CursorIcon, Window, WindowId};
+use winit::window::{CursorIcon, Icon, Window, WindowId};
 
 use crate::audit::Entry;
 use crate::cell::{self, Cell, Kind};
@@ -40,6 +41,7 @@ use crate::linkguard::{FIRST_PASSWORD, Finding as Sign, Level, level};
 use crate::palette::{self, Action};
 use crate::preset::{PRESETS, Preset};
 use crate::profile::{Profile, now};
+use crate::update::{self, Update};
 use crate::xray::{Finding, Severity};
 
 const MAX_TABS: usize = 50;
@@ -107,6 +109,11 @@ enum Panel {
         newest: Vec<Entry>,
         total: usize,
     },
+    Updates {
+        result: Option<Result<Option<Update>, String>>,
+        /// The user agreed, and the installer is being downloaded.
+        loading: bool,
+    },
     Dialog {
         origin: String,
         dialog: SimpleDialog,
@@ -135,6 +142,8 @@ enum Do {
     Forget(usize),
     SetCleaner(bool),
     SetSweepDays(u32),
+    SetUpdateCheck(bool),
+    Update(Update),
     HandOff(Cell, Url),
     /// Opens the window with this id.
     OpenCell(String),
@@ -213,9 +222,14 @@ pub fn run(
 
 impl App {
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Browser, Box<dyn Error>> {
+        // The installer puts it beside the program. Without it, Windows shows its own.
+        let icon = std::env::current_exe()
+            .ok()
+            .and_then(|p| Icon::from_path(p.with_file_name("aegis.ico"), None).ok());
         let window = event_loop.create_window(
             Window::default_attributes()
                 .with_title(format!("Aegis {}", self.cell.label()))
+                .with_window_icon(icon)
                 .with_inner_size(LogicalSize::new(1200.0, 800.0))
                 .with_min_inner_size(LogicalSize::new(480.0, 360.0)),
         )?;
@@ -247,6 +261,9 @@ impl App {
             tor: Default::default(),
             host_file: None,
         })?;
+        if engine.with_profile(|p| p.settings.check_updates) {
+            engine.check_updates();
+        }
         let first = engine.open(self.first.clone(), window.scale_factor() as f32);
         let blank = self.first.as_str() == "about:blank";
         let mut browser = Browser {
@@ -576,6 +593,19 @@ impl Browser {
                         ),
                     });
                 }
+                Event::UpdateChecked(found) => match &mut self.panel {
+                    Some(Panel::Updates { result, .. }) => *result = Some(found),
+                    // The check when the window opens speaks up only if there is something to say.
+                    _ => match found {
+                        Ok(None) => {}
+                        Ok(update) => self.ask(Panel::Updates {
+                            result: Some(Ok(update)),
+                            loading: false,
+                        }),
+                        Err(e) => self.notice = Some(format!("Could not check for updates: {e}")),
+                    },
+                },
+                Event::UpdateReady(installer) => self.start_update(installer),
                 Event::Xray(url, findings) => {
                     if let Some(Panel::Xray { url: shown, result }) = &mut self.panel
                         && *shown == url
@@ -956,6 +986,13 @@ impl Browser {
                 self.panel = Some(self.audit_panel());
             }
             Do::SetSweepDays(days) => self.change_settings(|p| p.settings.sweep_after_days = days),
+            Do::SetUpdateCheck(on) => self.change_settings(|p| p.settings.check_updates = on),
+            Do::Update(update) => {
+                if let Some(Panel::Updates { loading, .. }) = &mut self.panel {
+                    *loading = true;
+                    self.engine().get_update(update);
+                }
+            }
             Do::Accept | Do::Dismiss => {
                 let accept = matches!(action, Do::Accept);
                 match self.panel.take() {
@@ -986,6 +1023,40 @@ impl Browser {
         });
         if let Err(e) = saved {
             self.notice = Some(format!("Could not save settings: {e}"));
+        }
+    }
+
+    /// Starts the installer, unless the user closed the question in the meantime.
+    fn start_update(&mut self, installer: Result<PathBuf, String>) {
+        let Some(Panel::Updates {
+            result: Some(Ok(Some(update))),
+            loading: true,
+        }) = &self.panel
+        else {
+            return;
+        };
+        let version = update.version.clone();
+        let started = installer.and_then(|path| {
+            if !self.engine().record("update-started", &version) {
+                return Err("The audit log could not be written.".into());
+            }
+            std::process::Command::new(path)
+                .arg("update")
+                .spawn()
+                .map_err(|e| format!("The installer did not start: {e}"))
+        });
+        match started {
+            Ok(_) => {
+                self.panel = None;
+                self.notice = Some("Close all Aegis windows to finish the update.".into());
+                self.next_question();
+            }
+            Err(e) => {
+                self.panel = Some(Panel::Updates {
+                    result: Some(Err(e)),
+                    loading: false,
+                })
+            }
         }
     }
 
@@ -1037,6 +1108,13 @@ impl Browser {
             }),
             (Action::Trust, _) => Some(self.trust_panel()),
             (Action::AuditLog, _) => Some(self.audit_panel()),
+            (Action::Updates, _) => {
+                self.engine().check_updates();
+                Some(Panel::Updates {
+                    result: None,
+                    loading: false,
+                })
+            }
             (Action::SweepSites, _) => Some(Panel::Sweep {
                 sites: self.engine().sweep_preview(),
             }),
@@ -1545,6 +1623,38 @@ impl View<'_> {
                             actions.push(Do::SetSweepDays(days));
                         }
                     });
+                }
+                buttons(ui, actions, None, "Close");
+            }
+            Panel::Updates { result, loading } => {
+                ui.heading("Updates");
+                ui.label(format!("This is Aegis {}.", update::VERSION));
+                match result {
+                    None => {
+                        ui.spinner();
+                    }
+                    Some(Err(e)) => {
+                        ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+                    }
+                    Some(Ok(None)) => {
+                        ui.label("There is no newer version.");
+                    }
+                    Some(Ok(Some(update))) => {
+                        ui.label(format!("Aegis {} is available.", update.version));
+                        if *loading {
+                            ui.label("Downloading and checking it...");
+                            ui.spinner();
+                        } else if ui.button("Update").clicked() {
+                            actions.push(Do::Update(update.clone()));
+                        }
+                    }
+                }
+                if self.cell.keeps_data() {
+                    let mut on = self.settings.check_updates;
+                    let text = "Check each time this window opens. GitHub then sees your IP address and when you use Aegis.";
+                    if ui.checkbox(&mut on, text).changed() {
+                        actions.push(Do::SetUpdateCheck(on));
+                    }
                 }
                 buttons(ui, actions, None, "Close");
             }

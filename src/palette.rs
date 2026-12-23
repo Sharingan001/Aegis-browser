@@ -14,6 +14,7 @@ pub enum Action {
     OpenCell,
     Trust,
     AuditLog,
+    Updates,
 }
 
 pub struct Command {
@@ -66,6 +67,8 @@ const COMMANDS: &[Command] = &[
         keywords: &["link", "guard", "phishing", "warnings", "lower", "raised", "site"], category: "Security", needs: Needs::Nothing },
     Command { action: Action::AuditLog, title: "View Audit Log", description: "Show what Aegis blocked, handed over or changed in this preset",
         keywords: &["history", "events", "record", "flight", "recorder"], category: "Security", needs: Needs::Nothing },
+    Command { action: Action::Updates, title: "Check for Updates", description: "Ask GitHub for a newer Aegis. Like any website, it sees your IP address",
+        keywords: &["version", "upgrade", "release", "about"], category: "Aegis Core", needs: Needs::Nothing },
 ];
 
 fn score(command: &Command, query: &str) -> u32 {
@@ -150,7 +153,8 @@ mod tests {
                 Action::DownloadAddress,
                 Action::OpenCell,
                 Action::Trust,
-                Action::AuditLog
+                Action::AuditLog,
+                Action::Updates
             ]
         );
         assert!(found("hsts", "banking").is_empty());

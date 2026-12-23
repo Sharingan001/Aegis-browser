@@ -24,8 +24,12 @@ use aegis::handoff::{self, Outcome, Refusal};
 use aegis::ledger::Change;
 use aegis::linkguard::Level;
 use aegis::profile::now;
+use aegis::update::{Source, Update};
 use aegis::xray::Finding;
 use arti_client::config::{TorClientConfigBuilder, dir::FallbackDir};
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -78,6 +82,7 @@ const SCENARIOS: &[Scenario] = &[
         downloads_are_offered_and_checked,
     ),
     ("site_xray", site_xray),
+    ("updates_must_be_signed", updates_must_be_signed),
     ("session_sweeper", session_sweeper),
     ("nothing_crosses_cells", nothing_crosses_cells),
     (
@@ -458,6 +463,8 @@ struct Browser {
     warnings: Vec<Warning>,
     commands: Vec<String>,
     opened: Vec<WebView>,
+    updates: Vec<Result<Option<Update>, String>>,
+    installers: Vec<Result<PathBuf, String>>,
 }
 
 /// A trap. The DNS server says this name does not exist, and the engine reads
@@ -507,6 +514,8 @@ impl Browser {
             warnings: Vec::new(),
             commands: Vec::new(),
             opened: Vec::new(),
+            updates: Vec::new(),
+            installers: Vec::new(),
         };
         browser.wait("the empty tab", |b| {
             b.tab.load_status() == LoadStatus::Complete
@@ -530,6 +539,8 @@ impl Browser {
                 Event::Warning(warning) => self.warnings.push(warning),
                 Event::Command(_, text, _) => self.commands.push(text),
                 Event::Opened(webview) => self.opened.push(webview),
+                Event::UpdateChecked(result) => self.updates.push(result),
+                Event::UpdateReady(result) => self.installers.push(result),
                 _ => {}
             }
         }
@@ -983,6 +994,83 @@ fn downloads_are_offered_and_checked(dir: &Path) {
             .to_lowercase()
             .contains("cookie")
     );
+}
+
+/// The server is the attacker here: it answers whatever `state` says.
+fn updates_must_be_signed(dir: &Path) {
+    let key = Ed25519KeyPair::generate().unwrap();
+    let hash = |data: &[u8]| -> String {
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data);
+        digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    };
+    let signed = |key: &Ed25519KeyPair, version: &str, installer: &[u8]| {
+        let sha256 = hash(installer);
+        let signature = key.sign(format!("aegis-update {version} {sha256}").as_bytes());
+        let signature = BASE64_STANDARD.encode(signature);
+        format!(r#"{{"version":"{version}","sha256":"{sha256}","signature":"{signature}"}}"#)
+    };
+    // The newest version it claims, the signed statement, and the installer.
+    let state = Arc::new(Mutex::new((String::new(), String::new(), "")));
+    let answers = state.clone();
+    let server = Server::start(move |path| {
+        let (version, statement, installer) = answers.lock().unwrap().clone();
+        page(
+            "",
+            &match path {
+                "/list" if version.is_empty() => "[]".into(),
+                "/list" => format!(r#"[{{"tag_name":"v{version}"}}]"#),
+                p if p.ends_with("/update.json") => statement,
+                _ => installer.into(),
+            },
+        )
+    });
+    // A folder below `dir`, because updates are saved beside the one of the profiles.
+    let base = dir.join("browser");
+    fs::create_dir(&base).unwrap();
+    let mut b = Browser::start("guarded", &base);
+    b.engine.updates = Source {
+        list: server.url("127.0.0.1", "/list").into(),
+        files: server.url("127.0.0.1", "/files").into(),
+        key: key.public_key().as_ref().to_vec(),
+    };
+    b.settle();
+    assert!(server.requests().is_empty(), "asked without being told to");
+
+    let good = signed(&key, "99.0.0", b"new");
+    let mut check = |version: &str, statement: &str| {
+        *state.lock().unwrap() = (version.into(), statement.into(), "new");
+        b.engine.check_updates();
+        b.wait("the answer", |b| !b.updates.is_empty());
+        b.updates.remove(0)
+    };
+    assert_eq!(check("", ""), Ok(None));
+    assert_eq!(check("0.0.1", &signed(&key, "0.0.1", b"new")), Ok(None));
+    assert_eq!(check(aegis::update::VERSION, &good), Ok(None));
+    let other = Ed25519KeyPair::generate().unwrap();
+    assert!(check("99.0.0", &signed(&other, "99.0.0", b"new")).is_err());
+    assert!(check("99.0.0", &good.replace(&hash(b"new"), &hash(b"bad"))).is_err());
+    assert!(check("99.0.0", "").is_err());
+    let old = signed(&key, "0.0.1", b"new");
+    assert!(
+        check("99.0.0", &old).is_err(),
+        "an old release passed as new"
+    );
+    assert!(check("99.0.0/..", &good).is_err());
+    let update = check("99.0.0", &good).unwrap().expect("a newer release");
+
+    let mut get = |installer: &'static str| {
+        state.lock().unwrap().2 = installer;
+        b.engine.get_update(update.clone());
+        b.wait("the installer", |b| !b.installers.is_empty());
+        b.installers.remove(0)
+    };
+    assert!(get("bad").is_err());
+    let saved = dir.join("update").join("aegis-setup.exe");
+    assert!(!saved.exists(), "an installer nobody signed was saved");
+    assert_eq!(get("new"), Ok(saved.clone()));
+    assert_eq!(fs::read(&saved).unwrap(), b"new");
+    assert!(server.asked_for("/files/v99.0.0/aegis-setup.exe").is_some());
+    b.close();
 }
 
 fn site_xray(dir: &Path) {

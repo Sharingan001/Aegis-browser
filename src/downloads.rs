@@ -232,6 +232,7 @@ pub fn is_onion(url: &Url) -> bool {
         .is_some_and(|d| d.trim_end_matches('.').ends_with(".onion"))
 }
 
+#[derive(Clone)]
 pub struct Fetch {
     pub url: Url,
     pub https_only: bool,

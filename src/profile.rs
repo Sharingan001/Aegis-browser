@@ -26,6 +26,8 @@ pub struct Settings {
     pub dns_resolver: String,
     /// Which of the window's colors marks this Cell.
     pub cell_color: usize,
+    /// Off until the user turns it on, because it contacts a server.
+    pub check_updates: bool,
 }
 
 /// Held open while a window uses the folder.
@@ -40,6 +42,7 @@ impl Default for Settings {
             sweep_keep: Vec::new(),
             dns_resolver: DEFAULT_RESOLVER.into(),
             cell_color: 0,
+            check_updates: false,
         }
     }
 }

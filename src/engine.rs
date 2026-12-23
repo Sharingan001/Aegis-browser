@@ -31,6 +31,7 @@ use crate::links;
 use crate::preset::{Preset, Surface};
 use crate::profile::{Profile, now, stale_sites};
 use crate::relay::{self, Route};
+use crate::update::{self, Update};
 use crate::xray::{self, Finding};
 
 /// Something the window has to show or decide.
@@ -58,6 +59,10 @@ pub enum Event {
     Warning(Warning),
     /// A page wants to put a command on the clipboard. [`Engine::copy`] allows it.
     Command(WebView, String, Sign),
+    /// Whether there is a newer release.
+    UpdateChecked(Result<Option<Update>, String>),
+    /// The installer of a newer release was saved, and is the one that was signed.
+    UpdateReady(Result<PathBuf, String>),
 }
 
 pub struct Warning {
@@ -120,6 +125,8 @@ enum Finished {
     Arrived(Arrival),
     HandedOff(Compartment, String, Outcome),
     Network(relay::News),
+    UpdateChecked(Result<Option<Update>, String>),
+    UpdateReady(Result<PathBuf, String>),
 }
 
 /// How many entries pages may cause in the audit log each minute, so that no
@@ -179,6 +186,8 @@ pub struct Engine {
     sender: Sender<Finished>,
     receiver: Receiver<Finished>,
     downloads: usize,
+    /// The tests put their own server here.
+    pub updates: update::Source,
 }
 
 fn preferences(preset: &Preset, proxy: &str) -> Preferences {
@@ -882,6 +891,7 @@ impl Engine {
             sender,
             receiver,
             downloads: 0,
+            updates: update::Source::default(),
         })
     }
 
@@ -1043,6 +1053,8 @@ impl Engine {
                     Event::Downloaded(id, result)
                 }
                 Finished::Xray(url, result) => Event::Xray(url, result),
+                Finished::UpdateChecked(result) => Event::UpdateChecked(result),
+                Finished::UpdateReady(result) => Event::UpdateReady(result),
                 Finished::Arrived(arrival) => Event::Arrived(arrival),
                 Finished::Network(Ok(text)) => Event::Notice(text.into()),
                 Finished::Network(Err(text)) => {
@@ -1162,6 +1174,28 @@ impl Engine {
         let fetch = self.fetch(url, (!cookies.is_empty()).then(|| cookies.join("; ")));
         self.spawn(move || Finished::Download(id, downloads::download(fetch, &dir)));
         id
+    }
+
+    /// Asks the project's page whether there is a newer release. Like all requests of
+    /// Aegis, it takes the preset's way to the network, so in Tor mode it goes through Tor.
+    pub fn check_updates(&self) {
+        let (source, fetch) = (self.updates.clone(), self.fetch_updates());
+        self.spawn(move || Finished::UpdateChecked(update::check(&source, &fetch)));
+    }
+
+    /// Downloads the installer of `update`. Ends in [`Event::UpdateReady`].
+    pub fn get_update(&self, update: Update) {
+        let (source, fetch) = (self.updates.clone(), self.fetch_updates());
+        let dir = update::folder(&self.base());
+        self.spawn(move || Finished::UpdateReady(update::download(&source, &fetch, &update, &dir)));
+    }
+
+    fn fetch_updates(&self) -> Fetch {
+        let blank = Url::parse("about:blank").expect("about:blank is valid");
+        Fetch {
+            https_only: true,
+            ..self.fetch(blank, None)
+        }
     }
 
     /// Requests `url` once more, without cookies, and reviews the answer.

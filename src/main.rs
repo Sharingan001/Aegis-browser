@@ -1,4 +1,6 @@
 //! `aegis [preset or Cell] [address]` opens the browser. The default is Standard.
+// Otherwise Windows opens a console beside every window.
+#![windows_subsystem = "windows"]
 
 use std::error::Error;
 use std::ffi::c_void;
@@ -8,7 +10,7 @@ use std::process::ExitCode;
 use aegis::cell::{self, Cell, Kind};
 use aegis::engine::parse_address;
 use aegis::preset::PRESETS;
-use aegis::{sandbox, window};
+use aegis::{sandbox, update, window};
 
 fn folder(variable: &str) -> Result<PathBuf, String> {
     std::env::var_os(variable)
@@ -20,6 +22,11 @@ fn folder(variable: &str) -> Result<PathBuf, String> {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn MessageBoxW(owner: *mut c_void, text: *const u16, title: *const u16, kind: u32) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn AttachConsole(process: u32) -> i32;
 }
 
 const TOR_WARNING: &str = "Research (Tor) hides your IP address from websites. It hides which websites you visit from your network.
@@ -86,6 +93,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     let base = folder("LOCALAPPDATA")?.join("Aegis").join("browser");
     cell::remove_leftovers(&base);
+    // Fails while an installer is still running. The next start tries again.
+    let _ = std::fs::remove_dir_all(update::folder(&base));
     let cell = cell::as_spelled(cell, &base);
     let profile = cell
         .open(&base)
@@ -101,6 +110,9 @@ fn main() -> ExitCode {
     if let Some(code) = sandbox::page_process(servo::run_content_process) {
         return code;
     }
+    const PARENT: u32 = u32::MAX;
+    // SAFETY: no pointers. Shows messages in the console Aegis was started from, if any.
+    unsafe { AttachConsole(PARENT) };
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
