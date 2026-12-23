@@ -1591,14 +1591,19 @@ fn passwords_are_watched(dir: &Path) {
     );
 
     // The raised site now needs a yes, though one sign did not stop it before.
-    let before = server.requests().len();
     b.engine
         .navigate(&b.tab, server.url("plain.test", "/again"));
     let (warning, rules) = b.warning();
     assert!(!warning.open);
     assert_eq!(rules, ["address.unencrypted", "address.port"]);
     b.settle();
-    assert_eq!(server.requests().len(), before);
+    // The first page's icon may arrive late; nothing else was asked for.
+    for request in server.requests() {
+        assert!(
+            request.starts_with("GET / ") || request.starts_with("GET /favicon.ico "),
+            "{request}"
+        );
+    }
     // Other sites are not affected.
     b.engine.navigate(&b.tab, server.url("other.test", "/"));
     b.wait("the other site", |b| {
