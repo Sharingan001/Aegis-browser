@@ -18,7 +18,8 @@ jobs:
   windows:
     # Not windows-latest: its C++ headers need a newer Clang than it has.
     runs-on: windows-2022
-    timeout-minutes: 240
+    # Only a run that has to compile the engine comes near this.
+    timeout-minutes: 90
     env:
       # A short path: the engine's build files exceed Windows' limit otherwise.
       CARGO_TARGET_DIR: C:\t
@@ -53,7 +54,10 @@ jobs:
             C:\t
           key: ${{ env.CACHE }}-${{ steps.clippy.outcome }}
       - name: Unit tests
-        run: cargo test --release --locked --features angle --lib 2>&1 | Tee-Object log.txt
+        run: |
+          cargo test --release --locked --features angle --lib 2>&1 | Tee-Object log.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --release --locked -p ipc-channel --lib 2>&1 | Tee-Object log.txt
       - name: Rules in the running engine
         run: |
           # Lets the sandboxed page processes load ANGLE, which releases do not have.
