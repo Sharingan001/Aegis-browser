@@ -47,6 +47,10 @@ windows-sys = { version = "0.61", features = [
 webpki-roots = "1"
 winit = "0.30.13"
 
+[features]
+# Draws without a graphics card's driver, for computers such as GitHub's. Needs LLVM.
+angle = ["servo/no-wgl"]
+
 [dev-dependencies]
 hyper = { version = "1", features = ["http2", "server"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

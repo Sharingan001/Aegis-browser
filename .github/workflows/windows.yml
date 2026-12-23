@@ -29,9 +29,18 @@ jobs:
             ~/.cargo/registry
             C:\t
           key: servo-${{ hashFiles('Cargo.lock') }}
-      - run: cargo build --release --locked --all-targets
-      - run: cargo clippy --release --locked --all-targets -- -D warnings
+      # GitHub's machines have no graphics driver the engine can use, so it is built
+      # with ANGLE, which can draw in software. Releases use Windows' own OpenGL.
+      - run: cargo build --release --locked --all-targets --features angle
+      - run: cargo clippy --release --locked --all-targets --features angle -- -D warnings
       - name: Unit tests
-        run: cargo test --release --locked --lib
+        run: cargo test --release --locked --features angle --lib
       - name: Rules in the running engine
-        run: cargo test --release --locked --test live
+        run: |
+          Get-ChildItem C:\t\release\build -Recurse -Include libEGL.dll, libGLESv2.dll | Copy-Item -Destination C:\t\release\deps
+          cargo test --release --locked --features angle --test live | Tee-Object live.txt
+          if ($LASTEXITCODE -ne 0) {
+            # Shown on the run's page, which can be read without signing in.
+            echo "::error::$((Select-String live.txt -Pattern 'FAILED|panicked|result' -Context 0,3 | Select-Object -First 8 | Out-String) -replace '\r?\n', '%0A')"
+            exit 1
+          }

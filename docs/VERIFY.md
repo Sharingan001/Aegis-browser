@@ -27,6 +27,10 @@ version is in the Git history.
   `main.rs` removes it, and `HOST_FILE`.
 - Quad9 refuses HTTP/1.1 (error 505, seen 2026-12-23), so the relay uses HTTP/2.
 
+- Servo's default Windows graphics needs `WGL_NV_DX_interop`, which only real graphics
+  drivers offer (`surfman` 0.14.0). GitHub's build uses the `angle` feature instead, so
+  it does not test the graphics path users get.
+
 ## Open
 
 | Item | Why it matters | Phase |
