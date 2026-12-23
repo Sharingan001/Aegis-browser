@@ -1,0 +1,33 @@
+[package]
+name = "aegis-setup"
+# The version users see is the browser's, from ../Cargo.toml.
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+# Apart from the browser, because it is linked differently (.cargo/config.toml).
+[workspace]
+
+[dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+zstd = "0.14"
+
+[build-dependencies]
+zstd = "0.14"
+
+[dev-dependencies]
+serde_json = "1"
+
+[profile.release]
+strip = true
+
+# Packing the browser takes minutes otherwise.
+[profile.release.build-override]
+opt-level = 3

@@ -1,0 +1,3 @@
+# The installer brings the C++ runtime to computers without it, so it cannot need it itself.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -27,6 +27,7 @@ version was removed (D-029).
 | Our `ipc-channel` refuses handles a page does not have, and too long shared memory | `cargo test -p ipc-channel --lib` |
 | `load_web_resource` sees every page, redirects and new tabs included, before its name is looked up, and status 204 keeps the page that is open and lets the tab go on | `link_guard_stops_*`, `link_guard_follows_every_way_in`, `link_guard_lets_the_user_go_on`; redirects need our changed `servo-net` |
 | `EmbedderControl::InputMethod` reports a password field that gets the keyboard | `passwords_are_watched` |
+| The sandboxed page process loads the C++ runtime from Aegis' folder only with the right the installer sets; otherwise it takes the copy in System32, if there is one | By hand, by listing the files of the process; `setup/tests/install.rs` checks the right |
 | Everything a page copies passes `ClipboardDelegate::set_text` | `clipboard_commands_are_held` tests the copy event; the other ways were read in the source |
 
 ## Read in the source, not tested
@@ -62,6 +63,7 @@ version was removed (D-029).
 | Tor lost while a page is open | The relay has no other route, and starting without Tor is tested, but not losing it midway | 4 |
 | No unencrypted DNS on the wire | Read from Servo's source and tested with a trap name; not measured with a network capture, which needs administrator rights | 4 |
 | A message the browser sends itself, on a channel that then moves to a page | The page could not fetch handles in it and would stop loading. Not seen in any test | 5 |
+| Installing on a Windows that never had the C++ runtime | Only shown by the files that are loaded. This computer and GitHub's both have the runtime | 7 |
 | The sandbox on Windows 10 | Only Windows 11 was tried | 7 |
 | Clearing one site's IndexedDB | Servo 0.9.0 offers no way. It is off now | 5 |
 | False alarms of Link Guard on whole addresses, free hosting and page texts | The measured ordinary addresses are front pages only (D-036) | 7 |

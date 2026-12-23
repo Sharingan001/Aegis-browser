@@ -1013,3 +1013,20 @@ this question does not have to recognise it.
 **Cost:** one question for each site with a password, honest ones included. People may get used to
 clicking "Go on". **Alternative:** asking only on sites never visited (passed too easily, see above).
 **Tests:** `the_first_password_is_always_asked_about`, `a_password_raises_what_was_found_before`.
+
+## D-039 — 2026-12-24 — Installer, signed updates and where the key is kept
+
+**Decision (owner):** the update key is kept in GitHub's secrets, releases appear as public previews
+once every test passes, and security problems are reported through GitHub.
+
+- **Installer:** a small Rust program of our own in `setup/`. Tools such as Inno Setup or WiX would
+  be another download, and its work is seven files, a shortcut and a list entry.
+- **Update:** the same installer, so there is one way onto the computer. Ed25519, checked with
+  `aws-lc-rs`, covers the version and the SHA-256 of the installer.
+- **No automatic check** unless the user turns it on, because it tells GitHub when Aegis is used.
+- **Releasing** means raising the version in `Cargo.toml` on `main`. The engine is then compiled
+  without ANGLE. The key is used in a job of its own that runs no library code.
+
+**Cost of the key's place:** whoever takes over the GitHub account can sign updates. Keeping it only
+on the owner's computer was recommended and would prevent that. If the key is lost, installed copies
+refuse every later update, and users must install by hand.

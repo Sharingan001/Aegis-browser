@@ -4,7 +4,8 @@
 
 **Do not file a public GitHub issue for security vulnerabilities.**
 
-Please send a report to: [TO BE FILLED — set up a security contact before any public release]
+Report it privately on GitHub:
+https://github.com/Sharingan001/Aegis-browser/security/advisories/new
 
 Include:
 - A description of the vulnerability and the component affected
@@ -12,7 +13,7 @@ Include:
 - The potential impact and affected versions
 - Whether you would like to be credited in the advisory
 
-## Response targets (to be confirmed before first public release)
+## Response targets
 
 | Timeframe | Target |
 |---|---|
@@ -29,8 +30,8 @@ https://github.com/servo/servo/security).
 ## Upstream security releases
 
 Aegis is pinned to one Servo version, given in `Cargo.toml`. A new version is adopted
-after every check in `docs/VERIFY.md` passes against it. There are no releases yet, so
-there are no security updates yet either.
+after every check in `docs/VERIFY.md` passes against it. Security updates are new releases; only the newest
+one is supported. In Aegis, "Check for Updates" finds them.
 
 ## Limits
 

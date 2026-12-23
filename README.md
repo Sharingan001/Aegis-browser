@@ -51,6 +51,13 @@ in a Windows sandbox, but nobody outside the project has reviewed it.
   common tricks, not which sites are fraudulent.
 - Servo is young: some sites look wrong or do not work, and video does not play.
 
+## Install
+
+Previews are under [Releases](https://github.com/Sharingan001/Aegis-browser/releases):
+download `aegis-setup.exe` and open it. Windows warns about an unknown publisher, because the project has
+no code signing certificate. It needs no administrator rights. Aegis checks for updates only when
+you ask it to, and accepts only signed ones.
+
 ## Build and run
 
 You need [Rust](https://rustup.rs) and the Visual Studio C++ build tools. The first
@@ -83,6 +90,7 @@ when named: `cargo test --release --test live -- real_tor`.
 |---|---|
 | `src/` | The browser |
 | `tests/live.rs` | Tests against the running engine |
+| `setup/` | The installer, the license collector and the release scripts |
 | `vendor/` | Three changed libraries (decisions D-031, D-032 and D-035) |
 | `docs/` | Phases, decisions, open checks, protocols and the full design (`docs/spec/`) |
 | `branding/` | Logo, icons and colors |

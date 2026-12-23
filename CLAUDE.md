@@ -51,6 +51,10 @@ are checked against this version. Re-run every check before changing it.
   A Cell is `"standard+Name"`, a disposable one `standard~` (D-034).
 - Checks: `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`,
   `cargo test --release`.
+- Installer: `setup\make.ps1 -Browser <aegis.exe> -Target <short folder>` builds and tests it. `setup/` is a
+  crate of its own: run fmt and clippy there too.
+- Release: raise the version in Cargo.toml (and `Cargo.lock`) on `main`. GitHub then builds, signs and
+  publishes it (D-039). Never commit, print or read the private update key.
 - Tests use servers on this computer only, except `real_tor`, which runs only when named.
 - `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032) and `vendor/servo-net` (D-035)
   are changed copies. Check them when updating Servo or Arti. Test the second with `cargo test -p ipc-channel --lib`.

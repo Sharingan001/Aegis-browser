@@ -4,20 +4,22 @@ An engineering summary, not legal advice.
 
 | Part | License | Notes |
 |---|---|---|
-| Aegis (`src/`, `tests/`, `docs/`, `branding/`) | MPL 2.0 | |
+| Aegis (`src/`, `setup/`, `tests/`, `docs/`, `branding/`) | MPL 2.0 | Text in `LICENSE` |
 | Servo 0.9.0 | MPL 2.0 | Used as a library. One line of `servo-net` is changed (D-035); its source is in `vendor/` |
 | SpiderMonkey (Servo's JavaScript engine) | MPL 2.0 | Made by Mozilla, used unmodified |
 | Arti 0.49.0 (Tor) | MIT or Apache 2.0 | Made by the Tor Project, used unmodified |
 | `derive_more` 2.1.1 (`vendor/`) | MIT | One feature changed (D-031); its license is in the folder |
 | `ipc-channel` 0.23.2 (`vendor/`) | MIT or Apache 2.0 | Made by the Servo project, changed for the sandbox (D-032); its licenses are in the folder |
-| Other Rust libraries | Listed by `cargo metadata` | Mostly MIT and Apache 2.0; not reviewed one by one |
+| Other Rust libraries | Listed in `LICENSES.txt` | Mostly MIT and Apache 2.0; not reviewed one by one |
+| Microsoft's C++ runtime (three files, installer only) | Visual Studio license terms | Copied from the Visual Studio that built Aegis |
 
-## Before a public release (phase 7)
+## In a release
 
-- Add the license text and the notices of every library to the installer.
-- Say where the source of the MPL parts can be downloaded. Changing an MPL file means
-  publishing that file.
-- Have a lawyer review encryption export rules and any video formats added later.
+- `setup/examples/licenses.rs` writes `LICENSES.txt`: every library with its version, license, source
+  address and license text. It stops the release if a text is missing. About 150 libraries name
+  a license without including its text; for them it adds the standard text and their authors.
+- `LICENSES.txt` also says where the source is. Changing an MPL file means publishing that file.
+- **Not done:** have a lawyer review encryption export rules and any video formats added later.
 
 ## Names
 

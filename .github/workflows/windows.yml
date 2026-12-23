@@ -26,6 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --check
+      - run: cargo fmt --check
+        working-directory: setup
       # Cargo rebuilds the engine when these files look newer than the last build.
       - run: |
           Get-ChildItem vendor -Recurse -File | ForEach-Object { $_.LastWriteTime = '2020-01-01' }
@@ -64,6 +66,8 @@ jobs:
           icacls C:\t\release\deps /grant '*S-1-15-2-1:(OI)(CI)RX' /Q
           Get-ChildItem C:\t\release\build -Recurse -Include libEGL.dll, libGLESv2.dll | Copy-Item -Destination C:\t\release\deps
           cargo test --release --locked --features angle --test live 2>&1 | Tee-Object log.txt
+      - run: cargo clippy --release --locked --all-targets -- -D warnings 2>&1 | Tee-Object ../log.txt
+        working-directory: setup
       # Shown on the run's page, which can be read without signing in.
       - name: What failed
         if: failure()
@@ -71,3 +75,74 @@ jobs:
           $found = Select-String log.txt -Pattern '^error|error( [A-Z]+\d+)?:|FAILED|panicked|result:' -Context 1,4 | Select-Object -First 12 | Out-String -Width 400
           if ($found.Length -gt 3500) { $found = $found.Substring(0, 3500) }
           echo "::error::$($found -replace '%', '%25' -replace '\r?\n', '%0A')"
+
+  # Only when Cargo.toml has a version that is not released yet. This compiles the
+  # engine again, because releases draw with Windows' own OpenGL.
+  installer:
+    needs: windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      CARGO_TARGET_DIR: C:\t
+    outputs:
+      version: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          $version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $released = git ls-remote --tags origin "refs/tags/v$version"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($released) { echo "$version is released" } else { "new=$version" >> $env:GITHUB_OUTPUT }
+          Get-ChildItem vendor -Recurse -File | ForEach-Object { $_.LastWriteTime = '2020-01-01' }
+          "CACHE=release-2022-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**') }}" >> $env:GITHUB_ENV
+      - uses: actions/cache/restore@v4
+        id: cache
+        if: steps.version.outputs.new
+        with:
+          path: |
+            ~/.cargo/registry
+            C:\t
+          key: ${{ env.CACHE }}-success
+          restore-keys: |
+            ${{ env.CACHE }}-
+            release-2022-
+            servo-2022-
+      - run: cargo build --release --locked
+        id: build
+        if: steps.version.outputs.new
+      - uses: actions/cache/save@v4
+        if: always() && steps.version.outputs.new && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            C:\t
+          key: ${{ env.CACHE }}-${{ steps.build.outcome }}
+      - run: setup\make.ps1 -Browser C:\t\release\aegis.exe -Target C:\s
+        if: steps.version.outputs.new
+      - uses: actions/upload-artifact@v4
+        if: steps.version.outputs.new
+        with:
+          name: installer
+          path: C:\s\release\aegis-setup.exe
+          if-no-files-found: error
+
+  # Apart from the build, so that no library's build code runs beside the signing key.
+  publish:
+    needs: installer
+    if: needs.installer.outputs.version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+      - run: bash setup/publish.sh
+        env:
+          KEY: ${{ secrets.AEGIS_UPDATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.installer.outputs.version }}

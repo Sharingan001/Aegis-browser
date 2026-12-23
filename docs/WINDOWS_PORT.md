@@ -32,7 +32,7 @@ removed in phase 3 (decision D-026) and from the Git history in phase 4 (D-029).
 | **4. Network** (done) | Encrypted DNS; Tor with fail-closed start and stop | Leak tests pass with real Tor |
 | **5. Isolation** (done) | Page code in a Windows sandbox; Cells; disposable profiles | A page process cannot read the user's files; no data crosses Cells |
 | **6. Link Guard and Trust Ledger** (done) | Phishing checks and explained decisions | Each rule is tested; false positives are measured |
-| **7. Release** | Installer, signed updates, license file | Clean-machine install works; outside security review is done |
+| **7. Release** (started) | Installer, signed updates, license file | Clean-machine install works; outside security review is done |
 
 ## What phase 2 enforces
 
@@ -237,6 +237,28 @@ improved with one half of the lists. These are the results on the other half:
 - Fake windows, OAuth and device-code tricks, passkeys and full-screen tricks are not looked
   for. There is no online list of known fraud.
 
+## What phase 7 adds
+
+The review from outside the project is still missing, so releases are marked as previews.
+
+- **The installer** (`setup/`) works for one Windows account and needs no administrator rights. It
+  brings Microsoft's C++ runtime, which a clean Windows does not have, and lets sandboxed programs
+  read Aegis' own files, or no page could load that runtime. It refuses to replace a running Aegis.
+- **Removing Aegis** deletes only the files the installer wrote. Your Cells, cookies and logs are
+  deleted only if you say so. The uninstaller itself stays in Windows' temporary files.
+- **Updates** are looked for when you choose "Check for Updates", or each time a window opens if you
+  turn that on for its Cell. Then GitHub sees your IP address and the time. In Research (Tor) the
+  request goes through Tor.
+- **An update is used only if** its version is newer, that version and the installer's SHA-256 are
+  signed with the project's key, and the installer matches. Whoever controls the download page can
+  hold an update back, but not change it or pass off an old release as new.
+- The signing key is in GitHub's secrets (D-039). Whoever takes over the GitHub account can use it.
+
+| Checked by | What |
+|---|---|
+| `setup/tests/install.rs` | Installing, refusing while Aegis runs, updating, removing, on the files of the release |
+| `updates_must_be_signed` | Other key, changed fingerprint, old version, changed installer, nothing asked without the user |
+
 ## Compared with the design
 
 Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13; Part 7 again in phase 6). The phases here are the
@@ -258,7 +280,9 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 | Link Guard: known-fraud lists, sign-in and window tricks, other languages | Not built |
 | Trust Ledger | Done, with one effect: a raised site is asked about at any sign. Raising a whole site to S2 or S3 is not possible, because the engine has these settings for the whole window |
 | Watching what scripts do (tripwires) | Not built |
-| Signed updates, outside review | Phase 7 |
+| Signed updates | Done |
+| Published hashes, list of every library with its version and license | Done: `update.json` and `LICENSES.txt` |
+| Outside review, builds that others can reproduce exactly | Not done |
 
 ## Known limits
 
@@ -279,6 +303,8 @@ Windows ones; the roadmap in Part 13 numbers them differently.
   which "Back" can reach.
 - "Encrypted to" names the site of the address, also on an error page that connected to nothing.
 - Continuing past a caution on a stopped form keeps what you typed, but you must send it again.
+- **The installer has no code signing certificate**, so Windows warns about an unknown publisher.
+- Windows does not offer Aegis as the default browser yet.
 - Pages can cause at most 20 log entries a minute; the log says when some were skipped.
 - **Research (Tor) is not Tor Browser.** It hides the IP address, but sites can tell this
   browser from others and may recognise it again. A tracker used by two sites sees the
