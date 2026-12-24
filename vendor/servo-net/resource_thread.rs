@@ -441,6 +441,8 @@ impl ResourceChannelManager {
                 }
             },
             CoreResourceMsg::DeleteCookiesForSites(sites, sender) => {
+                // Aegis patch 3: whoever clears a site is signed out of it.
+                http_state.auth_cache.write().entries.clear();
                 http_state
                     .cookie_jar
                     .write()
@@ -573,6 +575,7 @@ impl ResourceChannelManager {
                     ));
             },
             CoreResourceMsg::EmbedderClearCookies(operation_id) => {
+                http_state.auth_cache.write().entries.clear();
                 http_state.cookie_jar.write().clear_storage(None);
                 http_state
                     .embedder_proxy

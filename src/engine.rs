@@ -280,6 +280,13 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     prefs
 }
 
+/// The address without a name and password in it, for everything that shows or keeps it.
+pub fn without_password(mut url: Url) -> Url {
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url
+}
+
 /// The site an address belongs to (`example.co.uk`), or its host for IP
 /// addresses and single names.
 pub fn site_of(url: &Url) -> Option<String> {

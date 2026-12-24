@@ -9,6 +9,8 @@ use serde::Deserialize;
 use servo::{ConsoleLogLevel, JSValue, WebResourceRequest, WebViewId};
 use url::Url;
 
+use crate::engine::without_password;
+
 use crate::profile::now;
 
 const MAX_ENTRIES: usize = 500;
@@ -105,9 +107,7 @@ impl Diagnostics {
 
 /// The address without passwords, and without values that could sign somebody in.
 pub fn redacted_url(url: &Url) -> String {
-    let mut shown = url.clone();
-    let _ = shown.set_username("");
-    let _ = shown.set_password(None);
+    let mut shown = without_password(url.clone());
     if matches!(url.scheme(), "data" | "blob") {
         return format!("{}: ({} characters)", url.scheme(), url.as_str().len());
     }

@@ -157,7 +157,7 @@ impl Default for Settings {
             forget_on_close: false,
             https_only: false,
             plain_scripts: false,
-            notice_seconds: 0,
+            notice_seconds: 10,
             downloads_dir: None,
             developer: false,
             shortcuts: BTreeMap::new(),

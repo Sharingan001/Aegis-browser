@@ -705,7 +705,7 @@ impl Browser {
         let own = self.tab().and_then(Tab::page);
         let url = self
             .tab()
-            .and_then(|t| t.view.url())
+            .and_then(Tab::url)
             .filter(|u| is_site(u) && own.is_none());
         match (action, url) {
             (Action::NewTab, _) => self.new_tab(),

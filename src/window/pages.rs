@@ -1353,10 +1353,10 @@ impl View<'_> {
                     }
                 }
                 let chosen = page.selected.len();
-                let delete = if chosen > 0 {
-                    format!("Delete {chosen} visit(s)")
-                } else {
-                    "Delete".into()
+                let delete = match chosen {
+                    0 => "Delete".into(),
+                    1 => "Delete 1 visit".into(),
+                    _ => format!("Delete {chosen} visits"),
                 };
                 let typing = ui.ctx().text_edit_focused();
                 let key = !typing && ui.input(|i| i.key_pressed(EguiKey::Delete));
@@ -1485,8 +1485,10 @@ impl View<'_> {
                         for (name, text) in [("Title", &mut *title), ("Address", &mut *address)] {
                             let label = ui.label(name);
                             let width = (ui.available_width() - 20.0).clamp(160.0, 560.0);
-                            ui.add(TextEdit::singleline(text).desired_width(width))
-                                .labelled_by(label.id);
+                            let field = TextEdit::singleline(text)
+                                .margin(Margin::symmetric(8, 6))
+                                .desired_width(width);
+                            ui.add(field).labelled_by(label.id);
                             ui.end_row();
                         }
                     });

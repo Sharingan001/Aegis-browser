@@ -1764,23 +1764,18 @@ async fn http_network_or_cache_fetch(
                 return response;
             };
 
-            if let Err(err) = request
-                .current_url_mut()
-                .set_username(&credentials.username)
-            {
-                error!("error setting username for url: {:?}", err);
-                return response;
+            // Aegis patch 3: upstream writes the name and password into the address of
+            // the page, from where they reach scripts, the address bar and the history.
+            // The entry is used by the fetch below and by later ones to this origin.
+            let origin = request.current_url().origin();
+            let entry = AuthCacheEntry {
+                user_name: credentials.username,
+                password: credentials.password,
             };
-
-            if let Err(err) = request
-                .current_url_mut()
-                .set_password(Some(&credentials.password))
-            {
-                error!("error setting password for url: {:?}", err);
-                return response;
-            };
+            let mut auth_cache = context.state.auth_cache.write();
+            let key = origin.ascii_serialization().into_owned();
+            auth_cache.entries.insert(key, entry);
         }
-
         // Make sure this is set to None,
         // since we're about to start a new `http_network_or_cache_fetch`.
         *done_chan = None;

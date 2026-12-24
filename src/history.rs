@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::engine::without_password;
+
 use crate::bookmarks::Bookmark;
 use crate::system;
 
@@ -75,10 +77,7 @@ pub struct Found {
 impl History {
     /// Notes a page. Coming back to the newest one, such as by reloading it, is no new visit.
     pub fn add(&mut self, url: &Url, time: u64) {
-        let mut url = url.clone();
-        // A password in an address must not reach the disk.
-        let _ = url.set_username("");
-        let _ = url.set_password(None);
+        let url = without_password(url.clone());
         if !matches!(url.scheme(), "http" | "https") || url.as_str().len() > MAX_ADDRESS {
             return;
         }

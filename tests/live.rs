@@ -2378,8 +2378,28 @@ fn sites_can_ask_for_a_sign_in(dir: &Path) {
     b.wait("the question", |b| !b.sign_ins.is_empty());
     b.sign_ins
         .remove(0)
+        .authenticate("me".into(), "wrong".into());
+    b.wait("the question again", |b| !b.sign_ins.is_empty());
+    b.sign_ins
+        .remove(0)
         .authenticate("me".into(), "OPENSESAME".into());
     b.wait_title("inside");
+    // The page and its scripts do not see the password in the address.
+    let address = server.url("127.0.0.1", "/b").to_string();
+    assert_eq!(b.tab.url().unwrap().as_str(), address);
+    assert_eq!(b.js("location.href"), JSValue::String(address));
+    // The next page of the site does not ask again.
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/c"));
+    b.wait("the next page", |b| {
+        b.tab.url().is_some_and(|u| u.path() == "/c")
+            && b.tab.page_title().as_deref() == Some("inside")
+    });
+    assert!(b.sign_ins.is_empty());
+    // Clearing the site signs out of it.
+    b.engine.sweep(&["127.0.0.1".into()]);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/d"));
+    b.wait("the question after clearing", |b| !b.sign_ins.is_empty());
+    b.sign_ins.clear();
     b.close();
     for file in walk(dir) {
         let content = fs::read(&file).unwrap_or_default();

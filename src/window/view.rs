@@ -613,6 +613,8 @@ impl View<'_> {
             let highest = ui.ctx().content_rect().height() - 100.0;
             egui::ScrollArea::vertical()
                 .max_height(highest)
+                // Or it keeps the height of its first frame.
+                .min_scrolled_height(highest)
                 .show(ui, |ui| self.main_menu_rows(ui));
         });
     }
@@ -651,7 +653,7 @@ impl View<'_> {
             }
             if group.contains(&Action::Find) {
                 ui.horizontal(|ui| {
-                    ui.add_space(12.0);
+                    ui.add_space(4.0);
                     ui.label("Zoom");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         for (text, action) in [
@@ -1131,8 +1133,10 @@ impl View<'_> {
                     } else {
                         heights.map(|h| h + 12.0).sum()
                     };
+                    // Their headings stand side by side, however long each list is.
+                    let beside = Layout::left_to_right(Align::Min).with_main_wrap(true);
                     ui.allocate_ui(vec2(wide, height), |ui| {
-                        ui.horizontal_wrapped(|ui| {
+                        ui.with_layout(beside, |ui| {
                             for (title, action, rows) in &lists {
                                 let size = vec2(width, 0.0);
                                 ui.allocate_ui_with_layout(
@@ -1261,8 +1265,8 @@ impl View<'_> {
     pub fn download_line(&mut self, ui: &mut Ui, record: &Record, in_bar: bool) {
         ui.push_id(("download", record.id), |ui| {
             // As high as its text, not as the space that is left.
-            let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
-            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Min), |ui| {
+            let size = vec2(ui.available_width(), ui.spacing().interact_size.y.max(38.0));
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                 let running = record.state == State::Running;
                 if !running {
                     let (sign, name) = if in_bar {

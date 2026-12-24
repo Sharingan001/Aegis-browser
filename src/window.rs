@@ -30,7 +30,7 @@ use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowId};
 use crate::audit::Entry;
 use crate::bookmarks::Bookmark;
 use crate::cell::Cell;
-use crate::engine::{Config, Engine, Event, Warning, parse_address, site_of};
+use crate::engine::{Config, Engine, Event, Warning, parse_address, site_of, without_password};
 use crate::handoff::Outcome;
 use crate::history::{Found, Suggestion, suggest};
 use crate::ledger::{Change, Site};
@@ -171,12 +171,17 @@ impl Tab {
             .or_else(|| self.address())
     }
 
+    /// What the engine says it shows.
+    fn url(&self) -> Option<Url> {
+        self.view.url().map(without_password)
+    }
+
     /// The address of the site, if there is one.
     fn address(&self) -> Option<String> {
         if let Some(last) = &self.sleeping {
             return Some(last.url.clone());
         }
-        let url = self.view.url()?;
+        let url = self.url()?;
         matches!(url.scheme(), "http" | "https").then(|| url.into())
     }
 }
@@ -1288,7 +1293,7 @@ impl Browser {
             let title = page.title().map(str::to_lowercase);
             return title.map_or(String::new(), |t| format!("aegis://{t}"));
         }
-        let url = tab.view.url().map(String::from);
+        let url = tab.url().map(String::from);
         url.filter(|u| u != "about:blank").unwrap_or_default()
     }
 

@@ -477,7 +477,7 @@ impl View<'_> {
             } => {
                 ui.heading("Restore this backup?");
                 ui.label(format!(
-                    "All settings of this window are replaced, and {} bookmark(s) are added.",
+                    "All settings of this window are replaced. Bookmarks to add: {}.",
                     bookmarks.len()
                 ));
                 if !changes.is_empty() {
@@ -524,14 +524,16 @@ impl View<'_> {
                 let mut entered = false;
                 egui::Grid::new("sign in").num_columns(2).show(ui, |ui| {
                     let label = ui.label("Name");
-                    ui.add(TextEdit::singleline(user).desired_width(260.0))
-                        .labelled_by(label.id);
+                    let margin = egui::Margin::symmetric(8, 6);
+                    let field = TextEdit::singleline(user).margin(margin);
+                    ui.add(field.desired_width(260.0)).labelled_by(label.id);
                     ui.end_row();
                     let label = ui.label("Password");
                     let field = ui
                         .add(
                             TextEdit::singleline(password)
                                 .password(true)
+                                .margin(margin)
                                 .desired_width(260.0),
                         )
                         .labelled_by(label.id);

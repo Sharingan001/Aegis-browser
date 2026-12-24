@@ -285,6 +285,18 @@ impl Browser {
                     }
                     Err(e) => self.pages.capture_error = Some(e),
                 }
+            } else if !matches!(
+                key.logical_key,
+                WinitKey::Named(
+                    WinitNamedKey::Control
+                        | WinitNamedKey::Shift
+                        | WinitNamedKey::Alt
+                        | WinitNamedKey::AltGraph
+                        | WinitNamedKey::Super
+                )
+            ) {
+                let e = "Hold Ctrl or Alt with this key, or use F1 to F12.";
+                self.pages.capture_error = Some(e.into());
             }
             return true;
         }
