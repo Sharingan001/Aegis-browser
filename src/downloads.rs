@@ -4,9 +4,12 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use http::HeaderMap;
 use percent_encoding::percent_decode_str;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
@@ -296,8 +299,92 @@ pub struct Saved {
     pub report: Report,
 }
 
+/// How far a download has come. The window reads it while a worker writes it.
+#[derive(Default)]
+pub struct Progress {
+    pub done: AtomicU64,
+    /// Zero when the server does not say.
+    pub total: AtomicU64,
+    cancelled: AtomicBool,
+    partial: Mutex<Option<PathBuf>>,
+}
+
+impl Progress {
+    /// Stops the download and removes what was saved of it.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        // The worker may still wait for the server, and does not live on when Aegis closes.
+        if let Ok(partial) = self.partial.lock()
+            && let Some(path) = &*partial
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum State {
+    Running,
+    Saved,
+    /// Something about the file is suspicious, and it waits for the user.
+    Held,
+    Failed(String),
+}
+
+/// A line in the list of downloads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub id: usize,
+    pub url: String,
+    pub name: String,
+    /// Empty until the file is complete.
+    pub path: PathBuf,
+    /// Seconds since 1970.
+    pub time: u64,
+    pub size: u64,
+    pub sha256: String,
+    pub flags: Vec<String>,
+    pub state: State,
+}
+
+impl Record {
+    pub fn new(id: usize, url: &Url, time: u64) -> Self {
+        Self {
+            id,
+            url: url.to_string(),
+            name: suggested_name(url, &HeaderMap::new()),
+            path: PathBuf::new(),
+            time,
+            size: 0,
+            sha256: String::new(),
+            flags: Vec::new(),
+            state: State::Running,
+        }
+    }
+
+    pub fn finish(&mut self, result: &Result<Saved, String>) {
+        match result {
+            Ok(saved) => {
+                self.path.clone_from(&saved.path);
+                if let Some(name) = saved.path.file_name() {
+                    self.name = name.to_string_lossy().into_owned();
+                }
+                self.size = saved.report.size;
+                self.sha256.clone_from(&saved.report.sha256);
+                self.flags.clone_from(&saved.report.flags);
+                self.state = if saved.quarantined {
+                    State::Held
+                } else {
+                    State::Saved
+                };
+            }
+            Err(e) => self.state = State::Failed(e.clone()),
+        }
+    }
+}
+
 /// Downloads into `dir`, inspecting on the way. Runs on a worker thread.
-pub fn download(fetch: Fetch, dir: &Path) -> Result<Saved, String> {
+pub fn download(fetch: Fetch, dir: &Path, progress: &Progress) -> Result<Saved, String> {
     let (url, response) = fetch.send()?;
     if !response.status().is_success() {
         return Err(format!("The server answered {}.", response.status()));
@@ -307,11 +394,24 @@ pub fn download(fetch: Fetch, dir: &Path) -> Result<Saved, String> {
         .headers()
         .get("content-length")
         .and_then(|v| v.to_str().ok()?.parse().ok());
-    save(&name, length, response.into_body().into_reader(), dir)
-        .map_err(|e| format!("Could not save the file: {e}"))
+    let body = response.into_body().into_reader();
+    save(&name, length, body, dir, progress).map_err(|e| {
+        if progress.cancelled.load(Ordering::Relaxed) {
+            "Cancelled.".into()
+        } else {
+            format!("Could not save the file: {e}")
+        }
+    })
 }
 
-fn save(name: &str, length: Option<u64>, mut body: impl Read, dir: &Path) -> io::Result<Saved> {
+fn save(
+    name: &str,
+    length: Option<u64>,
+    mut body: impl Read,
+    dir: &Path,
+    progress: &Progress,
+) -> io::Result<Saved> {
+    progress.total.store(length.unwrap_or(0), Ordering::Relaxed);
     fs::create_dir_all(dir)?;
     let target = free_path(dir, &disk_name(name));
     let partial = with_suffix(&target, "aegis-part");
@@ -319,7 +419,15 @@ fn save(name: &str, length: Option<u64>, mut body: impl Read, dir: &Path) -> io:
         .write(true)
         .create_new(true)
         .open(&partial)?;
-    let result = write_checked(name, length, &mut body, file, &partial).and_then(|report| {
+    let show = |path: Option<&PathBuf>| {
+        if let Ok(mut partial) = progress.partial.lock() {
+            *partial = path.cloned();
+        }
+    };
+    show(Some(&partial));
+    let written = write_checked(name, length, &mut body, file, &partial, progress);
+    show(None);
+    let result = written.and_then(|report| {
         let quarantined = report.level > Level::Low;
         let path = if quarantined {
             with_suffix(&target, "quarantine")
@@ -345,6 +453,7 @@ fn write_checked(
     body: &mut impl Read,
     mut file: File,
     path: &Path,
+    progress: &Progress,
 ) -> io::Result<Report> {
     // Windows then warns before opening it, as for any file from the internet.
     let marked = fs::write(with_stream(path), "[ZoneTransfer]\r\nZoneId=3\r\n").is_ok();
@@ -353,6 +462,9 @@ fn write_checked(
     let mut start = Vec::new();
     let mut buffer = vec![0; 64 * 1024];
     loop {
+        if progress.cancelled.load(Ordering::Relaxed) {
+            return Err(ErrorKind::Interrupted.into());
+        }
         let read = match body.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => read,
@@ -366,6 +478,7 @@ fn write_checked(
         hash.update(chunk);
         file.write_all(chunk)?;
         size += read as u64;
+        progress.done.store(size, Ordering::Relaxed);
     }
     if length.is_some_and(|expected| size < expected) {
         return Err(io::Error::new(
@@ -463,9 +576,26 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_download_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let progress = Progress::default();
+        progress.cancel();
+        let result = save("a.zip", Some(9), &b"PK\x03\x04"[..], dir.path(), &progress);
+        assert!(result.is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn saves_marks_quarantines_and_releases() {
         let dir = tempfile::tempdir().unwrap();
-        let clean = save("a.pdf", Some(5), &b"%PDF-"[..], dir.path()).unwrap();
+        let clean = save(
+            "a.pdf",
+            Some(5),
+            &b"%PDF-"[..],
+            dir.path(),
+            &Progress::default(),
+        )
+        .unwrap();
         assert!(!clean.quarantined);
         assert_eq!(clean.path, dir.path().join("a.pdf"));
         assert_eq!(
@@ -478,11 +608,26 @@ mod tests {
         let mark = fs::read_to_string(with_stream(&clean.path)).unwrap();
         assert!(mark.contains("ZoneId=3"));
         assert_eq!(
-            save("a.pdf", None, &b"%PDF-"[..], dir.path()).unwrap().path,
+            save(
+                "a.pdf",
+                None,
+                &b"%PDF-"[..],
+                dir.path(),
+                &Progress::default()
+            )
+            .unwrap()
+            .path,
             dir.path().join("a (1).pdf")
         );
 
-        let bad = save("b.pdf.exe", None, &b"MZ"[..], dir.path()).unwrap();
+        let bad = save(
+            "b.pdf.exe",
+            None,
+            &b"MZ"[..],
+            dir.path(),
+            &Progress::default(),
+        )
+        .unwrap();
         assert!(bad.quarantined);
         assert_eq!(bad.path, dir.path().join("b.pdf.exe.quarantine"));
         let kept = release(&bad.path).unwrap();
@@ -493,7 +638,16 @@ mod tests {
                 .contains("ZoneId=3")
         );
 
-        assert!(save("c.zip", Some(9), &b"PK"[..], dir.path()).is_err());
+        assert!(
+            save(
+                "c.zip",
+                Some(9),
+                &b"PK"[..],
+                dir.path(),
+                &Progress::default()
+            )
+            .is_err()
+        );
         assert!(!fs::read_dir(dir.path()).unwrap().any(|f| {
             f.unwrap()
                 .file_name()

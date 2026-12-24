@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use aws_lc_rs::rand;
 
 use crate::preset::Preset;
-use crate::profile::{LOCK, Profile, Settings};
+use crate::profile::{LOCK, Profile};
+use crate::settings::Settings;
 
 const MAX_NAME: usize = 24;
 
@@ -107,10 +108,14 @@ impl Cell {
                 link_cleaner_keep: Default::default(),
                 sweep_keep: Vec::new(),
                 cell_color: named(base).len().saturating_sub(1),
-                // The user agreed to this for the other window only.
+                // The user agreed to these for the other window only.
                 check_updates: false,
+                developer: false,
+                home: String::new(),
+                downloads_dir: None,
                 ..own
-            };
+            }
+            .repaired();
             profile.save()?;
         }
         Ok(profile)
@@ -187,19 +192,26 @@ pub fn as_spelled(cell: Cell, base: &Path) -> Cell {
 /// Deletes what disposable Cells left behind when they were ended by force.
 pub fn remove_leftovers(base: &Path) {
     for cell in all(base).filter(|cell| matches!(cell.kind, Kind::Disposable(_))) {
-        let dir = base.join(cell.id());
-        // Without its lock file a Cell may be starting. While one runs, its lock
-        // file cannot be opened.
-        let lock = OpenOptions::new()
-            .write(true)
-            .share_mode(0)
-            .open(dir.join(LOCK));
-        if lock.is_ok() {
-            drop(lock);
-            // Tried again at the next start.
-            let _ = remove(&dir);
-        }
+        // Tried again at the next start.
+        let _ = remove_closed(base, &cell);
     }
+}
+
+/// Deletes a Cell with everything in it, unless a window uses it.
+pub fn remove_closed(base: &Path, cell: &Cell) -> io::Result<()> {
+    if cell.kind == Kind::Main {
+        return Err(io::Error::other("a preset's own window cannot be deleted"));
+    }
+    let dir = base.join(cell.id());
+    // Without its lock file a Cell may be starting. While one runs, its lock
+    // file cannot be opened.
+    let lock = OpenOptions::new()
+        .write(true)
+        .share_mode(0)
+        .open(dir.join(LOCK))
+        .map_err(|_| io::Error::other("it is open in a window, so close that first"))?;
+    drop(lock);
+    remove(&dir)
 }
 
 /// Deletes a folder. The engine's threads may take a moment to let go of it.

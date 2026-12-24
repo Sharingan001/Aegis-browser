@@ -3,10 +3,13 @@
 #![cfg(windows)]
 
 pub mod audit;
+pub mod bookmarks;
 pub mod cell;
+pub mod diagnostics;
 pub mod downloads;
 pub mod engine;
 pub mod handoff;
+pub mod history;
 pub mod ledger;
 pub mod linkguard;
 pub mod links;
@@ -15,6 +18,10 @@ pub mod preset;
 pub mod profile;
 pub mod relay;
 pub mod sandbox;
+pub mod settings;
+pub mod shortcuts;
+pub mod store;
+pub mod system;
 mod theme;
 pub mod update;
 pub mod window;

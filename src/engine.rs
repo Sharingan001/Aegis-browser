@@ -5,8 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -14,16 +14,19 @@ use arti_client::config::{CfgPath, TorClientConfigBuilder};
 use content_security_policy::Destination;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use servo::{
-    AuthenticationRequest, ClipboardDelegate, CookieSource, CreateNewWebViewRequest,
-    EmbedderControl, EmbedderControlId, EventLoopWaker, InputMethodType, JSValue, LoadStatus,
-    NavigationRequest, Opts, PermissionRequest, Preferences, RenderingContext, Servo, ServoBuilder,
-    ServoDelegate, StorageType, StringRequest, WebResourceLoad, WebResourceRequest,
-    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewId, is_reg_domain,
+    AuthenticationRequest, ClipboardDelegate, ConsoleLogLevel, CookieSource,
+    CreateNewWebViewRequest, EmbedderControl, EmbedderControlId, EventLoopWaker, InputMethodType,
+    JSValue, LoadStatus, NavigationRequest, Opts, PermissionRequest, Preferences, RenderingContext,
+    Servo, ServoBuilder, ServoDelegate, StorageType, StringRequest, Theme, WebResourceLoad,
+    WebResourceRequest, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewId,
+    is_reg_domain,
 };
 use url::Url;
 
+use crate::bookmarks;
 use crate::cell::{self, Cell as Compartment, Kind};
-use crate::downloads::{self, Fetch, Saved};
+use crate::diagnostics::{self, CookieInfo, Diagnostics, Inspection};
+use crate::downloads::{self, Fetch, Progress, Record, Saved};
 use crate::handoff::{self, Arrival, Outcome};
 use crate::ledger::{Change, Ledger};
 use crate::linkguard::{self, Finding as Sign, Level};
@@ -31,6 +34,7 @@ use crate::links;
 use crate::preset::{Preset, Surface};
 use crate::profile::{Profile, now, stale_sites};
 use crate::relay::{self, Route};
+use crate::settings::{self, Settings};
 use crate::update::{self, Update};
 use crate::xray::{self, Finding};
 
@@ -48,6 +52,16 @@ pub enum Event {
     Permission(WebView, PermissionRequest),
     Control(WebView, EmbedderControl),
     HideControl(EmbedderControlId),
+    /// A site asks for a name and password (HTTP authentication).
+    SignIn(WebView, AuthenticationRequest),
+    /// A page wants the whole screen, or gives it back.
+    FullScreen(WebView, bool),
+    /// A tab has another icon.
+    Icon(WebView),
+    /// Which match is shown, and how many there are.
+    Found(WebView, usize, usize),
+    /// A page answered [`Engine::inspect`].
+    Inspected(WebViewId, Box<Inspection>),
     Notice(String),
     Downloaded(usize, Result<Saved, String>),
     Xray(Url, Result<Vec<Finding>, String>),
@@ -117,6 +131,38 @@ const LOOK: &str = r"JSON.stringify([
         .slice(0, 200),
 ])";
 
+/// Selects the next match and scrolls to it. The engine has no search of its own, so this
+/// goes through the texts of the page. Matches that cross from one text to another are not
+/// found. shortcut: use the engine's search when Servo has one.
+const FIND: &str = r"((words, back) => {
+    const found = [];
+    if (words && document.body) {
+        const wanted = words.toLowerCase();
+        const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        while (texts.nextNode() && found.length < 5000) {
+            const node = texts.currentNode, parent = node.parentElement;
+            if (!parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TEXTAREA)$/.test(parent.tagName)) continue;
+            const text = node.data.toLowerCase();
+            if (text.length !== node.data.length || !text.includes(wanted)) continue;
+            const area = parent.getBoundingClientRect();
+            if (!area.width && !area.height) continue;
+            for (let at = text.indexOf(wanted); at >= 0; at = text.indexOf(wanted, at + wanted.length))
+                found.push([node, at]);
+        }
+    }
+    const selection = getSelection();
+    if (!found.length) { selection.removeAllRanges(); return [0, 0]; }
+    let current = found.findIndex(([node, at]) => node === selection.anchorNode && at === selection.anchorOffset);
+    if (back === null) current = Math.max(current, 0);
+    else if (back) current = (current <= 0 ? found.length : current) - 1;
+    else current = (current + 1) % found.length;
+    const [node, at] = found[current];
+    selection.setBaseAndExtent(node, at, node, at + words.length);
+    const area = node.parentElement.getBoundingClientRect();
+    if (area.top < 0 || area.bottom > innerHeight) node.parentElement.scrollIntoView({ block: 'center' });
+    return [current + 1, found.length];
+})";
+
 /// What a worker thread sends back. Events can hold tabs, which must stay on the
 /// main thread, so workers have a type of their own.
 enum Finished {
@@ -128,6 +174,8 @@ enum Finished {
     UpdateChecked(Result<Option<Update>, String>),
     UpdateReady(Result<PathBuf, String>),
 }
+
+const MAX_DOWNLOADS: usize = 1_000;
 
 /// How many entries pages may cause in the audit log each minute, so that no
 /// page can fill the disk or bury an entry the user looks for.
@@ -166,6 +214,9 @@ struct Rules {
     /// Sites the user went on to in this session, before or after they opened,
     /// and the level they accepted.
     accepted: RefCell<HashMap<(String, bool), Level>>,
+    diagnostics: RefCell<Diagnostics>,
+    /// What the user will get at the next start may differ, so this is what applies now.
+    https_only: bool,
 }
 
 /// An address the user asked for that the engine has not started on. Servo
@@ -185,14 +236,14 @@ pub struct Engine {
     proxy: String,
     sender: Sender<Finished>,
     receiver: Receiver<Finished>,
-    downloads: usize,
+    downloads: HashMap<usize, Arc<Progress>>,
     /// The tests put their own server here.
     pub updates: update::Source,
 }
 
-fn preferences(preset: &Preset, proxy: &str) -> Preferences {
+fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences {
     let mut prefs = Preferences {
-        network_enforce_tls_enabled: preset.https_only(),
+        network_enforce_tls_enabled: preset.https_only() || settings.https_only,
         ..Preferences::default()
     };
     // The relay is the only way out: it encrypts DNS, or uses Tor.
@@ -222,7 +273,7 @@ fn preferences(preset: &Preset, proxy: &str) -> Preferences {
     prefs.dom_servo_helpers_enabled = false;
     prefs.devtools_server_enabled = false;
     prefs.js_asmjs_enabled = false;
-    if preset.surface >= Surface::S3 {
+    if preset.surface >= Surface::S3 || settings.plain_scripts {
         prefs.js_disable_jit = true;
         prefs.js_wasm_enabled = false;
     }
@@ -246,9 +297,9 @@ pub fn site_of(url: &Url) -> Option<String> {
     Some(host.to_owned())
 }
 
-/// Turns typed text into an address. Words become a DuckDuckGo search only when
-/// `search` is set; otherwise they are refused.
-pub fn parse_address(text: &str, search: bool) -> Option<Url> {
+/// Turns typed text into an address. Words become a search with the engine that `search`
+/// names; without one they are refused.
+pub fn parse_address(text: &str, search: Option<&str>) -> Option<Url> {
     let text = text.trim();
     if text.is_empty() {
         return None;
@@ -273,10 +324,7 @@ pub fn parse_address(text: &str, search: bool) -> Option<Url> {
             return Some(url);
         }
     }
-    search.then(|| {
-        Url::parse_with_params("https://duckduckgo.com/html/", [("q", text)])
-            .expect("the search address is valid")
-    })
+    settings::search_url(search?, text)
 }
 
 impl Rules {
@@ -353,6 +401,30 @@ impl Rules {
         {
             drop(profile);
             self.push(Event::Notice(format!("Could not save visit times: {e}")));
+        }
+    }
+
+    /// Whether the pages that are opened go into the history.
+    fn keeps_history(&self) -> bool {
+        self.cell.keeps_data() && self.profile.borrow().settings.keeps_history(self.preset)
+    }
+
+    /// Changes what the developer tools show, if the user turned them on.
+    fn diagnose(&self, change: impl FnOnce(&mut Diagnostics)) {
+        if self.profile.borrow().settings.developer && !self.preset.is_banking() {
+            change(&mut self.diagnostics.borrow_mut());
+        }
+    }
+
+    /// Gives a new tab the user's choices. Sites can see both.
+    fn set_up(&self, webview: &WebView) {
+        let profile = self.profile.borrow();
+        let settings = &profile.settings;
+        if settings.dark_pages {
+            webview.notify_theme_change(Theme::Dark);
+        }
+        if settings.page_zoom != 100 {
+            webview.set_page_zoom(settings.page_zoom as f32 / 100.0);
         }
     }
 }
@@ -561,6 +633,7 @@ impl Rules {
             return Some(load);
         };
         self.record_page(event, &site_of(&url).unwrap_or_default(), "");
+        self.diagnose(|d| d.note("Refused by Aegis"));
         load.intercept(WebResourceResponse::new(url)).cancel();
         None
     }
@@ -569,6 +642,7 @@ impl Rules {
 /// Requests that belong to no tab, such as those of shared workers.
 impl ServoDelegate for Rules {
     fn load_web_resource(&self, load: WebResourceLoad) {
+        self.diagnose(|d| d.request(None, load.request()));
         self.permitted(load);
     }
 }
@@ -630,6 +704,7 @@ impl Rules {
             && request.method == Method::GET
             && let Some(cleaned) = self.cleaned(&url)
         {
+            self.diagnose(|d| d.note("Not sent: Link Cleaner forwarded it"));
             // The sign belongs to the cleaned link as well.
             if let Some(watch) = self.watches.borrow_mut().get_mut(&webview.id())
                 && let Some((_, sign)) = watch.links.iter().find(|(to, _)| *to == url)
@@ -661,13 +736,36 @@ impl WebViewDelegate for Rules {
 
     fn notify_url_changed(&self, webview: WebView, url: Url) {
         self.record_visit(&url);
+        // The page that forwards from an uncleaned address is not one the user visits.
+        if self.keeps_history() && self.cleaned(&url).is_none() {
+            self.profile.borrow_mut().history.add(&url, now());
+        }
         self.arrived(&webview, &url);
         self.started(&webview, &url);
         self.progressed(&webview);
     }
 
-    fn notify_page_title_changed(&self, _: WebView, _: Option<String>) {
+    fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
+        if let (Some(url), Some(title), true) = (webview.url(), title, self.keeps_history()) {
+            self.profile.borrow_mut().history.name(&url, &title);
+        }
         self.push(Event::Changed);
+    }
+
+    fn notify_status_text_changed(&self, _: WebView, _: Option<String>) {
+        self.push(Event::Changed);
+    }
+
+    fn notify_favicon_changed(&self, webview: WebView) {
+        self.push(Event::Icon(webview));
+    }
+
+    fn notify_fullscreen_state_changed(&self, webview: WebView, on: bool) {
+        self.push(Event::FullScreen(webview, on));
+    }
+
+    fn show_console_message(&self, webview: WebView, level: ConsoleLogLevel, text: String) {
+        self.diagnose(|d| d.message(webview.id(), level, &text, false));
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
@@ -716,6 +814,7 @@ impl WebViewDelegate for Rules {
     }
 
     fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
+        self.diagnose(|d| d.request(Some(webview.id()), load.request()));
         let Some(load) = self.permitted(load) else {
             return;
         };
@@ -736,6 +835,7 @@ impl WebViewDelegate for Rules {
             let mut watches = self.watches.borrow_mut();
             watches.entry(webview.id()).or_default().halted = true;
             drop(watches);
+            self.diagnose(|d| d.note("Stopped by Link Guard"));
             // The engine then stays on the page it shows.
             let answer = WebResourceResponse::new(url).status_code(StatusCode::NO_CONTENT);
             load.intercept(answer).finish();
@@ -752,6 +852,7 @@ impl WebViewDelegate for Rules {
             .clipboard_delegate(parent.clipboard_delegate())
             .hidpi_scale_factor(parent.hidpi_scale_factor())
             .build();
+        self.set_up(&webview);
         self.push(Event::Opened(webview));
     }
 
@@ -767,11 +868,11 @@ impl WebViewDelegate for Rules {
         }
     }
 
-    fn request_authentication(&self, _: WebView, request: AuthenticationRequest) {
-        let host = request.url().host_str().unwrap_or("This site").to_owned();
-        self.push(Event::Notice(format!(
-            "{host} asks for a browser sign-in (HTTP authentication), which Aegis does not support yet."
-        )));
+    fn request_authentication(&self, webview: WebView, request: AuthenticationRequest) {
+        // The only proxy is Aegis itself, which has given its password already.
+        if !request.for_proxy() {
+            self.push(Event::SignIn(webview, request));
+        }
     }
 
     fn show_embedder_control(&self, webview: WebView, control: EmbedderControl) {
@@ -821,7 +922,9 @@ impl Engine {
                 waker.wake();
             }
         })?;
-        let prefs = preferences(preset, &proxy);
+        let settings = &config.profile.settings;
+        let https_only = preset.https_only() || settings.https_only;
+        let prefs = preferences(preset, settings, &proxy);
         let user_agent = prefs.user_agent.clone();
         let servo = ServoBuilder::default()
             .opts(Opts {
@@ -878,6 +981,8 @@ impl Engine {
             looks: RefCell::default(),
             looking: RefCell::default(),
             accepted: RefCell::default(),
+            diagnostics: RefCell::default(),
+            https_only,
         };
         rules.record("window-opened", "", &id);
         let rules = Rc::new(rules);
@@ -890,7 +995,7 @@ impl Engine {
             user_agent,
             sender,
             receiver,
-            downloads: 0,
+            downloads: HashMap::new(),
             updates: update::Source::default(),
         })
     }
@@ -912,6 +1017,7 @@ impl Engine {
             .hidpi_scale_factor(euclid::Scale::new(scale))
             .url(Url::parse("about:blank").expect("about:blank is valid"))
             .build();
+        self.rules.set_up(&webview);
         if url.as_str() != "about:blank" {
             self.navigate(&webview, url);
         }
@@ -952,8 +1058,10 @@ impl Engine {
 
     pub fn is_loading(&self, webview: &WebView) -> bool {
         let watches = self.rules.watches.borrow();
-        webview.load_status() != LoadStatus::Complete
-            && !watches.get(&webview.id()).is_some_and(|w| w.halted)
+        !matches!(
+            webview.load_status(),
+            LoadStatus::Complete | LoadStatus::Stopped
+        ) && !watches.get(&webview.id()).is_some_and(|w| w.halted)
     }
 
     /// Warning signs of an address, before anything is requested.
@@ -1050,6 +1158,12 @@ impl Engine {
                         let why = saved.report.flags.join("; ");
                         self.rules.record("download-held", "", &why);
                     }
+                    let mut profile = self.rules.profile.borrow_mut();
+                    if let Some(record) = profile.downloads.iter_mut().find(|r| r.id == id) {
+                        record.finish(&result);
+                    }
+                    drop(profile);
+                    self.save_lists();
                     Event::Downloaded(id, result)
                 }
                 Finished::Xray(url, result) => Event::Xray(url, result),
@@ -1140,7 +1254,7 @@ impl Engine {
     fn fetch(&self, url: Url, cookies: Option<String>) -> Fetch {
         Fetch {
             url,
-            https_only: self.rules.preset.https_only(),
+            https_only: self.rules.https_only,
             user_agent: self.user_agent.clone(),
             proxy: self.proxy.clone(),
             cookies,
@@ -1160,8 +1274,23 @@ impl Engine {
     /// Starts a download the user agreed to. Ends in [`Event::Downloaded`] with
     /// the returned number.
     pub fn download(&mut self, url: Url, dir: PathBuf) -> usize {
-        self.downloads += 1;
-        let id = self.downloads;
+        let mut profile = self.rules.profile.borrow_mut();
+        let id = 1 + profile.downloads.iter().map(|r| r.id).max().unwrap_or(0);
+        // Old lines go first, but never one that is still at work.
+        while profile.downloads.len() >= MAX_DOWNLOADS
+            && let Some(old) = profile
+                .downloads
+                .iter()
+                .position(|r| r.state != downloads::State::Running)
+        {
+            profile.downloads.remove(old);
+        }
+        profile.downloads.push(Record::new(id, &url, now()));
+        drop(profile);
+        self.save_lists();
+        let progress = Arc::new(Progress::default());
+        self.downloads.retain(|_, p| Arc::strong_count(p) > 1);
+        self.downloads.insert(id, progress.clone());
         let cookies: Vec<_> = self
             .servo
             .site_data_manager()
@@ -1172,8 +1301,41 @@ impl Engine {
             .map(|c| format!("{}={}", c.name(), c.value()))
             .collect();
         let fetch = self.fetch(url, (!cookies.is_empty()).then(|| cookies.join("; ")));
-        self.spawn(move || Finished::Download(id, downloads::download(fetch, &dir)));
+        self.spawn(move || {
+            let result = downloads::download(fetch, &dir, &progress);
+            Finished::Download(id, result)
+        });
         id
+    }
+
+    /// How far a download has come, while it is at work.
+    pub fn progress(&self, id: usize) -> Option<&Progress> {
+        self.downloads
+            .get(&id)
+            .filter(|p| Arc::strong_count(p) > 1)
+            .map(Arc::as_ref)
+    }
+
+    pub fn is_downloading(&self) -> bool {
+        self.downloads.values().any(|p| Arc::strong_count(p) > 1)
+    }
+
+    /// Gives a file that was held back its real name, once that is on record.
+    pub fn keep_download(&self, id: usize) -> std::io::Result<()> {
+        if !self.record("download-kept-anyway", "") {
+            return Err(std::io::Error::other("it could not be recorded"));
+        }
+        let mut profile = self.rules.profile.borrow_mut();
+        if let Some(record) = profile.downloads.iter_mut().find(|r| r.id == id)
+            && record.state == downloads::State::Held
+        {
+            record.path = downloads::release(&record.path)?;
+            if let Some(name) = record.path.file_name() {
+                record.name = name.to_string_lossy().into_owned();
+            }
+            record.state = downloads::State::Saved;
+        }
+        profile.save_lists()
     }
 
     /// Asks the project's page whether there is a newer release. Like all requests of
@@ -1235,6 +1397,11 @@ impl Engine {
         self.servo
             .site_data_manager()
             .clear_site_data(&names, StorageType::all());
+        // The engine only marks cookies as expired, and would still write them to the
+        // disk. Asking for the list makes it drop them.
+        self.servo
+            .site_data_manager()
+            .site_data(StorageType::Cookies);
         let mut profile = self.rules.profile.borrow_mut();
         profile.visits.retain(|site, _| !sites.contains(site));
         profile
@@ -1244,6 +1411,206 @@ impl Engine {
         drop(profile);
         let count = format!("{} site(s)", sites.len());
         self.rules.record("site-data-cleared", "", &count);
+    }
+
+    /// Sites with data in this window: name, kinds of data, and the last visit.
+    pub fn sites(&self) -> Vec<(String, String, Option<u64>)> {
+        let profile = self.rules.profile.borrow();
+        self.servo
+            .site_data_manager()
+            .site_data(StorageType::all())
+            .iter()
+            .map(|site| {
+                let kinds = [
+                    (StorageType::Cookies, "cookies"),
+                    (StorageType::Local, "storage"),
+                    (StorageType::Session, "tab storage"),
+                ];
+                let kinds: Vec<_> = kinds
+                    .iter()
+                    .filter(|(kind, _)| site.storage_types().contains(*kind))
+                    .map(|(_, name)| *name)
+                    .collect();
+                let last = profile.visits.get(&site.name()).copied();
+                (site.name(), kinds.join(", "), last)
+            })
+            .collect()
+    }
+
+    /// Clears cookies and storage of every site, and when it was visited.
+    pub fn clear_sites(&self) {
+        let sites: Vec<_> = self.sites().into_iter().map(|(name, ..)| name).collect();
+        self.sweep(&sites);
+        // Names without a dot, such as `localhost`, are in no list.
+        self.servo.site_data_manager().clear_cookies(None);
+        let mut profile = self.rules.profile.borrow_mut();
+        profile.visits.clear();
+        profile.ledger.encrypted.clear();
+        profile.ledger.passwords.clear();
+        let saved = profile.save();
+        drop(profile);
+        self.tell(saved);
+    }
+
+    pub fn clear_cache(&self) {
+        self.servo.network_manager().clear_cache();
+    }
+
+    /// Takes over what the user chose. What matters for protection is on record first,
+    /// or it does not change.
+    pub fn set_settings(&self, new: Settings) -> Result<(), String> {
+        let changes = self.with_profile(|p| new.protection_changes(&p.settings));
+        for change in changes {
+            if !self.record("setting-changed", &change) {
+                return Err("The audit log could not be written, so nothing was changed.".into());
+            }
+        }
+        if !new.developer {
+            self.rules.diagnostics.take();
+        }
+        let saved = self.with_profile(|p| {
+            p.history.expire(new.history_days, now());
+            p.settings = new;
+            p.save()
+        });
+        saved.map_err(|e| format!("Could not save the settings: {e}"))
+    }
+
+    /// Writes what is kept about visits.
+    pub fn save_history(&self) {
+        let saved = self.with_profile(Profile::save_history);
+        self.tell(saved);
+    }
+
+    pub fn save_lists(&self) {
+        let saved = self.with_profile(|p| p.save_lists());
+        self.tell(saved);
+    }
+
+    fn tell(&self, saved: std::io::Result<()>) {
+        if let Err(e) = saved {
+            self.rules
+                .push(Event::Notice(format!("Could not save to the disk: {e}")));
+        }
+    }
+
+    /// Adds a page to the bookmarks, or removes it. Returns whether it is there now.
+    pub fn toggle_bookmark(&self, url: &Url, title: &str) -> bool {
+        let there = self.with_profile(|p| {
+            let before = p.bookmarks.len();
+            p.bookmarks.retain(|b| b.url != url.as_str());
+            before == p.bookmarks.len()
+                && bookmarks::add(&mut p.bookmarks, url.as_str(), title, now())
+        });
+        self.save_lists();
+        there
+    }
+
+    /// Stops loading. What has arrived of the page stays.
+    pub fn stop(&self, webview: &WebView) {
+        self.forget(webview);
+        webview.evaluate_javascript("window.stop()", |_| {});
+    }
+
+    /// Looks for words in a page: `Some(true)` goes back, `None` stays at the first match.
+    /// Ends in [`Event::Found`].
+    pub fn find(&self, webview: &WebView, words: &str, back: Option<bool>) {
+        let words = serde_json::to_string(words).expect("a string always serializes");
+        let back = back.map_or("null".into(), |b| b.to_string());
+        let rules = Rc::downgrade(&self.rules);
+        let id = webview.id();
+        self.rules.looking.borrow_mut().push(webview.clone());
+        webview.evaluate_javascript(format!("{FIND}({words}, {back})"), move |answer| {
+            let Some(rules) = rules.upgrade() else { return };
+            let mut looking = rules.looking.borrow_mut();
+            let Some(at) = looking.iter().position(|w| w.id() == id) else {
+                return;
+            };
+            let webview = looking.swap_remove(at);
+            drop(looking);
+            let numbers = match answer {
+                Ok(JSValue::Array(numbers)) => numbers,
+                _ => Vec::new(),
+            };
+            let number = |at: usize| match numbers.get(at) {
+                Some(JSValue::Number(n)) => *n as usize,
+                _ => 0,
+            };
+            rules.push(Event::Found(webview, number(0), number(1)));
+        });
+    }
+
+    /// Runs a script of the user in a page. The answer goes to the console.
+    pub fn run_script(&self, webview: &WebView, script: &str) {
+        let id = webview.id();
+        self.rules
+            .diagnose(|d| d.message(id, ConsoleLogLevel::Log, &format!("> {script}"), true));
+        let rules = Rc::downgrade(&self.rules);
+        webview.evaluate_javascript(script, move |answer| {
+            let Some(rules) = rules.upgrade() else { return };
+            let (level, text) = match answer {
+                Ok(value) => (ConsoleLogLevel::Log, diagnostics::value_text(&value)),
+                Err(servo::JavaScriptEvaluationError::EvaluationFailure(Some(error))) => {
+                    (ConsoleLogLevel::Error, error.message)
+                }
+                Err(e) => (ConsoleLogLevel::Error, format!("{e:?}")),
+            };
+            rules.diagnose(|d| d.message(id, level, &text, true));
+            rules.push(Event::Changed);
+        });
+    }
+
+    /// Asks a page for its timing and storage. Ends in [`Event::Inspected`].
+    pub fn inspect(&self, webview: &WebView) {
+        let (rules, id) = (Rc::downgrade(&self.rules), webview.id());
+        webview.evaluate_javascript(diagnostics::INSPECT, move |answer| {
+            if let (Some(rules), Ok(JSValue::String(text))) = (rules.upgrade(), answer)
+                && let Some(found) = Inspection::read(&text)
+            {
+                rules.push(Event::Inspected(id, Box::new(found)));
+            }
+        });
+    }
+
+    /// Names and rules of the cookies that `url` would get. Their values are left out.
+    pub fn cookies(&self, url: Url) -> Vec<CookieInfo> {
+        let manager = self.servo.site_data_manager();
+        let cookies = manager.cookies_for_url(url, CookieSource::HTTP);
+        cookies
+            .iter()
+            .map(|c| {
+                let mut rules = Vec::new();
+                if c.secure() == Some(true) {
+                    rules.push("HTTPS only".to_owned());
+                }
+                if c.http_only() == Some(true) {
+                    rules.push("hidden from scripts".into());
+                }
+                if let Some(same) = c.same_site() {
+                    rules.push(format!("SameSite {same}"));
+                }
+                let kept = c.max_age().is_some() || c.expires_datetime().is_some();
+                rules.push(if kept { "kept" } else { "until closing" }.into());
+                CookieInfo {
+                    name: c.name().chars().take(200).collect(),
+                    length: c.value().len(),
+                    domain: c.domain().unwrap_or("this host").into(),
+                    path: c.path().unwrap_or("/").into(),
+                    rules: rules.join(", "),
+                }
+            })
+            .collect()
+    }
+
+    /// Reads or clears what the developer tools collected.
+    pub fn with_diagnostics<T>(&self, change: impl FnOnce(&mut Diagnostics) -> T) -> T {
+        change(&mut self.rules.diagnostics.borrow_mut())
+    }
+
+    /// Tells open pages whether the user prefers dark colors.
+    pub fn show_theme(&self, webview: &WebView) {
+        let dark = self.rules.profile.borrow().settings.dark_pages;
+        webview.notify_theme_change(if dark { Theme::Dark } else { Theme::Light });
     }
 
     /// Reads or changes this Cell's settings and visit times.
@@ -1258,9 +1625,32 @@ impl Engine {
         self.rules.wanted.take();
         self.rules.looks.take();
         self.rules.looking.take();
-        let result = self.rules.profile.borrow().save();
-        let unwanted = matches!(self.cell().kind, Kind::Disposable(_))
-            .then(|| self.rules.profile.borrow().dir.clone());
+        for progress in self.downloads.values() {
+            progress.cancel();
+        }
+        let forgets = self.with_profile(|p| p.settings.forget_on_close) && self.cell().keeps_data();
+        if forgets {
+            self.with_profile(|p| {
+                p.history = Default::default();
+                p.history.unsaved = true;
+                p.downloads.clear();
+                p.last_tabs = Default::default();
+            });
+            self.clear_sites();
+            self.rules.events.take();
+        }
+        let result = self.with_profile(|p| {
+            p.save()?;
+            p.save_history()?;
+            p.save_lists()
+        });
+        let dir = self.with_profile(|p| p.dir.clone());
+        let unwanted = match self.cell().kind {
+            Kind::Disposable(_) => Some(dir),
+            // An answer that was still on its way may have brought another cookie, and
+            // the engine writes its files last.
+            _ => forgets.then(|| dir.join("engine")),
+        };
         // Servo waits forever for a page whose process has died or does not answer.
         // shortcut: this session's cookies are then lost; remove when Servo gives up itself.
         let (done, waiting) = channel::<()>();
@@ -1278,10 +1668,11 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::SEARCH;
 
     #[test]
     fn typed_text_becomes_an_address_or_a_search() {
-        let go = |text: &str| parse_address(text, true).map(String::from);
+        let go = |text: &str| parse_address(text, Some(SEARCH[0].1)).map(String::from);
         assert_eq!(go("example.com").unwrap(), "https://example.com/");
         assert_eq!(
             go(" http://example.com/a ").unwrap(),
@@ -1302,8 +1693,8 @@ mod tests {
                 .unwrap()
                 .starts_with("https://duckduckgo.com/")
         );
-        assert_eq!(parse_address("javascript:alert(1)", false), None);
-        assert_eq!(parse_address("two words", false), None);
+        assert_eq!(parse_address("javascript:alert(1)", None), None);
+        assert_eq!(parse_address("two words", None), None);
     }
 
     #[test]

@@ -1,0 +1,628 @@
+//! The panels above the page: Aegis's questions, warnings and lists. They push the page
+//! down, so that nobody can take them for a part of it.
+
+use egui::{Align, Key as EguiKey, Layout, RichText, Sense, TextEdit, Ui, vec2};
+use servo::{SelectElementOptionOrOptgroup, SimpleDialog};
+
+use super::view::{CELL_COLORS, View, primary, tick, white, write_in};
+use super::{Do, Panel, ago, file_name, shorten};
+use crate::cell::{Cell, Kind};
+use crate::downloads;
+use crate::engine::site_of;
+use crate::ledger::Change;
+use crate::linkguard::{FIRST_PASSWORD, Finding as Sign, Level};
+use crate::palette::{self, Action};
+use crate::preset::PRESETS;
+use crate::profile::now;
+use crate::settings::Settings;
+use crate::shortcuts::keys_of;
+use crate::theme;
+use crate::update;
+use crate::xray::Severity;
+impl View<'_> {
+    pub fn panel(&mut self, ui: &mut Ui) {
+        let scope = self.scope();
+        let set = |change: &dyn Fn(&mut Settings)| {
+            let mut settings = self.settings.clone();
+            change(&mut settings);
+            Do::Set(Box::new(settings))
+        };
+        let actions = &mut *self.actions;
+        match self.panel.as_mut().expect("called only with a panel") {
+            Panel::Palette { query } => {
+                let field = ui.add(
+                    TextEdit::singleline(query)
+                        .margin(egui::Margin::symmetric(12, 7))
+                        .hint_text("Type a command")
+                        .desired_width(f32::INFINITY),
+                );
+                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(EguiKey::Enter));
+                if !field.has_focus() {
+                    field.request_focus();
+                }
+                let found = palette::search(query, scope);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.spacing_mut().interact_size.y = 28.0;
+                ui.spacing_mut().button_padding.y = 3.0;
+                ui.add_space(6.0);
+                for (index, command) in found.iter().enumerate() {
+                    let color = if index == 0 {
+                        theme::colors().text
+                    } else {
+                        theme::colors().quiet
+                    };
+                    let about = match keys_of(command, &self.settings.shortcuts) {
+                        "" => command.description.to_owned(),
+                        keys => format!("{}   {keys}", command.description),
+                    };
+                    let about = RichText::new(about).small().color(color);
+                    let row = egui::Button::selectable(index == 0, command.title)
+                        .right_text(about)
+                        .truncate()
+                        .min_size(vec2(ui.available_width(), 0.0));
+                    if ui.add(row).on_hover_text(command.description).clicked()
+                        || (index == 0 && entered)
+                    {
+                        actions.push(Do::Run(command.action));
+                    }
+                }
+                if found.is_empty() {
+                    ui.weak("No matching command.");
+                }
+            }
+            Panel::Posture => {
+                ui.heading(match self.cell.name() {
+                    Some(name) => format!("{name}: {} preset", self.preset.label),
+                    None => format!("{} preset", self.preset.label),
+                });
+                for (on, text) in self.preset.posture(self.cell.keeps_data(), self.applied) {
+                    ui.spacing_mut().interact_size.y = 20.0;
+                    ui.horizontal(|ui| {
+                        let (word, color) = if on {
+                            ("On", theme::colors().accent)
+                        } else {
+                            ("Off", theme::colors().quiet)
+                        };
+                        let (place, _) = ui.allocate_exact_size(vec2(28.0, 20.0), Sense::hover());
+                        let word = RichText::new(word).color(color);
+                        write_in(ui, place, Layout::left_to_right(Align::Center), word);
+                        // Inside `vertical`, a long line wraps.
+                        ui.vertical(|ui| ui.label(text));
+                    });
+                }
+                ui.reset_style();
+                if matches!(self.cell.kind, Kind::Named(_)) {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Color of this Cell:");
+                        for (index, (name, color)) in CELL_COLORS.iter().enumerate() {
+                            if ui
+                                .add(egui::Button::new(white(name)).fill(*color))
+                                .clicked()
+                            {
+                                actions.push(set(&|s| s.cell_color = index));
+                            }
+                        }
+                    });
+                }
+                ui.add_space(4.0);
+                if ui.button("Change it in the settings").clicked() {
+                    actions.push(Do::Dismiss);
+                    actions.push(Do::Run(Action::Settings));
+                }
+                buttons(ui, actions, None, "Close");
+            }
+            Panel::About => {
+                ui.horizontal(|ui| {
+                    let (mark, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+                    theme::logo(ui.painter(), mark);
+                    ui.vertical(|ui| {
+                        ui.heading("Aegis by Kavryn");
+                        ui.label(format!("Version {}, a preview", update::VERSION));
+                    });
+                });
+                ui.add_space(6.0);
+                ui.label("Created by Ishan Munday.");
+                ui.label("Built in Rust on the Servo engine. Free software under the Mozilla Public License 2.0; the licenses of all its parts are in LICENSES.txt, beside the program.");
+                ui.label("Nobody outside the project has reviewed its security yet.");
+                buttons(ui, actions, None, "Close");
+            }
+            Panel::Updates { result, loading } => {
+                ui.heading("Updates");
+                ui.label(format!("This is Aegis {}.", update::VERSION));
+                match result {
+                    None => {
+                        ui.spinner();
+                    }
+                    Some(Err(e)) => {
+                        ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+                    }
+                    Some(Ok(None)) => {
+                        ui.label("There is no newer version.");
+                    }
+                    Some(Ok(Some(update))) => {
+                        ui.label(format!("Aegis {} is available.", update.version));
+                        if *loading {
+                            ui.label("Downloading and checking it...");
+                            ui.spinner();
+                        } else if ui.add(primary("Update")).clicked() {
+                            actions.push(Do::Update(update.clone()));
+                        }
+                    }
+                }
+                if self.cell.keeps_data() {
+                    let mut on = self.settings.check_updates;
+                    let text = "Check each time this window opens. GitHub then sees your IP address and when you use Aegis.";
+                    if tick(ui, &mut on, text).changed() {
+                        actions.push(set(&|s| s.check_updates = on));
+                    }
+                }
+                buttons(ui, actions, None, "Close");
+            }
+            Panel::Xray { url, result } => {
+                ui.heading(format!(
+                    "Site X-ray: {}",
+                    url.host_str().unwrap_or_default()
+                ));
+                match result {
+                    None => {
+                        ui.spinner();
+                    }
+                    Some(Err(e)) => {
+                        ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+                    }
+                    Some(Ok(findings)) => {
+                        for (severity, text) in findings {
+                            let (word, color) = match severity {
+                                Severity::Ok => ("OK", ui.visuals().text_color()),
+                                Severity::Info => ("Note", ui.visuals().text_color()),
+                                Severity::Warn => ("Weak", ui.visuals().warn_fg_color),
+                            };
+                            ui.colored_label(color, format!("{word}:  {text}"));
+                        }
+                    }
+                }
+                buttons(ui, actions, None, "Close");
+            }
+            Panel::Sweep { sites } if sites.is_empty() => {
+                ui.label(format!(
+                    "No site has data older than {} days.",
+                    self.settings.sweep_after_days
+                ));
+                buttons(ui, actions, None, "Close");
+            }
+            Panel::Sweep { sites } => {
+                ui.label(
+                    "Clear cookies and storage of these sites? You will be signed out of them.",
+                );
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        for site in sites.iter() {
+                            ui.label(site.as_str());
+                        }
+                    });
+                buttons(
+                    ui,
+                    actions,
+                    Some(("Clear", Do::Sweep(sites.clone()))),
+                    "Cancel",
+                );
+            }
+            Panel::Guard { warning, sure } => {
+                let site = site_of(&warning.url).unwrap_or_default();
+                let block = warning.level == Level::Block;
+                // Nothing speaks against the site, so it must not look like an alarm.
+                let routine = matches!(&warning.signs[..], [s] if s.rule == FIRST_PASSWORD);
+                ui.heading(match (warning.open, block) {
+                    _ if routine => format!("First password on {site}"),
+                    (false, false) => format!("Look twice before opening {site}"),
+                    (false, true) => format!("Aegis stopped {site}"),
+                    (true, false) => format!("Be careful on {site}"),
+                    (true, true) => format!("Do not type anything on {site}"),
+                });
+                ui.label(shorten(warning.url.as_str(), 160));
+                ui.add_space(6.0);
+                sign_list(ui, &warning.signs);
+                ui.add_space(6.0);
+                ui.label(match (warning.open, warning.form) {
+                    _ if routine => {
+                        "Aegis asks this once for each site. Is this the address you wanted? Aegis cannot tell whether a site is honest."
+                    }
+                    (true, _) => "The page is open. These signs do not prove that it is a fraud.",
+                    (_, true) => {
+                        "What you typed was not sent. These signs do not prove that it is a fraud."
+                    }
+                    _ => {
+                        "This page was not requested. These signs do not prove that it is a fraud."
+                    }
+                });
+                if block {
+                    tick(ui, sure, format!("I know {site} and want to go on anyway"));
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let leave = if warning.open {
+                        "Leave this page"
+                    } else {
+                        "Do not open"
+                    };
+                    if ui.add(primary(leave)).clicked() {
+                        actions.push(Do::Dismiss);
+                    }
+                    let elsewhere = !warning.open && !warning.form && self.preset.takes_pages();
+                    if elsewhere
+                        && let Ok(cell) = Cell::parse(&format!("{}~", self.preset.name))
+                        && ui
+                            .button("Open in a disposable Cell")
+                            .on_hover_text(
+                                "A separate window without your cookies. It asks once more.",
+                            )
+                            .clicked()
+                    {
+                        actions.push(Do::HandOff(cell, warning.url.clone()));
+                    }
+                    if ui
+                        .add_enabled(!block || *sure, egui::Button::new("Go on"))
+                        .clicked()
+                    {
+                        actions.push(Do::Proceed(false));
+                    }
+                    if !block
+                        && !routine
+                        && ui
+                            .button("Go on, no more cautions here")
+                            .on_hover_text(
+                                "You can undo this under \"View Warning Signs and Trust Ledger\"",
+                            )
+                            .clicked()
+                    {
+                        actions.push(Do::Proceed(true));
+                    }
+                });
+            }
+            Panel::Command { origin, text, sign } => {
+                ui.heading(format!("{origin}: a command for your clipboard"));
+                ui.label(sign.text.as_str());
+                egui::ScrollArea::vertical()
+                    .max_height(120.0)
+                    .show(ui, |ui| ui.monospace(shorten(text, 2_000)));
+                buttons(
+                    ui,
+                    actions,
+                    Some(("Copy it anyway", Do::Accept)),
+                    "Do not copy",
+                );
+            }
+            Panel::Trust { site, signs, sites } => {
+                ui.heading("Warning signs and Trust Ledger");
+                if signs.is_empty() {
+                    ui.label("No warning signs on this page. That does not mean it is safe.");
+                } else {
+                    ui.label(format!("On this page of {site}:"));
+                    sign_list(ui, signs);
+                }
+                ui.separator();
+                ui.label("Aegis raises the protection of a site after a strong warning. It then asks before opening a page there with any warning sign. Only you can lower it.");
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        for (name, held) in sites.iter() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(name.as_str());
+                                let mut offer = |ui: &mut Ui, label, change| {
+                                    if ui.button(label).clicked() {
+                                        actions.push(Do::Trust(name.clone(), change));
+                                    }
+                                };
+                                if held.quiet {
+                                    ui.label("no cautions, as you chose");
+                                    offer(ui, "Warn me again", Change::WarnAgain);
+                                } else {
+                                    offer(ui, "Lower", Change::Lower);
+                                    offer(ui, "Never raise or caution here", Change::Quiet);
+                                }
+                            });
+                            for reason in &held.reasons {
+                                let when = ago(now().saturating_sub(reason.time));
+                                ui.label(format!("- {} ({when})", reason.text));
+                            }
+                        }
+                        if sites.is_empty() {
+                            ui.weak("No site is raised.");
+                        }
+                    });
+                buttons(ui, actions, None, "Close");
+            }
+            Panel::Offer { url, signs } => {
+                let from = site_of(url).unwrap_or_default();
+                ui.label(format!(
+                    "Download {} from {from}?",
+                    shorten(&file_name(url), 80)
+                ));
+                sign_list(ui, signs);
+                buttons(
+                    ui,
+                    actions,
+                    Some(("Download", Do::Download(url.clone()))),
+                    "Cancel",
+                );
+            }
+            Panel::HandOff { url, targets } => {
+                ui.label(format!(
+                    "Open this page of {} in another window?",
+                    site_of(url).unwrap_or_default()
+                ));
+                ui.label("The full address goes there. Your sign-in and what you typed stay here.");
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for target in targets.iter() {
+                        if ui.button(format!("Open in {}", target.label())).clicked() {
+                            actions.push(Do::HandOff(target.clone(), url.clone()));
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        actions.push(Do::Dismiss);
+                    }
+                });
+            }
+            Panel::Cells { named, name } => {
+                ui.label("Open a separate window. It has its own cookies and settings.");
+                ui.add_space(6.0);
+                let startable = PRESETS.iter().filter(|p| p.blocked.is_none());
+                ui.horizontal_wrapped(|ui| {
+                    for cell in startable.map(Cell::main).chain(named.iter().cloned()) {
+                        if cell != self.cell && ui.button(cell.label()).clicked() {
+                            actions.push(Do::OpenCell(cell.id()));
+                        }
+                    }
+                });
+                // Tor windows have no Cells.
+                if !self.preset.uses_tor() {
+                    let preset = self.preset;
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("New Cell in {}:", preset.label));
+                        let field = ui.add(
+                            TextEdit::singleline(name)
+                                .hint_text("Name, such as Work")
+                                .desired_width(160.0),
+                        );
+                        let entered =
+                            field.lost_focus() && ui.input(|i| i.key_pressed(EguiKey::Enter));
+                        if ui.button("Create").clicked() || entered {
+                            actions.push(Do::OpenCell(format!("{}+{}", preset.name, name.trim())));
+                        }
+                        if ui
+                            .button("Disposable")
+                            .on_hover_text(
+                                "Keeps nothing when it closes, except files you download",
+                            )
+                            .clicked()
+                        {
+                            actions.push(Do::OpenCell(format!("{}~", preset.name)));
+                        }
+                    });
+                }
+                buttons(ui, actions, None, "Cancel");
+            }
+            Panel::Audit {
+                check,
+                newest,
+                total,
+            } => {
+                ui.heading(format!("Audit log of {}", self.cell.label()));
+                match check {
+                    Ok(()) => ui.label(format!(
+                        "{total} entries. The check found none changed or missing. The log holds site names, never full addresses."
+                    )),
+                    Err(e) => ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        format!("The log failed its check: {e}."),
+                    ),
+                };
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for entry in newest.iter() {
+                            ui.label(format!(
+                                "{}  {}  {}  {}",
+                                ago(now().saturating_sub(entry.time)),
+                                entry.event.replace('-', " "),
+                                entry.site,
+                                entry.detail
+                            ));
+                        }
+                    });
+                buttons(ui, actions, Some(("Clear log", Do::WipeLog)), "Close");
+            }
+            Panel::Clear(choice) => {
+                ui.heading("Clear browsing data");
+                let keeps = self.cell.keeps_data();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("How far back:");
+                    for (hours, name) in [
+                        (Some(1), "Last hour"),
+                        (Some(24), "Last day"),
+                        (Some(7 * 24), "Last week"),
+                        (None, "Everything"),
+                    ] {
+                        ui.selectable_value(&mut choice.hours, hours, name);
+                    }
+                });
+                if keeps {
+                    tick(ui, &mut choice.history, "History");
+                }
+                tick(
+                    ui,
+                    &mut choice.downloads,
+                    "List of downloads. The files stay.",
+                );
+                tick(ui, &mut choice.tabs, "Closed tabs, always all of them");
+                tick(ui, &mut choice.cache, "Cache in memory, always all of it");
+                tick(
+                    ui,
+                    &mut choice.sites,
+                    "Cookies and storage of sites, always all of them. You will be signed out.",
+                );
+                ui.weak("Bookmarks, settings, the Trust Ledger and the audit log stay.");
+                let clear = Do::Clear(choice.clone());
+                buttons(ui, actions, Some(("Clear", clear)), "Cancel");
+            }
+            Panel::Restore {
+                settings,
+                bookmarks,
+                changes,
+            } => {
+                ui.heading("Restore this backup?");
+                ui.label(format!(
+                    "All settings of this window are replaced, and {} bookmark(s) are added.",
+                    bookmarks.len()
+                ));
+                if !changes.is_empty() {
+                    ui.label("It changes your protection:");
+                    for change in changes.iter() {
+                        ui.colored_label(ui.visuals().warn_fg_color, format!("- {change}"));
+                    }
+                }
+                let restore = Do::Restore(settings.clone(), bookmarks.clone());
+                buttons(ui, actions, Some(("Restore", restore)), "Cancel");
+            }
+            Panel::Confirm {
+                title, text, yes, ..
+            } => {
+                ui.heading(title.as_str());
+                ui.label(text.as_str());
+                buttons(ui, actions, Some((yes, Do::Accept)), "Cancel");
+            }
+            Panel::Color { origin, color, .. } => {
+                ui.strong(format!("{origin} asks for a color:"));
+                ui.horizontal(|ui| {
+                    ui.color_edit_button_srgb(color);
+                    let [r, g, b] = color;
+                    ui.monospace(format!("#{r:02x}{g:02x}{b:02x}"));
+                });
+                buttons(ui, actions, Some(("Use this color", Do::Accept)), "Cancel");
+            }
+            Panel::SignIn {
+                request,
+                user,
+                password,
+                signs,
+            } => {
+                let origin = request.url().origin().ascii_serialization();
+                ui.heading(format!("{origin} asks you to sign in"));
+                sign_list(ui, signs);
+                let hidden = downloads::may_connect(request.url(), true);
+                if !hidden {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "This connection is not encrypted. Others on the way can read your password.",
+                    );
+                }
+                let mut entered = false;
+                egui::Grid::new("sign in").num_columns(2).show(ui, |ui| {
+                    let label = ui.label("Name");
+                    ui.add(TextEdit::singleline(user).desired_width(260.0))
+                        .labelled_by(label.id);
+                    ui.end_row();
+                    let label = ui.label("Password");
+                    let field = ui
+                        .add(
+                            TextEdit::singleline(password)
+                                .password(true)
+                                .desired_width(260.0),
+                        )
+                        .labelled_by(label.id);
+                    entered = field.lost_focus() && ui.input(|i| i.key_pressed(EguiKey::Enter));
+                    ui.end_row();
+                });
+                ui.weak("Aegis does not keep the password after this window closes.");
+                if entered {
+                    actions.push(Do::Accept);
+                }
+                buttons(ui, actions, Some(("Sign in", Do::Accept)), "Cancel");
+            }
+            Panel::Dialog { origin, dialog } => {
+                ui.strong(format!("{origin} says:"));
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .show(ui, |ui| ui.label(dialog.message()));
+                if let SimpleDialog::Prompt(prompt) = dialog {
+                    let mut text = prompt.current_value().to_owned();
+                    if ui.text_edit_singleline(&mut text).changed() {
+                        prompt.set_current_value(&text);
+                    }
+                }
+                let cancel = if matches!(dialog, SimpleDialog::Alert(_)) {
+                    "Close"
+                } else {
+                    "Cancel"
+                };
+                let accept = (cancel == "Cancel").then_some(("OK", Do::Accept));
+                buttons(ui, actions, accept, cancel);
+            }
+            Panel::Permission { origin, request } => {
+                ui.label(format!("{origin} asks to use: {:?}", request.feature()));
+                buttons(ui, actions, Some(("Allow once", Do::Accept)), "Refuse");
+            }
+            Panel::Select { select } => {
+                let multiple = select.allow_select_multiple();
+                let mut chosen = select.selected_options();
+                let before = chosen.clone();
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        let mut row = |ui: &mut Ui, option: &servo::SelectElementOption| {
+                            let on = chosen.contains(&option.id);
+                            let label = egui::Button::selectable(on, option.label.as_str());
+                            if ui.add_enabled(!option.is_disabled, label).clicked() {
+                                match (multiple, on) {
+                                    (true, true) => chosen.retain(|id| *id != option.id),
+                                    (true, false) => chosen.push(option.id),
+                                    (false, _) => {
+                                        chosen = vec![option.id];
+                                        actions.push(Do::Accept);
+                                    }
+                                }
+                            }
+                        };
+                        for entry in select.options() {
+                            match entry {
+                                SelectElementOptionOrOptgroup::Option(option) => row(ui, option),
+                                SelectElementOptionOrOptgroup::Optgroup { label, options } => {
+                                    ui.strong(label.as_str());
+                                    options.iter().for_each(|option| row(ui, option));
+                                }
+                            }
+                        }
+                    });
+                if chosen != before {
+                    select.select(chosen);
+                }
+                buttons(ui, actions, None, "Done");
+            }
+        }
+    }
+}
+
+fn sign_list(ui: &mut Ui, signs: &[Sign]) {
+    for sign in signs {
+        ui.colored_label(ui.visuals().warn_fg_color, format!("- {}", sign.text));
+    }
+}
+
+pub(super) fn buttons(ui: &mut Ui, actions: &mut Vec<Do>, yes: Option<(&str, Do)>, no: &str) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if let Some((label, action)) = yes
+            && ui.button(label).clicked()
+        {
+            actions.push(action);
+        }
+        if ui.button(no).clicked() {
+            actions.push(Do::Dismiss);
+        }
+    });
+}

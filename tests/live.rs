@@ -18,12 +18,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use aegis::cell::{self, Cell};
-use aegis::downloads::Saved;
+use aegis::diagnostics::Inspection;
+use aegis::downloads::{Saved, State};
 use aegis::engine::{Config, Engine, Event, Warning};
 use aegis::handoff::{self, Outcome, Refusal};
 use aegis::ledger::Change;
 use aegis::linkguard::Level;
-use aegis::profile::now;
+use aegis::profile::{Profile, now};
+use aegis::settings::Settings;
 use aegis::update::{Source, Update};
 use aegis::xray::Finding;
 use arti_client::config::{TorClientConfigBuilder, dir::FallbackDir};
@@ -34,8 +36,9 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use servo::{
-    ClipboardAction, EventLoopWaker, InputEvent, JSValue, LoadStatus, SoftwareRenderingContext,
-    WebView,
+    AuthenticationRequest, ClipboardAction, DevicePoint, EmbedderControl, EventLoopWaker,
+    InputEvent, JSValue, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent,
+    SoftwareRenderingContext, WebView,
 };
 use url::Url;
 
@@ -146,6 +149,27 @@ const SCENARIOS: &[Scenario] = &[
     }),
     ("dns_failure_stops_the_page", dns_failure_stops_the_page),
     ("tor_fails_closed", tor_fails_closed),
+    ("history_is_kept", history_is_kept),
+    ("history_is_not_kept_in_banking", |dir| {
+        history_is_not_kept("banking", dir)
+    }),
+    ("history_is_not_kept_in_disposable_cells", |dir| {
+        history_is_not_kept("standard~", dir)
+    }),
+    ("forget_on_close", forget_on_close),
+    ("windows_remember_otherwise", windows_remember_otherwise),
+    ("https_only_setting", https_only_setting),
+    ("plain_scripts_setting", plain_scripts_setting),
+    ("settings_need_the_audit_log", settings_need_the_audit_log),
+    ("pages_get_zoom_and_theme", pages_get_zoom_and_theme),
+    ("loading_can_be_stopped", loading_can_be_stopped),
+    ("words_are_found", words_are_found),
+    ("sites_can_ask_for_a_sign_in", sites_can_ask_for_a_sign_in),
+    ("diagnostics_hide_secrets", diagnostics_hide_secrets),
+    ("diagnostics_are_off", diagnostics_are_off),
+    ("browsing_data_can_be_cleared", browsing_data_can_be_cleared),
+    ("downloads_can_be_cancelled", downloads_can_be_cancelled),
+    ("pages_have_menus_and_icons", pages_have_menus_and_icons),
 ];
 
 /// Uses the real Tor network, so it runs only when named:
@@ -465,6 +489,11 @@ struct Browser {
     opened: Vec<WebView>,
     updates: Vec<Result<Option<Update>, String>>,
     installers: Vec<Result<PathBuf, String>>,
+    sign_ins: Vec<AuthenticationRequest>,
+    found: Vec<(usize, usize)>,
+    inspected: Vec<Inspection>,
+    controls: Vec<EmbedderControl>,
+    icons: usize,
 }
 
 /// A trap. The DNS server says this name does not exist, and the engine reads
@@ -475,6 +504,15 @@ const HOSTS: &str = "127.0.0.1 leak.test\n";
 impl Browser {
     fn start(preset: &str, dir: &Path) -> Self {
         Self::start_with(preset, dir, TorClientConfigBuilder::default())
+    }
+
+    /// Starts with settings that the user chose the last time.
+    fn start_set(id: &str, dir: &Path, change: impl FnOnce(&mut Settings)) -> Self {
+        let mut profile = Cell::parse(id).unwrap().open(dir).unwrap();
+        change(&mut profile.settings);
+        profile.save().unwrap();
+        drop(profile);
+        Self::start(id, dir)
     }
 
     fn start_with(id: &str, dir: &Path, tor: TorClientConfigBuilder) -> Self {
@@ -516,6 +554,11 @@ impl Browser {
             opened: Vec::new(),
             updates: Vec::new(),
             installers: Vec::new(),
+            sign_ins: Vec::new(),
+            found: Vec::new(),
+            inspected: Vec::new(),
+            controls: Vec::new(),
+            icons: 0,
         };
         browser.wait("the empty tab", |b| {
             b.tab.load_status() == LoadStatus::Complete
@@ -541,6 +584,11 @@ impl Browser {
                 Event::Opened(webview) => self.opened.push(webview),
                 Event::UpdateChecked(result) => self.updates.push(result),
                 Event::UpdateReady(result) => self.installers.push(result),
+                Event::SignIn(_, request) => self.sign_ins.push(request),
+                Event::Found(_, current, count) => self.found.push((current, count)),
+                Event::Inspected(_, found) => self.inspected.push(*found),
+                Event::Control(_, control) => self.controls.push(control),
+                Event::Icon(_) => self.icons += 1,
                 _ => {}
             }
         }
@@ -617,9 +665,11 @@ impl Browser {
             received,
             warnings,
             opened,
+            sign_ins,
+            controls,
             ..
         } = self;
-        drop((tab, received, warnings, opened));
+        drop((tab, received, warnings, opened, sign_ins, controls));
         engine.close().unwrap();
     }
 }
@@ -1140,6 +1190,10 @@ fn session_sweeper(dir: &Path) {
         });
         assert_eq!(b.js("document.cookie"), text(expected), "{host}");
     }
+    b.close();
+    let jar = fs::read_to_string(dir.join("standard/engine/cookie_jar.json")).unwrap();
+    // Its name is there again, because it was visited again. Its cookie is not.
+    assert!(jar.contains("\"old.test\": []"), "{jar}");
 }
 
 /// Says in its title what an earlier visit left, then leaves the same itself.
@@ -2066,4 +2120,432 @@ fn real_tor(dir: &Path) {
     forgets(&profile, "2gzyxa5ihm7nsggf");
     forgets(&profile.join("tor"), "check.torproject.org");
     forgets(&profile.join("tor"), "2gzyxa5ihm7nsggf");
+}
+
+/// Titles and addresses in the history, the newest first.
+fn history(b: &Browser) -> Vec<(String, String)> {
+    let all = b.engine.with_profile(|p| p.history.recent(100));
+    all.into_iter().map(|f| (f.title, f.url)).collect()
+}
+
+fn history_is_kept(dir: &Path) {
+    let server = Server::start(|path| page("", &format!("<title>{path}</title>")));
+    let mut b = Browser::start("standard", dir);
+    let first = server.url("127.0.0.1", "/first");
+    b.engine
+        .navigate(&b.tab, server.url("127.0.0.1", "/first?utm_source=mail"));
+    b.wait_title("/first");
+    b.engine
+        .navigate(&b.tab, server.url("127.0.0.1", "/second"));
+    b.wait_title("/second");
+    let expected = [
+        ("/second".into(), server.url("127.0.0.1", "/second").into()),
+        ("/first".into(), first.to_string()),
+    ];
+    // The address with the tracking parameter is not in it.
+    assert_eq!(history(&b), expected);
+    b.close();
+    let file = fs::read(dir.join("standard/history.bin")).unwrap();
+    let readable = String::from_utf8_lossy(&file).contains("first");
+    assert!(!readable, "the file must be locked");
+    let profile = Cell::parse("standard").unwrap().open(dir).unwrap();
+    assert_eq!(profile.history.len(), 2);
+}
+
+fn history_is_not_kept(id: &str, dir: &Path) {
+    let server = Server::start(|path| page("", &format!("<title>{path}</title>")));
+    let mut b = Browser::start(id, dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/first"));
+    b.wait_title("/first");
+    assert_eq!(history(&b), []);
+}
+
+/// Visits a site that stores something, and closes the window.
+fn visit_and_close(dir: &Path, forgets: bool) -> Profile {
+    let server = Server::start(|_| {
+        page(
+            "Set-Cookie: sid=1; Max-Age=9999\r\n",
+            "<title>ready</title><script>localStorage.a = 'old'</script>",
+        )
+    });
+    let mut b = Browser::start_set("standard", dir, |s| s.forget_on_close = forgets);
+    b.engine.navigate(&b.tab, server.url("site.test", "/page"));
+    b.wait_title("ready");
+    assert_eq!(b.js("localStorage.a"), text("old"));
+    b.close();
+    Cell::parse("standard").unwrap().open(dir).unwrap()
+}
+
+/// Files of the window that still name the site, or hold what it stored.
+fn traces(dir: &Path) -> Vec<PathBuf> {
+    let has = |content: &[u8], part: &[u8]| content.windows(part.len()).any(|w| w == part);
+    let mut all = walk(&dir.join("standard"));
+    all.retain(|f| {
+        let content = fs::read(f).unwrap_or_default();
+        has(&content, b"site.test") && !f.ends_with("audit.jsonl")
+    });
+    all
+}
+
+fn forget_on_close(dir: &Path) {
+    let profile = visit_and_close(dir, true);
+    assert!(profile.history.is_empty() && profile.visits.is_empty());
+    assert!(profile.settings.forget_on_close);
+    let left = traces(dir);
+    assert!(left.is_empty(), "the site is still named in {left:?}");
+}
+
+/// Shows that `forget_on_close` would find something.
+fn windows_remember_otherwise(dir: &Path) {
+    let profile = visit_and_close(dir, false);
+    assert!(!profile.history.is_empty() && !profile.visits.is_empty());
+    assert!(!traces(dir).is_empty());
+}
+/// Every file below a folder.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .flat_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
+/// `http_allowed_in_standard` shows that the same page opens without the setting.
+fn https_only_setting(dir: &Path) {
+    let server = Server::start(|_| page("", "<title>plain</title>"));
+    let mut b = Browser::start_set("standard", dir, |s| s.https_only = true);
+    b.engine
+        .navigate(&b.tab, server.url("plain.test", "/secret"));
+    b.settle();
+    assert!(server.asked_for("/secret").is_none());
+    b.engine
+        .download(server.url("plain.test", "/a.pdf"), dir.join("downloads"));
+    b.wait("the download", |b| !b.downloaded.is_empty());
+    assert!(b.downloaded[0].is_err() && server.asked_for("/a.pdf").is_none());
+}
+
+fn plain_scripts_setting(dir: &Path) {
+    let server = Server::start(|_| page("", "<title>ready</title>"));
+    let mut b = Browser::start_set("standard", dir, |s| s.plain_scripts = true);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    assert_eq!(b.js("typeof WebAssembly"), text("undefined"));
+}
+
+fn settings_need_the_audit_log(dir: &Path) {
+    let mut b = Browser::start("standard", dir);
+    let off = Settings {
+        link_cleaner: false,
+        ..b.engine.with_profile(|p| p.settings.clone())
+    };
+    b.engine.set_settings(off.clone()).unwrap();
+    assert!(
+        b.log()
+            .contains(&"setting-changed  Link Cleaner off".into())
+    );
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("standard/audit.jsonl"))
+        .unwrap();
+    log.write_all(b"{}\n").unwrap();
+    let on = Settings {
+        link_cleaner: true,
+        ..off.clone()
+    };
+    assert!(b.engine.set_settings(on).is_err());
+    assert!(!b.engine.with_profile(|p| p.settings.link_cleaner));
+    // What has nothing to do with protection still changes.
+    let large = Settings {
+        text_size: 125,
+        ..off
+    };
+    b.engine.set_settings(large).unwrap();
+    b.turn();
+}
+
+fn pages_get_zoom_and_theme(dir: &Path) {
+    let server = Server::start(|_| page("", "<title>ready</title>"));
+    let mut b = Browser::start_set("standard", dir, |s| {
+        s.dark_pages = true;
+        s.page_zoom = 150;
+    });
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    let dark = "matchMedia('(prefers-color-scheme: dark)').matches";
+    assert_eq!(b.js(dark), JSValue::Boolean(true));
+    assert_eq!(b.js("devicePixelRatio"), JSValue::Number(1.5));
+    b.engine.with_profile(|p| p.settings.dark_pages = false);
+    b.engine.show_theme(&b.tab);
+    b.wait("light colors", |b| b.js(dark) == JSValue::Boolean(false));
+}
+
+fn loading_can_be_stopped(dir: &Path) {
+    let server = Server::start(|path| {
+        if path == "/slow.js" {
+            thread::sleep(Duration::from_secs(15));
+        }
+        page(
+            "",
+            "<title>half</title><p>text<script src=/slow.js></script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait("the slow part", |_| server.asked_for("/slow.js").is_some());
+    assert!(b.engine.is_loading(&b.tab));
+    b.engine.stop(&b.tab);
+    let start = Instant::now();
+    b.wait("the stop", |b| !b.engine.is_loading(&b.tab));
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        b.js("document.querySelector('p').textContent"),
+        text("text")
+    );
+}
+
+fn words_are_found(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>words</title><p>One fish</p><p>two FISH</p><p hidden>fish</p><script>var fish</script><p style='margin-top:3000px' id=last>red fish",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("words");
+    let mut find = |words: &str, back| {
+        b.engine.find(&b.tab, words, back);
+        b.wait("the answer", |b| !b.found.is_empty());
+        b.found.remove(0)
+    };
+    // The hidden word and the script do not count.
+    assert_eq!(find("fish", None), (1, 3));
+    assert_eq!(find("fish", Some(false)), (2, 3));
+    assert_eq!(find("fish", Some(false)), (3, 3));
+    assert_eq!(find("fish", Some(false)), (1, 3));
+    assert_eq!(find("fish", Some(true)), (3, 3));
+    assert_eq!(find("bird", None), (0, 0));
+    // Words are never run as a script.
+    assert_eq!(find("\", 0); document.title = 'run'; (\"", None), (0, 0));
+    find("red", None);
+    assert_eq!(b.js("getSelection().toString()"), text("red"));
+    assert_eq!(b.js("scrollY > 1000"), JSValue::Boolean(true));
+    assert_eq!(b.js("document.title"), text("words"));
+}
+
+fn sites_can_ask_for_a_sign_in(dir: &Path) {
+    let server = Server::listen(|mut stream: TcpStream, seen| {
+        let request = read_request(&mut stream);
+        let known = BASE64_STANDARD.encode("me:OPENSESAME");
+        let answer = if request.contains(&format!("Basic {known}")) {
+            page("", "<title>inside</title>")
+        } else {
+            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Type: text/html\r\nContent-Length: 22\r\nConnection: close\r\n\r\n<title>outside</title>".to_vec()
+        };
+        seen.lock().unwrap().push(request);
+        let _ = stream.write_all(&answer);
+    });
+    let mut b = Browser::start("standard", dir);
+    // Not answering refuses.
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/a"));
+    b.wait("the question", |b| !b.sign_ins.is_empty());
+    let asked = b.sign_ins.remove(0);
+    assert_eq!(asked.url().path(), "/a");
+    drop(asked);
+    b.wait_title("outside");
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/b"));
+    b.wait("the question", |b| !b.sign_ins.is_empty());
+    b.sign_ins
+        .remove(0)
+        .authenticate("me".into(), "OPENSESAME".into());
+    b.wait_title("inside");
+    b.close();
+    for file in walk(dir) {
+        let content = fs::read(&file).unwrap_or_default();
+        let content = String::from_utf8_lossy(&content);
+        assert!(!content.contains("OPENSESAME"), "{file:?}");
+    }
+}
+
+fn diagnostics_hide_secrets(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "Set-Cookie: sid=COOKIESECRET\r\n",
+            "<title>ready</title><script>console.warn('hello'); localStorage.note = 'STORESECRET';</script>",
+        )
+    });
+    let mut b = Browser::start_set("standard", dir, |s| s.developer = true);
+    b.engine
+        .navigate(&b.tab, server.url("site.test", "/a?token=URLSECRET&page=2"));
+    b.wait_title("ready");
+    b.engine
+        .navigate(&b.tab, server.url("site.test", "/b?utm_source=mail"));
+    b.wait("the second page", |_| server.asked_for("/b").is_some());
+    b.wait_title("ready");
+    b.engine.run_script(&b.tab, "[1 + 1, 'two']");
+    b.engine.run_script(&b.tab, "nothing.here");
+    b.wait("the answers", |b| {
+        b.engine.with_diagnostics(|d| {
+            let own = d.messages.iter().filter(|m| m.own).count();
+            own == 4 && d.messages.iter().any(|m| m.text.contains("hello"))
+        })
+    });
+    b.engine.inspect(&b.tab);
+    b.wait("the inspection", |b| !b.inspected.is_empty());
+    let cookies = b.engine.cookies(server.url("site.test", "/"));
+    assert_eq!((cookies[0].name.as_str(), cookies[0].length), ("sid", 12));
+    assert_eq!(b.inspected[0].local, [("note".to_owned(), 11)]);
+    let (messages, requests) = b.engine.with_diagnostics(|d| {
+        let messages: Vec<_> = d.messages.iter().map(|m| m.text.clone()).collect();
+        let requests: Vec<_> = d
+            .requests
+            .iter()
+            .map(|r| format!("{} {} {:?} {}", r.method, r.url, r.headers, r.note))
+            .collect();
+        (messages.join("\n"), requests.join("\n"))
+    });
+    assert!(messages.contains("[2, \"two\"]"), "{messages}");
+    assert!(messages.contains("not defined"), "{messages}");
+    assert!(requests.contains("page=2") && requests.contains("token=[hidden]"));
+    assert!(requests.contains("Link Cleaner forwarded it"), "{requests}");
+    let seen = format!("{messages}{requests}{:?}", b.inspected);
+    assert!(!seen.contains("SECRET"), "{seen}");
+}
+
+fn diagnostics_are_off(dir: &Path) {
+    let server =
+        Server::start(|_| page("", "<title>ready</title><script>console.log('x')</script>"));
+    // Banking never records, even if its settings file was changed.
+    let mut b = Browser::start_set("banking", dir, |s| s.developer = true);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    b.settle();
+    let kept = |b: &Browser| {
+        b.engine
+            .with_diagnostics(|d| d.messages.len() + d.requests.len())
+    };
+    assert_eq!(kept(&b), 0);
+}
+
+fn browsing_data_can_be_cleared(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "Set-Cookie: sid=1; Max-Age=9999\r\n",
+            "<title>ready</title>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    for host in ["one.test", "two.test", "127.0.0.1"] {
+        b.engine.navigate(&b.tab, server.url(host, "/"));
+        b.wait("the page", |b| {
+            b.tab.url().is_some_and(|u| u.host_str() == Some(host))
+                && b.tab.page_title().as_deref() == Some("ready")
+        });
+        b.js("localStorage.a = 'kept'");
+    }
+    let names = |b: &Browser| -> Vec<_> {
+        let sites = b.engine.sites();
+        sites.into_iter().map(|(name, ..)| name).collect()
+    };
+    assert!(
+        names(&b).contains(&"one.test".to_owned()),
+        "{:?}",
+        names(&b)
+    );
+    // One site, and the other stays.
+    b.engine.sweep(&["one.test".into()]);
+    b.wait("the first site", |b| !names(b).contains(&"one.test".into()));
+    assert!(names(&b).contains(&"two.test".to_owned()));
+    b.engine.clear_sites();
+    b.wait("every site", |b| names(b).is_empty());
+    for host in ["two.test", "127.0.0.1"] {
+        let left = b.engine.cookies(server.url(host, "/"));
+        assert!(left.is_empty(), "{host} still has a cookie");
+    }
+    assert!(b.engine.with_profile(|p| p.visits.is_empty()));
+}
+
+fn downloads_can_be_cancelled(dir: &Path) {
+    let server = Server::listen(|mut stream: TcpStream, seen| {
+        let request = read_request(&mut stream);
+        seen.lock().unwrap().push(request);
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 90000000\r\n\r\n%PDF-1.7",
+        );
+        while stream.write_all(&[b'x'; 10_000]).is_ok() {
+            thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let folder = dir.join("downloads");
+    let mut b = Browser::start("standard", dir);
+    let id = b
+        .engine
+        .download(server.url("127.0.0.1", "/big.pdf"), folder.clone());
+    b.wait("some of it", |b| {
+        let progress = b.engine.progress(id);
+        progress.is_some_and(|p| p.done.load(Ordering::Relaxed) > 20_000)
+    });
+    assert!(b.engine.is_downloading());
+    b.engine.progress(id).unwrap().cancel();
+    b.wait("the end", |b| !b.downloaded.is_empty());
+    assert_eq!(b.downloaded.remove(0).unwrap_err(), "Cancelled.");
+    b.wait("the worker", |b| !b.engine.is_downloading());
+    let state = b.engine.with_profile(|p| p.downloads[0].state.clone());
+    assert_eq!(state, State::Failed("Cancelled.".into()));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    // Closing the window ends a download as well.
+    b.engine
+        .download(server.url("127.0.0.1", "/big.pdf"), folder.clone());
+    b.wait("the file", |_| fs::read_dir(&folder).unwrap().count() > 0);
+    b.close();
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+fn pages_have_menus_and_icons(dir: &Path) {
+    // One blue pixel, as a bitmap.
+    let mut icon =
+        b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+    icon.extend([0; 24]);
+    icon.extend([255, 0, 0, 0]);
+    let server = Server::listen(move |mut stream: TcpStream, seen| {
+        let request = read_request(&mut stream);
+        let answer = if request.starts_with("GET /icon.bmp") {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/bmp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                icon.len()
+            );
+            [head.as_bytes(), &icon].concat()
+        } else {
+            page(
+                "",
+                "<title>ready</title><link rel=icon href=/icon.bmp><a href=/there style='position:fixed;inset:0;font-size:90px'>link link link link link link link link link link",
+            )
+        };
+        seen.lock().unwrap().push(request);
+        let _ = stream.write_all(&answer);
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    b.wait("the icon", |b| b.icons > 0 && b.tab.favicon().is_some());
+    let color = b.tab.favicon().map(|i| i.data()[..3].to_vec()).unwrap();
+    assert!(color == [255, 0, 0] || color == [0, 0, 255], "{color:?}");
+    for action in [MouseButtonAction::Down, MouseButtonAction::Up] {
+        let at = DevicePoint::new(60.0, 60.0);
+        let click = MouseButtonEvent::new(action, MouseButton::Secondary, at.into());
+        b.tab.notify_input_event(InputEvent::MouseButton(click));
+    }
+    b.wait("the menu", |b| !b.controls.is_empty());
+    let EmbedderControl::ContextMenu(menu) = b.controls.remove(0) else {
+        panic!("another control");
+    };
+    let link = menu.element_info().link_url.clone();
+    assert_eq!(link, Some(server.url("127.0.0.1", "/there")));
 }

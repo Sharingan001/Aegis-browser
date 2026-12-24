@@ -9,16 +9,12 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
 
 use aws_lc_rs::{hmac, rand};
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Foundation::LocalFree;
-use windows_sys::Win32::Security::Cryptography::{
-    CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-};
 
 use crate::profile::now;
+use crate::store::windows_account;
 
 const LOG: &str = "audit.jsonl";
 /// Older entries, moved here when the log grows too large.
@@ -271,42 +267,6 @@ fn new_key(dir: &Path) -> io::Result<hmac::Key> {
     rand::fill(&mut secret).map_err(|_| io::Error::other("no random numbers"))?;
     fs::write(dir.join(KEY), windows_account(&secret, true)?)?;
     Ok(hmac::Key::new(hmac::HMAC_SHA256, &secret))
-}
-
-/// Locks or unlocks bytes with the signed-in Windows account (DPAPI).
-fn windows_account(bytes: &[u8], lock: bool) -> io::Result<Vec<u8>> {
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: bytes.len() as u32,
-        pbData: bytes.as_ptr().cast_mut(),
-    };
-    let mut output = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: null_mut(),
-    };
-    let flags = CRYPTPROTECT_UI_FORBIDDEN;
-    // SAFETY: `input` describes `bytes`, which outlives the call and is only
-    // read. On success Windows fills `output` with memory we copy and free.
-    unsafe {
-        let ok = if lock {
-            CryptProtectData(&input, null(), null(), null(), null(), flags, &mut output)
-        } else {
-            CryptUnprotectData(
-                &input,
-                null_mut(),
-                null(),
-                null(),
-                null(),
-                flags,
-                &mut output,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let copy = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
-        LocalFree(output.pbData.cast());
-        Ok(copy)
-    }
 }
 
 #[cfg(test)]

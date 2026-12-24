@@ -40,6 +40,18 @@ pub fn public_roots() -> RootCertStore {
     webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect()
 }
 
+/// Checks the address of an encrypted DNS server.
+pub fn resolver(address: &str) -> io::Result<Url> {
+    Url::parse(address)
+        .ok()
+        .filter(|u| {
+            u.scheme() == "https" && matches!(u.host(), Some(Host::Ipv4(_) | Host::Ipv6(_)))
+        })
+        .ok_or(io::Error::other(
+            "The DNS server must be an https address with a number, such as https://9.9.9.9/dns-query.",
+        ))
+}
+
 /// Which way a window's connections go.
 #[expect(clippy::large_enum_variant, reason = "a window has one")]
 pub enum Route {
@@ -125,14 +137,7 @@ pub fn start(route: Route, tell: impl Fn(News) + Send + Sync + 'static) -> io::R
 
 impl Dns {
     fn new(resolver: &str, roots: RootCertStore) -> io::Result<Self> {
-        let resolver = Url::parse(resolver)
-        .ok()
-        .filter(|u| {
-            u.scheme() == "https" && matches!(u.host(), Some(Host::Ipv4(_) | Host::Ipv6(_)))
-        })
-        .ok_or(io::Error::other(
-            "dns_resolver in settings.json must be an https address with a number, such as https://9.9.9.9/dns-query",
-        ))?;
+        let resolver = self::resolver(resolver)?;
         let tls = ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
         ))

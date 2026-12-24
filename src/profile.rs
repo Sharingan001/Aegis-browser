@@ -1,4 +1,4 @@
-//! A Cell's own folder: settings, visit times and the engine's site data.
+//! A Cell's own folder: settings, visit times, history, bookmarks and the engine's site data.
 //! Everything here stays on this computer.
 
 use std::collections::BTreeMap;
@@ -8,53 +8,47 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 
 use crate::audit::AuditLog;
+use crate::bookmarks::Bookmark;
+use crate::downloads::{Record, State};
+use crate::history::History;
 use crate::ledger::Ledger;
-use crate::links::KeepMap;
-use crate::relay::DEFAULT_RESOLVER;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Settings {
-    pub link_cleaner: bool,
-    pub link_cleaner_keep: KeepMap,
-    pub sweep_after_days: u32,
-    pub sweep_keep: Vec<String>,
-    /// The encrypted DNS server. Its address must be a number.
-    pub dns_resolver: String,
-    /// Which of the window's colors marks this Cell.
-    pub cell_color: usize,
-    /// Off until the user turns it on, because it contacts a server.
-    pub check_updates: bool,
-}
+use crate::settings::Settings;
+use crate::store::{Form, load, save};
 
 /// Held open while a window uses the folder.
 pub const LOCK: &str = "in-use.lock";
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            link_cleaner: true,
-            link_cleaner_keep: KeepMap::new(),
-            sweep_after_days: 14,
-            sweep_keep: Vec::new(),
-            dns_resolver: DEFAULT_RESOLVER.into(),
-            cell_color: 0,
-            check_updates: false,
-        }
-    }
-}
-
 /// Registrable domain to the time of the last visit, in seconds since 1970.
 pub type Visits = BTreeMap<String, u64>;
+
+/// A tab to open again: its address and title.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LastTab {
+    pub url: String,
+    pub title: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastTabs {
+    pub tabs: Vec<LastTab>,
+    pub active: usize,
+    /// The window restarts itself, so the tabs open again whatever the settings say.
+    pub restarting: bool,
+}
 
 pub struct Profile {
     pub dir: PathBuf,
     pub settings: Settings,
     pub visits: Visits,
     pub ledger: Ledger,
+    pub history: History,
+    pub bookmarks: Vec<Bookmark>,
+    pub downloads: Vec<Record>,
+    pub last_tabs: LastTabs,
     /// Set where nothing about a visit is kept. The ledger then stays in memory.
     pub forgets: bool,
     pub audit: AuditLog,
@@ -92,10 +86,23 @@ impl Profile {
             io::Error::new(e.kind(), format!("the audit log cannot be opened: {e}"))
         })?;
         let mut problems = Vec::from_iter(problem);
+        let settings: Settings = load(dir, "settings.json", Form::Plain, &mut problems)?;
+        let mut downloads: Vec<Record> = load(dir, "downloads.bin", Form::Locked, &mut problems)?;
+        for record in &mut downloads {
+            if record.state == State::Running {
+                record.state = State::Failed("Aegis closed before it was complete".into());
+            }
+        }
+        let mut history: History = load(dir, "history.bin", Form::Locked, &mut problems)?;
+        history.expire(settings.history_days, now());
         Ok(Self {
-            settings: load(dir, "settings.json", &mut problems)?,
-            visits: load(dir, "visits.json", &mut problems)?,
-            ledger: load(dir, "ledger.json", &mut problems)?,
+            settings: settings.repaired(),
+            visits: load(dir, "visits.json", Form::Plain, &mut problems)?,
+            ledger: load(dir, "ledger.json", Form::Plain, &mut problems)?,
+            history,
+            bookmarks: load(dir, "bookmarks.bin", Form::Locked, &mut problems)?,
+            downloads,
+            last_tabs: load(dir, "tabs.bin", Form::Locked, &mut problems)?,
             forgets: false,
             dir: dir.to_owned(),
             audit,
@@ -105,40 +112,32 @@ impl Profile {
     }
 
     pub fn save(&self) -> io::Result<()> {
-        store(&self.dir, "settings.json", &self.settings)?;
-        store(&self.dir, "visits.json", &self.visits)?;
+        save(&self.dir, "settings.json", Form::Plain, &self.settings)?;
+        save(&self.dir, "visits.json", Form::Plain, &self.visits)?;
         if self.forgets {
             return Ok(());
         }
-        store(&self.dir, "ledger.json", &self.ledger)
+        save(&self.dir, "ledger.json", Form::Plain, &self.ledger)
     }
-}
 
-fn load<T: Default + DeserializeOwned>(
-    dir: &Path,
-    name: &str,
-    problems: &mut Vec<String>,
-) -> io::Result<T> {
-    let path = dir.join(name);
-    let text = match fs::read(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(T::default()),
-        Err(e) => return Err(e),
-    };
-    serde_json::from_slice(&text).or_else(|e| {
-        fs::rename(&path, dir.join(format!("{name}.unreadable")))?;
-        problems.push(format!(
-            "{name} could not be read ({e}). Defaults are in use."
-        ));
-        Ok(T::default())
-    })
-}
+    /// Writes the history, if it changed.
+    pub fn save_history(&mut self) -> io::Result<()> {
+        if self.history.unsaved && !self.forgets {
+            save(&self.dir, "history.bin", Form::Locked, &self.history)?;
+            self.history.unsaved = false;
+        }
+        Ok(())
+    }
 
-/// Writes beside the target and renames, so a crash cannot leave half a file.
-fn store(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
-    let temporary = dir.join(format!("{name}.new"));
-    fs::write(&temporary, serde_json::to_vec_pretty(value)?)?;
-    fs::rename(temporary, dir.join(name))
+    /// Writes the bookmarks, the list of downloads and the open tabs.
+    pub fn save_lists(&self) -> io::Result<()> {
+        if self.forgets {
+            return Ok(());
+        }
+        save(&self.dir, "bookmarks.bin", Form::Locked, &self.bookmarks)?;
+        save(&self.dir, "downloads.bin", Form::Locked, &self.downloads)?;
+        save(&self.dir, "tabs.bin", Form::Locked, &self.last_tabs)
+    }
 }
 
 /// Session Sweeper: which `stored` sites were last visited too long ago.
@@ -209,17 +208,35 @@ mod tests {
         profile.settings.link_cleaner = false;
         profile.visits.insert("a.example".into(), 5);
         profile.ledger.change("a.example", Change::Quiet);
+        profile
+            .history
+            .add(&"https://a.example/".parse().unwrap(), now());
+        crate::bookmarks::add(&mut profile.bookmarks, "https://b.example/", "B", 5);
+        let everything = |profile: &mut Profile| {
+            profile.save().unwrap();
+            profile.save_history().unwrap();
+            profile.save_lists().unwrap();
+        };
         profile.forgets = true;
-        profile.save().unwrap();
-        assert!(!dir.path().join("ledger.json").exists());
+        everything(&mut profile);
+        for name in [
+            "ledger.json",
+            "history.bin",
+            "bookmarks.bin",
+            "downloads.bin",
+            "tabs.bin",
+        ] {
+            assert!(!dir.path().join(name).exists(), "{name}");
+        }
         profile.forgets = false;
-        profile.save().unwrap();
+        everything(&mut profile);
         drop(profile);
 
         let profile = Profile::open(dir.path()).unwrap();
         assert!(!profile.settings.link_cleaner);
         assert_eq!(profile.visits["a.example"], 5);
         assert!(profile.ledger.is_quiet("a.example"));
+        assert_eq!((profile.history.len(), profile.bookmarks.len()), (1, 1));
         drop(profile);
 
         fs::write(dir.path().join("settings.json"), "{broken").unwrap();

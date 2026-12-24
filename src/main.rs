@@ -87,7 +87,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     let cell = Cell::parse(arguments.first().map_or("standard", String::as_str))?;
     let address = arguments.get(1).map_or("about:blank", String::as_str);
-    let first = parse_address(address, false).ok_or(format!("'{address}' is not a web address"))?;
+    let first = parse_address(address, None).ok_or(format!("'{address}' is not a web address"))?;
     if cell.preset.uses_tor() && !accepts_tor_limits() {
         return Ok(());
     }

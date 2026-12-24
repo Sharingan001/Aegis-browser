@@ -1,5 +1,7 @@
 //! Protection presets and what this engine can actually enforce for each.
 
+use crate::settings::{RESOLVERS, Settings};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Surface {
     S1 = 1,
@@ -89,10 +91,16 @@ impl Preset {
 
     /// Plain statements about this preset, for the posture panel. `keeps_data` is
     /// false in a window that forgets everything when it closes.
-    pub fn posture(&self, keeps_data: bool) -> Vec<(bool, &'static str)> {
-        vec![
+    pub fn posture(&self, keeps_data: bool, settings: &Settings) -> Vec<(bool, String)> {
+        let resolver = settings.dns_resolver.as_str();
+        let resolver = RESOLVERS
+            .iter()
+            .find(|(_, address)| *address == resolver)
+            .map_or(resolver, |(name, _)| name);
+        let names = format!("Names are looked up over encrypted DNS only, at {resolver}");
+        let lines = [
             (
-                self.https_only(),
+                self.https_only() || settings.https_only,
                 if self.uses_tor() {
                     "Unencrypted pages are refused (except onion addresses, which Tor encrypts)"
                 } else {
@@ -126,7 +134,7 @@ impl Preset {
                 if self.uses_tor() {
                     "All traffic goes through Tor, on a separate path for each site, or not at all"
                 } else {
-                    "Names are looked up over encrypted DNS only (Quad9, unless settings.json names another)"
+                    &names
                 },
             ),
             (
@@ -154,7 +162,19 @@ impl Preset {
                 self.uses_tor(),
                 "Your IP address is hidden from sites (without Tor, sites can tell that your Cells share one address)",
             ),
-        ]
+            (
+                !keeps_data || !settings.keeps_history(self),
+                "No list of the pages you visit is kept",
+            ),
+            (
+                self.surface >= Surface::S3 || settings.plain_scripts,
+                "Scripts run without speed-ups and WebAssembly, which attackers like to use",
+            ),
+        ];
+        lines
+            .into_iter()
+            .map(|(on, text)| (on, text.to_owned()))
+            .collect()
     }
 }
 

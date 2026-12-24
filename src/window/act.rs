@@ -1,0 +1,924 @@
+//! Carries out what the user did in the interface.
+
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+use servo::{WebRenderDebugOption, WebView};
+use url::Url;
+use winit::window::Fullscreen;
+
+use super::{Browser, Clear, Do, Find, Full, MAX_TABS, Page, Panel, Tab};
+use crate::bookmarks::{self, Bookmark};
+use crate::cell::{self, Cell};
+use crate::downloads::State;
+use crate::engine::{parse_address, site_of};
+use crate::handoff;
+use crate::ledger::Change;
+use crate::palette::Action;
+use crate::profile::{LastTab, now};
+use crate::settings::{Settings, Startup};
+
+/// Larger files are no backups or bookmarks of a person.
+const MAX_IMPORT: u64 = 50_000_000;
+
+pub(super) fn blank() -> Url {
+    Url::parse("about:blank").expect("about:blank is valid")
+}
+
+fn is_site(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
+impl Browser {
+    pub(super) fn act(&mut self, action: Do) {
+        self.window.request_redraw();
+        match action {
+            Do::Run(action) => self.run_command(action),
+            Do::Go(text) => self.go(&text),
+            Do::Open(text, behind) => {
+                let Some(url) = parse_address(&text, None) else {
+                    return self.tell("This address cannot be opened.");
+                };
+                if self.has_room() {
+                    let view = self.engine().open(url, self.window.scale_factor() as f32);
+                    self.add_tab(Tab::new(view, Some(Page::Start)), behind);
+                }
+            }
+            Do::Show(index) => self.show_tab(index),
+            Do::Close(index) => self.close(index),
+            Do::CloseOthers(index, from) => {
+                for other in (from..self.tabs.len()).rev().filter(|i| *i != index) {
+                    self.close_tab(other);
+                }
+            }
+            Do::Duplicate(index) => {
+                let url = self.tabs.get(index).and_then(Tab::address);
+                if let Some(url) = url {
+                    self.act(Do::Open(url, false));
+                }
+            }
+            Do::MoveTab(from, to) => {
+                if from < self.tabs.len() && to < self.tabs.len() {
+                    let active = self.tabs[self.active].view.id();
+                    let tab = self.tabs.remove(from);
+                    self.tabs.insert(to, tab);
+                    let place = self.tabs.iter().position(|t| t.view.id() == active);
+                    self.active = place.unwrap_or(0);
+                }
+            }
+            Do::Offer(url) => {
+                self.menu = None;
+                let signs = self.engine().check(&url);
+                self.ask(Panel::Offer { url, signs });
+            }
+            Do::Download(url) => {
+                self.panel = None;
+                self.download(url);
+                self.next_question();
+            }
+            Do::Cancel(id) => {
+                if let Some(progress) = self.engine().progress(id) {
+                    progress.cancel();
+                }
+            }
+            Do::Retry(id) => {
+                let url = self.engine().with_profile(|p| {
+                    let at = p.downloads.iter().position(|r| r.id == id)?;
+                    Url::parse(&p.downloads.remove(at).url).ok()
+                });
+                self.shown_downloads.retain(|d| *d != id);
+                if let Some(url) = url {
+                    self.download(url);
+                }
+            }
+            Do::Keep(id) => {
+                if let Err(e) = self.engine().keep_download(id) {
+                    self.tell(format!("Could not keep the file: {e}"));
+                }
+            }
+            Do::PutAway(id) => self.shown_downloads.retain(|d| *d != id),
+            Do::Forget(id) => {
+                self.shown_downloads.retain(|d| *d != id);
+                self.engine()
+                    .with_profile(|p| p.downloads.retain(|r| r.id != id));
+                self.engine().save_lists();
+            }
+            Do::ForgetDownloads => {
+                self.engine()
+                    .with_profile(|p| p.downloads.retain(|r| r.state == State::Running));
+                self.engine().save_lists();
+            }
+            Do::ShowFile(path) => self.show_file(&path),
+            Do::PickDownloads => {
+                let dialog = rfd::FileDialog::new().set_parent(&self.window);
+                if let Some(folder) = dialog.pick_folder() {
+                    self.change_settings(|s| s.downloads_dir = Some(folder));
+                }
+            }
+            Do::Sweep(sites) => {
+                self.engine().sweep(&sites);
+                self.pages.sites = None;
+                self.tell(format!(
+                    "Cleared cookies and storage of {} site(s).",
+                    sites.len()
+                ));
+                if matches!(self.panel, Some(Panel::Sweep { .. })) {
+                    self.panel = None;
+                    self.next_question();
+                }
+            }
+            Do::Clear(choice) => {
+                self.panel = None;
+                self.clear(&choice);
+                self.next_question();
+            }
+            Do::Set(settings) => self.set(*settings),
+            Do::DeleteVisits(ids) => {
+                self.engine().with_profile(|p| p.history.remove(&ids));
+                self.engine().save_history();
+                self.pages.history.selected.clear();
+            }
+            Do::ExportHistory(found) => {
+                let text = self.engine().with_profile(|p| p.history.to_csv(&found));
+                self.save_file("Aegis history.csv", ("Table", "csv"), &text);
+            }
+            Do::EditBookmark(old, new) => self.edit_bookmark(&old, new),
+            Do::RaiseBookmark(at) => {
+                self.engine().with_profile(|p| {
+                    if at > 0 && at < p.bookmarks.len() {
+                        p.bookmarks.swap(at - 1, at);
+                    }
+                });
+                self.engine().save_lists();
+            }
+            Do::ExportBookmarks => {
+                let text = self
+                    .engine()
+                    .with_profile(|p| bookmarks::to_html(&p.bookmarks));
+                self.save_file("Aegis bookmarks.html", ("Bookmarks", "html"), &text);
+            }
+            Do::ImportBookmarks => {
+                if let Some(text) = self.read_file(("Bookmarks", "html")) {
+                    let text = String::from_utf8_lossy(&text);
+                    let count = self
+                        .engine()
+                        .with_profile(|p| bookmarks::from_html(&mut p.bookmarks, &text, now()));
+                    self.engine().save_lists();
+                    self.tell(format!("Added {count} new bookmark(s)."));
+                }
+            }
+            Do::BackUp => {
+                let text = self
+                    .engine()
+                    .with_profile(|p| backup(&p.settings, &p.bookmarks));
+                self.save_file("Aegis backup.json", ("Aegis backup", "json"), &text);
+            }
+            Do::PickBackup => {
+                if let Some(text) = self.read_file(("Aegis backup", "json")) {
+                    match read_backup(&text) {
+                        Ok((settings, bookmarks)) => {
+                            let changes = self
+                                .engine()
+                                .with_profile(|p| settings.protection_changes(&p.settings));
+                            self.ask(Panel::Restore {
+                                settings: Box::new(settings),
+                                bookmarks,
+                                changes,
+                            });
+                        }
+                        Err(e) => self.tell(e),
+                    }
+                }
+            }
+            Do::Restore(settings, marks) => {
+                self.panel = None;
+                self.set(*settings);
+                self.engine().with_profile(|p| {
+                    for mark in &marks {
+                        bookmarks::add(&mut p.bookmarks, &mark.url, &mark.title, mark.time);
+                    }
+                });
+                self.engine().save_lists();
+                self.next_question();
+            }
+            Do::HandOff(to, url) => {
+                self.panel = None;
+                self.menu = None;
+                self.tell(format!("Opening the page in {}...", to.label()));
+                let program = std::env::current_exe().ok();
+                self.engine().hand_off(to, url, program);
+                self.next_question();
+            }
+            Do::OpenCell(id) => {
+                let started = Cell::parse(&id).and_then(|cell| start(&cell));
+                // A refused name stays, so that it can be corrected.
+                match started {
+                    Ok(()) => {
+                        self.notice = None;
+                        self.panel = None;
+                        self.pages.cells = None;
+                        self.next_question();
+                    }
+                    Err(e) => self.tell(e),
+                }
+            }
+            Do::DeleteCell(cell) => {
+                self.pages.cells = None;
+                match cell::remove_closed(&self.engine().base(), &cell) {
+                    Ok(()) => self.tell(format!("Deleted {}.", cell.label())),
+                    Err(e) => self.tell(format!("Could not delete {}: {e}.", cell.label())),
+                }
+            }
+            Do::Proceed(quiet) => {
+                if let Some(Panel::Guard { warning, .. }) = self.panel.take() {
+                    let site = site_of(&warning.url).unwrap_or_default();
+                    if self.engine().proceed(&warning) {
+                        if quiet {
+                            self.change_trust(&site, Change::Quiet);
+                        }
+                        if warning.form {
+                            self.tell("Nothing was sent. Send the form again to go on.");
+                        }
+                    }
+                }
+                self.page_has_keys = true;
+                self.next_question();
+            }
+            Do::Trust(site, change) => {
+                self.change_trust(&site, change);
+                self.panel = Some(self.trust_panel());
+            }
+            Do::WipeLog => {
+                if let Err(e) = self.engine().with_profile(|p| p.audit.wipe()) {
+                    self.tell(format!("Could not clear the whole audit log: {e}"));
+                }
+                self.panel = Some(self.audit_panel());
+            }
+            Do::Update(update) => {
+                if let Some(Panel::Updates { loading, .. }) = &mut self.panel {
+                    *loading = true;
+                    self.engine().get_update(update);
+                }
+            }
+            Do::Ask(panel) => self.ask(*panel),
+            Do::Accept => self.answer(true),
+            Do::Dismiss => self.answer(false),
+            Do::ClearNotice => self.notice = None,
+            Do::ClearNotices => self.notices.clear(),
+            Do::Find(back) => {
+                if let (Some(find), Some(tab)) = (&self.find, self.tab()) {
+                    self.engine().find(&tab.view, &find.words, back);
+                }
+            }
+            Do::CloseFind => self.close_find(),
+            Do::Menu(action) => {
+                if let Some(menu) = self.menu.take() {
+                    menu.control.select(action);
+                }
+                self.page_has_keys = true;
+            }
+            Do::Script(text) => {
+                if let Some(tab) = self.tab().filter(|t| t.page().is_none()) {
+                    self.engine().run_script(&tab.view, &text);
+                }
+            }
+            Do::Inspect => {
+                if let Some(tab) = self.tab().filter(|t| t.page().is_none()) {
+                    self.engine().inspect(&tab.view);
+                }
+            }
+            Do::Profiler => {
+                // The engine draws for all tabs at once, so any tab reaches it.
+                if let Some(tab) = self.tab() {
+                    tab.view
+                        .toggle_webrender_debugging(WebRenderDebugOption::Profiler);
+                    self.pages.dock.profiler ^= true;
+                }
+            }
+            Do::Copy(text) => self.engine().copy(text),
+            Do::Restart => {
+                self.restart = true;
+                self.quit();
+            }
+            Do::Quit => {
+                self.save_session();
+                self.tabs.clear();
+            }
+            Do::Move => {
+                // Fails only where a window cannot be moved this way.
+                let _ = self.window.drag_window();
+            }
+            Do::Minimize => self.window.set_minimized(true),
+            Do::Maximize => self.window.set_maximized(!self.window.is_maximized()),
+        }
+    }
+
+    fn go(&mut self, text: &str) {
+        self.editing = false;
+        if let Some(name) = text.trim().strip_prefix("aegis://") {
+            match Page::named(name) {
+                Some(page) => self.open_page(page),
+                None => self.tell("Aegis has no page with this name."),
+            }
+            return;
+        }
+        let search = self.engine().with_profile(|p| p.settings.search.clone());
+        let banking = self.engine().preset().is_banking();
+        let search = (!banking && !search.is_empty()).then_some(search.as_str());
+        match (parse_address(text, search), self.tab().is_some()) {
+            (Some(url), true) => {
+                self.leave_own_page();
+                let view = self.tabs[self.active].view.clone();
+                self.drop_warning(&view);
+                self.engine().navigate(&view, url);
+                self.page_has_keys = true;
+            }
+            _ => self.tell("Enter a web address, such as example.com."),
+        }
+    }
+
+    /// Shows one of Aegis's own pages: where it is open, in an unused tab, or in a new one.
+    pub(super) fn open_page(&mut self, page: Page) {
+        if !page.is_for(self.engine().cell()) {
+            return self.tell("This window keeps nothing, so it has no such page.");
+        }
+        if let Some(index) = self.tabs.iter().position(|t| t.page() == Some(page)) {
+            return self.show_tab(index);
+        }
+        if self.tab().is_some_and(|t| t.page().is_some()) {
+            self.tabs[self.active].own = Some(page);
+            self.editing = false;
+            self.page_has_keys = false;
+            self.update_title();
+        } else if self.has_room() {
+            let view = self
+                .engine()
+                .open(blank(), self.window.scale_factor() as f32);
+            self.add_tab(Tab::new(view, Some(page)), false);
+        }
+    }
+
+    /// A tab that goes to a site shows the start page if it ever becomes empty again. Else
+    /// a site could go back and put Aegis's settings under the pointer.
+    fn leave_own_page(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.own = tab.own.map(|_| Page::Start);
+        }
+    }
+
+    pub(super) fn has_room(&mut self) -> bool {
+        let room = self.tabs.len() < MAX_TABS;
+        if !room {
+            self.tell(format!("Aegis opens at most {MAX_TABS} tabs."));
+        }
+        room
+    }
+
+    /// Closes a tab, and with the last one the window.
+    fn close(&mut self, index: usize) {
+        if self.tabs.len() == 1 {
+            self.quit();
+        } else {
+            self.close_tab(index);
+        }
+    }
+
+    /// Closes the window. Downloads would be lost, so they are asked about.
+    pub(super) fn quit(&mut self) {
+        if self.engine().is_downloading() {
+            let waits = |p: &Panel| matches!(p, Panel::Confirm { does: Some(d), .. } if matches!(**d, Do::Quit));
+            if !self.panel.iter().chain(&self.waiting).any(waits) {
+                self.ask(Panel::Confirm {
+                    title: "Close this window?".into(),
+                    text: "A download is not complete. Closing the window cancels it.".into(),
+                    yes: "Close and cancel it",
+                    does: Some(Box::new(Do::Quit)),
+                });
+            }
+        } else {
+            self.act(Do::Quit);
+        }
+    }
+
+    fn download(&mut self, url: Url) {
+        let dir = self
+            .engine()
+            .with_profile(|p| p.settings.downloads_dir.clone())
+            .unwrap_or_else(|| self.downloads_dir.clone());
+        let engine = self
+            .engine
+            .as_mut()
+            .expect("the engine runs until shut_down");
+        let id = engine.download(url, dir);
+        self.shown_downloads.push(id);
+    }
+
+    fn show_file(&mut self, path: &Path) {
+        if !path.exists() {
+            return self.tell("The file is no longer there.");
+        }
+        let mut explorer = Command::new("explorer.exe");
+        if path.is_dir() {
+            explorer.arg(path);
+        } else {
+            // Explorer has its own rules for quotes. A path on Windows cannot contain one.
+            explorer.raw_arg(format!("/select,\"{}\"", path.display()));
+        }
+        if let Err(e) = explorer.spawn() {
+            self.tell(format!("Could not open the folder: {e}"));
+        }
+    }
+
+    fn save_file(&mut self, name: &str, (kind, end): (&str, &str), text: &str) {
+        let dialog = rfd::FileDialog::new()
+            .set_parent(&self.window)
+            .set_file_name(name)
+            .add_filter(kind, &[end]);
+        if let Some(path) = dialog.save_file() {
+            self.tell(match std::fs::write(&path, text) {
+                Ok(()) => format!("Saved {}.", path.display()),
+                Err(e) => format!("Could not save the file: {e}"),
+            });
+        }
+    }
+
+    fn read_file(&mut self, (kind, end): (&str, &str)) -> Option<Vec<u8>> {
+        let dialog = rfd::FileDialog::new()
+            .set_parent(&self.window)
+            .add_filter(kind, &[end]);
+        let path = dialog.pick_file()?;
+        let read = || {
+            if std::fs::metadata(&path)?.len() > MAX_IMPORT {
+                return Err(std::io::Error::other("it is too large"));
+            }
+            std::fs::read(&path)
+        };
+        read()
+            .map_err(|e| self.tell(format!("Could not read the file: {e}")))
+            .ok()
+    }
+
+    pub(super) fn set(&mut self, new: Settings) {
+        let new = new.repaired();
+        let old = self.engine().with_profile(|p| p.settings.clone());
+        if let Err(e) = self.engine().set_settings(new.clone()) {
+            return self.tell(e);
+        }
+        if new.dark_pages != old.dark_pages {
+            for tab in &self.tabs {
+                self.engine().show_theme(&tab.view);
+            }
+        }
+        if !new.developer {
+            self.dock = false;
+        }
+        self.apply_look();
+    }
+
+    pub(super) fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+        let mut settings = self.engine().with_profile(|p| p.settings.clone());
+        change(&mut settings);
+        self.set(settings);
+    }
+
+    fn clear(&mut self, choice: &Clear) {
+        let since = choice.hours.map_or(0, |h| now().saturating_sub(h * 3_600));
+        self.engine().with_profile(|p| {
+            if choice.history {
+                p.history.remove_since(since);
+            }
+            if choice.downloads {
+                p.downloads
+                    .retain(|r| r.state == State::Running || r.time < since);
+            }
+            if choice.tabs {
+                p.last_tabs = Default::default();
+            }
+        });
+        if choice.tabs {
+            self.closed.clear();
+        }
+        if choice.sites {
+            self.engine().clear_sites();
+            self.pages.sites = None;
+        }
+        if choice.cache {
+            self.engine().clear_cache();
+        }
+        self.engine().record("browsing-data-cleared", "");
+        self.engine().save_history();
+        self.engine().save_lists();
+        self.tell(
+            "Cleared what you chose. Open pages may still remember you until you reload them.",
+        );
+    }
+
+    fn edit_bookmark(&mut self, old: &str, new: Option<(String, String)>) {
+        let done = self.engine().with_profile(|p| {
+            let Some(at) = p.bookmarks.iter().position(|b| b.url == old) else {
+                return true;
+            };
+            let Some((title, address)) = new else {
+                p.bookmarks.remove(at);
+                return true;
+            };
+            let Some(url) = parse_address(&address, None).filter(is_site) else {
+                return false;
+            };
+            let twin = |(i, b): (usize, &Bookmark)| i != at && b.url == url.as_str();
+            if p.bookmarks.iter().enumerate().any(twin) {
+                return false;
+            }
+            // `add` finds it by its new address and checks the title.
+            p.bookmarks[at].url = url.to_string();
+            bookmarks::add(&mut p.bookmarks, url.as_str(), &title, now())
+        });
+        if done {
+            self.pages.editing = None;
+            self.engine().save_lists();
+        } else {
+            self.tell("This is no web address, or it has a bookmark already.");
+        }
+    }
+
+    /// The user answered the question on screen.
+    fn answer(&mut self, accept: bool) {
+        match self.panel.take() {
+            // Closing the warning leaves the page. Before it opened, there is nothing to leave.
+            Some(Panel::Guard { warning, .. }) if warning.open => {
+                self.engine().navigate(&warning.webview, blank());
+            }
+            Some(Panel::Command { text, .. }) if accept => self.engine().copy(text),
+            Some(Panel::Dialog { dialog, .. }) if accept => dialog.confirm(),
+            Some(Panel::Dialog { dialog, .. }) => dialog.dismiss(),
+            Some(Panel::Permission { request, .. }) if accept => request.allow(),
+            Some(Panel::Permission { request, .. }) => request.deny(),
+            Some(Panel::Select { select }) => select.submit(),
+            Some(Panel::Color {
+                mut picker, color, ..
+            }) => {
+                if accept {
+                    let [red, green, blue] = color;
+                    picker.select(Some(servo::RgbColor { red, green, blue }));
+                }
+                picker.submit();
+            }
+            // Not answering refuses the sign-in.
+            Some(Panel::SignIn {
+                request,
+                user,
+                password,
+                ..
+            }) if accept => request.authenticate(user, password),
+            Some(Panel::Confirm { does: Some(d), .. }) if accept => self.act(*d),
+            Some(Panel::Confirm { .. }) => self.restart = false,
+            _ => {}
+        }
+        self.page_has_keys = self.tab().is_some_and(|t| t.page().is_none());
+        self.next_question();
+    }
+
+    fn change_trust(&mut self, site: &str, change: Change) {
+        if let Err(e) = self.engine().change_trust(site, change) {
+            self.tell(format!("Could not save the Trust Ledger: {e}"));
+        }
+    }
+
+    fn trust_panel(&self) -> Panel {
+        let view = self.tab().map(|t| &t.view);
+        Panel::Trust {
+            site: view
+                .and_then(WebView::url)
+                .and_then(|u| site_of(&u))
+                .unwrap_or_default(),
+            signs: view.map_or(Vec::new(), |v| self.engine().signs(v)),
+            sites: self.engine().with_profile(|p| {
+                let sites = p.ledger.sites.iter();
+                sites
+                    .map(|(name, site)| (name.clone(), site.clone()))
+                    .collect()
+            }),
+        }
+    }
+
+    fn audit_panel(&self) -> Panel {
+        self.engine().with_profile(|p| Panel::Audit {
+            check: p.audit.verify(),
+            newest: p.audit.entries().iter().rev().take(200).cloned().collect(),
+            total: p.audit.entries().len(),
+        })
+    }
+
+    /// Puts one of Aegis's own panels on screen, but never in the place of a page's question.
+    fn show_panel(&mut self, panel: Panel) {
+        match &self.panel {
+            Some(there) if there.is_question() => self.waiting.push_back(panel),
+            _ => self.panel = Some(panel),
+        }
+        self.page_has_keys = false;
+    }
+
+    /// Changes the zoom of the page in front.
+    fn zoom(&self, change: impl FnOnce(f32) -> f32) {
+        if let Some(tab) = self.tab() {
+            let zoom = change(tab.view.page_zoom());
+            tab.view.set_page_zoom(zoom.clamp(0.3, 5.0));
+        }
+    }
+
+    pub(super) fn leave_full_screen(&mut self) {
+        if let Some(Full::Page(view)) = self.full.take() {
+            view.exit_fullscreen();
+        }
+        self.window.set_fullscreen(None);
+    }
+
+    pub(super) fn enter_full_screen(&mut self, full: Full) {
+        self.window
+            .set_fullscreen(Some(Fullscreen::Borderless(None)));
+        self.full = Some(full);
+        self.full_at = Instant::now();
+    }
+
+    pub(super) fn close_find(&mut self) {
+        if let (Some(_), Some(tab)) = (self.find.take(), self.tab()) {
+            // Without words, the selection in the page goes away.
+            self.engine().find(&tab.view, "", None);
+        }
+        self.page_has_keys = true;
+    }
+
+    /// The tabs to open again, without those of Aegis itself.
+    pub(super) fn open_tabs(&self) -> (Vec<LastTab>, usize) {
+        let mut active = 0;
+        let mut tabs = Vec::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if index == self.active {
+                active = tabs.len();
+            }
+            if let Some(url) = tab.address() {
+                let title = tab.title().unwrap_or_default();
+                tabs.push(LastTab { url, title });
+            }
+        }
+        (tabs, active)
+    }
+
+    /// Writes history and open tabs, as far as the user wants them kept.
+    pub(super) fn save_session(&mut self) {
+        self.saved_at = Instant::now();
+        if !self.engine().cell().keeps_data() {
+            return;
+        }
+        let (tabs, active) = self.open_tabs();
+        let restart = self.restart;
+        let changed = self.engine().with_profile(|p| {
+            let keep = restart || p.settings.startup == Startup::LastTabs;
+            let tabs = if keep { tabs } else { Vec::new() };
+            let last = &mut p.last_tabs;
+            let changed = last.tabs != tabs || last.active != active || last.restarting != restart;
+            (last.tabs, last.active, last.restarting) = (tabs, active, restart);
+            changed
+        });
+        self.engine().save_history();
+        if changed {
+            self.engine().save_lists();
+        }
+    }
+
+    pub(super) fn run_command(&mut self, action: Action) {
+        // The list of commands makes room for what was chosen in it.
+        if matches!(self.panel, Some(Panel::Palette { .. })) {
+            self.panel = None;
+            if action == Action::Commands {
+                self.page_has_keys = true;
+                return self.next_question();
+            }
+        }
+        self.menu = None;
+        let count = self.tabs.len();
+        let own = self.tab().and_then(Tab::page);
+        let url = self
+            .tab()
+            .and_then(|t| t.view.url())
+            .filter(|u| is_site(u) && own.is_none());
+        match (action, url) {
+            (Action::NewTab, _) => self.new_tab(),
+            (Action::CloseTab, _) => self.close(self.active),
+            (Action::ReopenTab, _) => {
+                if let Some(last) = self.closed.pop() {
+                    self.act(Do::Open(last.url, false));
+                }
+            }
+            (Action::DuplicateTab, _) => self.act(Do::Duplicate(self.active)),
+            (Action::NextTab, _) if count > 0 => self.show_tab((self.active + 1) % count),
+            (Action::PreviousTab, _) if count > 0 => {
+                self.show_tab((self.active + count - 1) % count);
+            }
+            (Action::NextTab | Action::PreviousTab, _) => {}
+            (Action::Address, _) => {
+                self.leave_full_screen();
+                self.focus_address = true;
+            }
+            (Action::Back, _) => {
+                if self.tab().is_some_and(|t| t.view.can_go_back()) {
+                    self.drop_own_warning();
+                    self.leave_own_page();
+                    self.tabs[self.active].view.go_back(1);
+                }
+            }
+            (Action::Forward, _) => {
+                if self.tab().is_some_and(|t| t.view.can_go_forward()) {
+                    self.drop_own_warning();
+                    self.leave_own_page();
+                    self.tabs[self.active].view.go_forward(1);
+                }
+            }
+            (Action::Reload, _) => {
+                self.drop_own_warning();
+                if let Some(tab) = self.tab().filter(|_| own.is_none()) {
+                    tab.view.reload();
+                }
+            }
+            (Action::Stop, _) => {
+                if let Some(tab) = self.tab().filter(|_| own.is_none()) {
+                    self.engine().stop(&tab.view);
+                }
+            }
+            (Action::Find, _) => match own {
+                Some(_) => self.pages.focus_search = true,
+                None => {
+                    let find = self.find.get_or_insert_with(Find::default);
+                    find.focus = true;
+                    self.page_has_keys = false;
+                }
+            },
+            (Action::ZoomIn, _) => self.zoom(|z| z * 1.1),
+            (Action::ZoomOut, _) => self.zoom(|z| z / 1.1),
+            (Action::ZoomReset, _) => {
+                let usual = self.engine().with_profile(|p| p.settings.page_zoom);
+                self.zoom(|_| usual as f32 / 100.0);
+            }
+            (Action::FullScreen, _) => match self.full {
+                Some(_) => self.leave_full_screen(),
+                None => self.enter_full_screen(Full::User),
+            },
+            (Action::Bookmarks, _) => self.open_page(Page::Bookmarks),
+            (Action::History, _) => self.open_page(Page::History),
+            (Action::Downloads, _) => self.open_page(Page::Downloads),
+            (Action::Settings, _) => self.open_page(Page::Settings),
+            (Action::ClearData, _) => self.show_panel(Panel::Clear(Clear::default())),
+            (Action::Developer, _) => {
+                self.dock = !self.dock;
+                self.act(Do::Inspect);
+            }
+            (Action::Commands, _) => self.show_panel(Panel::Palette {
+                query: String::new(),
+            }),
+            (Action::Quit, _) => self.quit(),
+            (Action::Posture, _) => self.show_panel(Panel::Posture),
+            (Action::About, _) => self.show_panel(Panel::About),
+            (Action::OpenCell, _) => {
+                let named = cell::named(&self.engine().base());
+                let name = String::new();
+                self.show_panel(Panel::Cells { named, name });
+            }
+            (Action::Trust, _) => {
+                let panel = self.trust_panel();
+                self.show_panel(panel);
+            }
+            (Action::AuditLog, _) => {
+                let panel = self.audit_panel();
+                self.show_panel(panel);
+            }
+            (Action::Updates, _) => {
+                self.engine().check_updates();
+                self.show_panel(Panel::Updates {
+                    result: None,
+                    loading: false,
+                });
+            }
+            (Action::SweepSites, _) => {
+                let sites = self.engine().sweep_preview();
+                self.show_panel(Panel::Sweep { sites });
+            }
+            (_, None) => self.tell("Open a web page first."),
+            (Action::Bookmark, Some(url)) => {
+                let title = self.tab().and_then(Tab::title).unwrap_or_default();
+                let there = self.engine().toggle_bookmark(&url, &title);
+                self.tell(if there {
+                    "Added to your bookmarks."
+                } else {
+                    "Removed from your bookmarks."
+                });
+            }
+            (Action::CleanUrl, Some(url)) => {
+                let keep = self
+                    .engine()
+                    .with_profile(|p| p.settings.link_cleaner_keep.clone());
+                match crate::links::clean(&url, &keep) {
+                    Some((cleaned, removed)) => {
+                        self.tell(format!("Removed: {}", removed.join(", ")));
+                        if let Some(tab) = self.tab() {
+                            self.engine().navigate(&tab.view, cleaned);
+                        }
+                    }
+                    None => self.tell("This address has no known tracking parameters."),
+                }
+            }
+            (Action::SiteXray, Some(url)) => {
+                self.engine().xray(url.clone());
+                self.show_panel(Panel::Xray { url, result: None });
+            }
+            (Action::DownloadAddress, Some(url)) => {
+                let signs = self.engine().check(&url);
+                self.show_panel(Panel::Offer { url, signs });
+            }
+            (Action::HandOver, Some(url)) => {
+                let targets = self.engine().cell().targets(&self.engine().base());
+                self.show_panel(Panel::HandOff { url, targets });
+            }
+        }
+        self.next_question();
+    }
+
+    /// Starts the installer, unless the user closed the question in the meantime.
+    pub(super) fn start_update(&mut self, installer: Result<PathBuf, String>) {
+        let Some(Panel::Updates {
+            result: Some(Ok(Some(update))),
+            loading: true,
+        }) = &self.panel
+        else {
+            return;
+        };
+        let version = update.version.clone();
+        let started = installer.and_then(|path| {
+            if !self.engine().record("update-started", &version) {
+                return Err("The audit log could not be written.".into());
+            }
+            Command::new(path)
+                .arg("update")
+                .spawn()
+                .map_err(|e| format!("The installer did not start: {e}"))
+        });
+        match started {
+            Ok(_) => {
+                self.panel = None;
+                self.tell("Close all Aegis windows to finish the update.");
+                self.next_question();
+            }
+            Err(e) => {
+                self.panel = Some(Panel::Updates {
+                    result: Some(Err(e)),
+                    loading: false,
+                });
+            }
+        }
+    }
+}
+
+/// Opens a window for `cell`.
+pub(super) fn start(cell: &Cell) -> Result<(), String> {
+    std::env::current_exe()
+        .and_then(|program| handoff::start(&program, cell))
+        .map_err(|e| format!("Could not open {}: {e}", cell.label()))
+}
+
+/// Settings and bookmarks in one file that people can read.
+fn backup(settings: &Settings, bookmarks: &[Bookmark]) -> String {
+    let mut all = serde_json::to_value(settings).expect("settings always serialize");
+    all["bookmarks"] = serde_json::to_value(bookmarks).expect("bookmarks always serialize");
+    serde_json::to_string_pretty(&all).expect("JSON always serializes")
+}
+
+fn read_backup(text: &[u8]) -> Result<(Settings, Vec<Bookmark>), String> {
+    #[derive(serde::Deserialize)]
+    struct Rest {
+        #[serde(default)]
+        bookmarks: Vec<Bookmark>,
+    }
+    let settings = Settings::import(text)?;
+    let rest: Rest = serde_json::from_slice(text)
+        .map_err(|e| format!("The bookmarks could not be read: {e}"))?;
+    Ok((settings, rest.bookmarks))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_backup_holds_settings_and_bookmarks() {
+        let settings = Settings {
+            text_size: 125,
+            ..Settings::default()
+        };
+        let mut marks = Vec::new();
+        bookmarks::add(&mut marks, "https://a.example/", "A", 7);
+        let text = backup(&settings, &marks);
+        assert_eq!(read_backup(text.as_bytes()), Ok((settings, marks)));
+        assert!(read_backup(b"{\"bookmarks\": []}").is_err());
+    }
+}

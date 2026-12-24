@@ -5,6 +5,29 @@ use crate::preset::Preset;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     NewTab,
+    CloseTab,
+    ReopenTab,
+    DuplicateTab,
+    NextTab,
+    PreviousTab,
+    Address,
+    Reload,
+    Stop,
+    Back,
+    Forward,
+    Find,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    FullScreen,
+    Bookmark,
+    Bookmarks,
+    History,
+    Downloads,
+    Settings,
+    ClearData,
+    Developer,
+    Commands,
     CleanUrl,
     SiteXray,
     SweepSites,
@@ -16,15 +39,28 @@ pub enum Action {
     AuditLog,
     Updates,
     About,
+    Quit,
 }
 
 pub struct Command {
     pub action: Action,
+    /// Names the command in the settings file, so it must not change.
+    pub id: &'static str,
     pub title: &'static str,
     pub description: &'static str,
+    /// The usual shortcut, or an empty text.
+    pub keys: &'static str,
     keywords: &'static [&'static str],
-    category: &'static str,
+    pub category: &'static str,
     needs: Needs,
+}
+
+/// The window whose commands are asked for.
+#[derive(Clone, Copy)]
+pub struct Scope {
+    pub preset: &'static Preset,
+    pub keeps_data: bool,
+    pub developer: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,46 +70,105 @@ enum Needs {
     Modules,
     /// Pages may leave this preset for another window.
     Pages,
+    /// The window remembers something about visits.
+    Memory,
+    /// The user turned the developer tools on.
+    Developer,
 }
 
 impl Needs {
-    fn met(self, preset: &Preset) -> bool {
+    fn met(self, scope: Scope) -> bool {
         match self {
             Self::Nothing => true,
-            Self::Modules => preset.has_modules(),
-            Self::Pages => preset.takes_pages(),
+            Self::Modules => scope.preset.has_modules(),
+            Self::Pages => scope.preset.takes_pages(),
+            Self::Memory => scope.keeps_data,
+            Self::Developer => scope.developer && !scope.preset.is_banking(),
         }
     }
 }
 
-#[rustfmt::skip]
-const COMMANDS: &[Command] = &[
-    Command { action: Action::NewTab, title: "New Tab", description: "Open an empty tab",
-        keywords: &["open"], category: "Tabs", needs: Needs::Nothing },
-    Command { action: Action::CleanUrl, title: "Clean Current URL", description: "Reload this page without tracking parameters (utm_*, fbclid, etc.)",
-        keywords: &["url", "clean", "tracking", "sanitize", "strip"], category: "Privacy", needs: Needs::Modules },
-    Command { action: Action::SiteXray, title: "Inspect Site Security Posture", description: "Request this page once more, without your cookies, and review its headers",
-        keywords: &["xray", "headers", "security", "hsts", "csp", "audit"], category: "Security", needs: Needs::Modules },
-    Command { action: Action::SweepSites, title: "Purge Expired Site Data", description: "Preview and clear cookies and storage of sites you no longer visit",
-        keywords: &["sweep", "session", "cookies", "cache", "purge", "clear"], category: "Storage", needs: Needs::Modules },
-    Command { action: Action::Posture, title: "View Active Tier Posture", description: "Show what this preset protects and what it does not",
-        keywords: &["tier", "surface", "identity", "network", "preset"], category: "Aegis Core", needs: Needs::Nothing },
-    Command { action: Action::DownloadAddress, title: "Download Current Address", description: "Save the current page's address as a file, after checking it",
-        keywords: &["save", "file"], category: "Downloads", needs: Needs::Nothing },
-    Command { action: Action::HandOver, title: "Open This Page in Another Cell", description: "Hand the address to another Cell or a stricter preset, without your sign-in",
-        keywords: &["hand", "handoff", "guarded", "send", "move", "disposable"], category: "Security", needs: Needs::Pages },
-    Command { action: Action::OpenCell, title: "Open or Create a Cell", description: "Open a separate window with its own cookies, such as Work, Banking or a disposable one",
-        keywords: &["banking", "guarded", "standard", "window", "switch", "preset", "new", "private"], category: "Aegis Core", needs: Needs::Nothing },
-    Command { action: Action::Trust, title: "View Warning Signs and Trust Ledger", description: "Show the signs on this page, and the sites whose protection was raised",
-        keywords: &["link", "guard", "phishing", "warnings", "lower", "raised", "site"], category: "Security", needs: Needs::Nothing },
-    Command { action: Action::AuditLog, title: "View Audit Log", description: "Show what Aegis blocked, handed over or changed in this preset",
-        keywords: &["history", "events", "record", "flight", "recorder"], category: "Security", needs: Needs::Nothing },
-    Command { action: Action::Updates, title: "Check for Updates", description: "Ask GitHub for a newer Aegis. Like any website, it sees your IP address",
-        keywords: &["version", "upgrade", "release"], category: "Aegis Core", needs: Needs::Nothing },
-    Command { action: Action::About, title: "About Aegis", description: "Show the version and who makes Aegis",
-        keywords: &["version", "kavryn", "author", "license"], category: "Aegis Core", needs: Needs::Nothing },
-];
+impl Command {
+    pub fn is_available(&self, scope: Scope) -> bool {
+        self.needs.met(scope)
+    }
+}
 
+#[rustfmt::skip]
+pub const COMMANDS: &[Command] = &[
+    Command { action: Action::NewTab, id: "new-tab", title: "New Tab", description: "Open an empty tab", keys: "Ctrl+T",
+        keywords: &["open"], category: "Tabs", needs: Needs::Nothing },
+    Command { action: Action::CloseTab, id: "close-tab", title: "Close Tab", description: "Close the tab in front", keys: "Ctrl+W",
+        keywords: &[], category: "Tabs", needs: Needs::Nothing },
+    Command { action: Action::ReopenTab, id: "reopen-tab", title: "Reopen Closed Tab", description: "Open the tab you closed last", keys: "Ctrl+Shift+T",
+        keywords: &["undo", "restore"], category: "Tabs", needs: Needs::Nothing },
+    Command { action: Action::DuplicateTab, id: "duplicate-tab", title: "Duplicate Tab", description: "Open this page once more", keys: "",
+        keywords: &["copy"], category: "Tabs", needs: Needs::Nothing },
+    Command { action: Action::NextTab, id: "next-tab", title: "Next Tab", description: "Show the tab to the right", keys: "Ctrl+Tab",
+        keywords: &["switch"], category: "Tabs", needs: Needs::Nothing },
+    Command { action: Action::PreviousTab, id: "previous-tab", title: "Previous Tab", description: "Show the tab to the left", keys: "Ctrl+Shift+Tab",
+        keywords: &["switch"], category: "Tabs", needs: Needs::Nothing },
+    Command { action: Action::Address, id: "address", title: "Go to the Address Bar", description: "Type an address or a search", keys: "Ctrl+L",
+        keywords: &["url", "search"], category: "Page", needs: Needs::Nothing },
+    Command { action: Action::Reload, id: "reload", title: "Reload Page", description: "Request this page again", keys: "Ctrl+R",
+        keywords: &["refresh"], category: "Page", needs: Needs::Nothing },
+    Command { action: Action::Stop, id: "stop", title: "Stop Loading", description: "Keep what is there of this page", keys: "",
+        keywords: &["cancel"], category: "Page", needs: Needs::Nothing },
+    Command { action: Action::Back, id: "back", title: "Back", description: "Go to the page before", keys: "Alt+Left",
+        keywords: &[], category: "Page", needs: Needs::Nothing },
+    Command { action: Action::Forward, id: "forward", title: "Forward", description: "Go to the page after", keys: "Alt+Right",
+        keywords: &[], category: "Page", needs: Needs::Nothing },
+    Command { action: Action::Find, id: "find", title: "Find in Page", description: "Look for words on this page", keys: "Ctrl+F",
+        keywords: &["search", "text"], category: "Page", needs: Needs::Nothing },
+    Command { action: Action::ZoomIn, id: "zoom-in", title: "Zoom In", description: "Make this page larger", keys: "Ctrl+Plus",
+        keywords: &["bigger"], category: "Page", needs: Needs::Nothing },
+    Command { action: Action::ZoomOut, id: "zoom-out", title: "Zoom Out", description: "Make this page smaller", keys: "Ctrl+Minus",
+        keywords: &[], category: "Page", needs: Needs::Nothing },
+    Command { action: Action::ZoomReset, id: "zoom-reset", title: "Reset Zoom", description: "Show this page in its usual size", keys: "Ctrl+0",
+        keywords: &[], category: "Page", needs: Needs::Nothing },
+    Command { action: Action::FullScreen, id: "full-screen", title: "Full Screen", description: "Use the whole screen, or leave it", keys: "F11",
+        keywords: &[], category: "Window", needs: Needs::Nothing },
+    Command { action: Action::Bookmark, id: "bookmark", title: "Bookmark This Page", description: "Keep this page in your bookmarks, or remove it", keys: "Ctrl+D",
+        keywords: &["star", "favorite"], category: "Library", needs: Needs::Memory },
+    Command { action: Action::Bookmarks, id: "bookmarks", title: "Bookmarks", description: "See, change, import and export your bookmarks", keys: "Ctrl+Shift+O",
+        keywords: &["favorites"], category: "Library", needs: Needs::Memory },
+    Command { action: Action::History, id: "history", title: "History", description: "See, search and delete the pages you visited", keys: "Ctrl+H",
+        keywords: &["visited", "recent"], category: "Library", needs: Needs::Memory },
+    Command { action: Action::Downloads, id: "downloads", title: "Downloads", description: "See the files you downloaded", keys: "Ctrl+J",
+        keywords: &["files"], category: "Library", needs: Needs::Nothing },
+    Command { action: Action::Settings, id: "settings", title: "Settings", description: "Change how Aegis looks and works", keys: "Ctrl+,",
+        keywords: &["options", "preferences", "theme", "shortcuts", "search"], category: "Aegis", needs: Needs::Nothing },
+    Command { action: Action::ClearData, id: "clear-data", title: "Clear Browsing Data", description: "Delete history, cookies and other traces", keys: "Ctrl+Shift+Delete",
+        keywords: &["delete", "cookies", "cache", "history"], category: "Privacy", needs: Needs::Nothing },
+    Command { action: Action::Developer, id: "developer-tools", title: "Developer Tools", description: "Console, requests, storage and timing of the page", keys: "F12",
+        keywords: &["console", "debug", "inspect", "network"], category: "Aegis", needs: Needs::Developer },
+    Command { action: Action::Commands, id: "commands", title: "All Commands", description: "Show this list", keys: "Ctrl+Alt+P",
+        keywords: &["palette"], category: "Aegis", needs: Needs::Nothing },
+    Command { action: Action::CleanUrl, id: "clean-url", title: "Clean Current URL", description: "Reload this page without tracking parameters (utm_*, fbclid, etc.)", keys: "",
+        keywords: &["url", "clean", "tracking", "sanitize", "strip"], category: "Privacy", needs: Needs::Modules },
+    Command { action: Action::SiteXray, id: "site-xray", title: "Inspect Site Security Posture", description: "Request this page once more, without your cookies, and review its headers", keys: "",
+        keywords: &["xray", "headers", "security", "hsts", "csp", "audit"], category: "Security", needs: Needs::Modules },
+    Command { action: Action::SweepSites, id: "sweep-sites", title: "Purge Expired Site Data", description: "Preview and clear cookies and storage of sites you no longer visit", keys: "",
+        keywords: &["sweep", "session", "cookies", "cache", "purge", "clear"], category: "Privacy", needs: Needs::Modules },
+    Command { action: Action::Posture, id: "posture", title: "View Active Tier Posture", description: "Show what this preset protects and what it does not", keys: "",
+        keywords: &["tier", "surface", "identity", "network", "preset"], category: "Security", needs: Needs::Nothing },
+    Command { action: Action::DownloadAddress, id: "download-address", title: "Download Current Address", description: "Save the current page's address as a file, after checking it", keys: "Ctrl+S",
+        keywords: &["save", "file"], category: "Page", needs: Needs::Nothing },
+    Command { action: Action::HandOver, id: "hand-over", title: "Open This Page in Another Cell", description: "Hand the address to another Cell or a stricter preset, without your sign-in", keys: "",
+        keywords: &["hand", "handoff", "guarded", "send", "move", "disposable"], category: "Security", needs: Needs::Pages },
+    Command { action: Action::OpenCell, id: "open-cell", title: "Open or Create a Cell", description: "Open a separate window with its own cookies, such as Work, Banking or a disposable one", keys: "Ctrl+Shift+N",
+        keywords: &["banking", "guarded", "standard", "window", "switch", "preset", "new", "private"], category: "Window", needs: Needs::Nothing },
+    Command { action: Action::Trust, id: "trust", title: "View Warning Signs and Trust Ledger", description: "Show the signs on this page, and the sites whose protection was raised", keys: "",
+        keywords: &["link", "guard", "phishing", "warnings", "lower", "raised", "site"], category: "Security", needs: Needs::Nothing },
+    Command { action: Action::AuditLog, id: "audit-log", title: "View Audit Log", description: "Show what Aegis blocked, handed over or changed in this preset", keys: "",
+        keywords: &["events", "record", "flight", "recorder"], category: "Security", needs: Needs::Nothing },
+    Command { action: Action::Updates, id: "updates", title: "Check for Updates", description: "Ask GitHub for a newer Aegis. Like any website, it sees your IP address", keys: "",
+        keywords: &["version", "upgrade", "release"], category: "Aegis", needs: Needs::Nothing },
+    Command { action: Action::About, id: "about", title: "About Aegis", description: "Show the version and who makes Aegis", keys: "",
+        keywords: &["version", "kavryn", "author", "license"], category: "Aegis", needs: Needs::Nothing },
+    Command { action: Action::Quit, id: "quit", title: "Close Window", description: "Close this window and all its tabs", keys: "Ctrl+Shift+W",
+        keywords: &["exit", "quit"], category: "Window", needs: Needs::Nothing },
+];
 fn score(command: &Command, query: &str) -> u32 {
     let title = command.title.to_lowercase();
     let description = command.description.to_lowercase();
@@ -109,9 +204,9 @@ fn score(command: &Command, query: &str) -> u32 {
 }
 
 /// Commands matching `query`, best first. An empty query lists them all.
-pub fn search(query: &str, preset: &Preset) -> Vec<&'static Command> {
+pub fn search(query: &str, scope: Scope) -> Vec<&'static Command> {
     let query = query.trim().to_lowercase();
-    let available = COMMANDS.iter().filter(|c| c.needs.met(preset));
+    let available = COMMANDS.iter().filter(|c| c.needs.met(scope));
     if query.is_empty() {
         return available.collect();
     }
@@ -127,8 +222,17 @@ pub fn search(query: &str, preset: &Preset) -> Vec<&'static Command> {
 mod tests {
     use super::*;
 
+    fn scope(preset: &str) -> Scope {
+        let preset = Preset::startable(preset).unwrap();
+        Scope {
+            preset,
+            keeps_data: !preset.uses_tor(),
+            developer: true,
+        }
+    }
+
     fn found(query: &str, preset: &str) -> Vec<Action> {
-        search(query, Preset::startable(preset).unwrap())
+        search(query, scope(preset))
             .iter()
             .map(|c| c.action)
             .collect()
@@ -142,26 +246,44 @@ mod tests {
         assert_eq!(found("guarded", "standard")[0], Action::HandOver);
         assert_eq!(found("create cell", "standard")[0], Action::OpenCell);
         assert_eq!(found("audit log", "standard")[0], Action::AuditLog);
+        assert_eq!(found("history", "standard")[0], Action::History);
         assert!(found("purge banana", "standard").is_empty());
         assert_eq!(found("", "standard").len(), COMMANDS.len());
     }
 
     #[test]
-    fn banking_offers_no_modules_and_hands_nothing_over() {
-        assert_eq!(
-            found("", "banking"),
-            [
-                Action::NewTab,
-                Action::Posture,
-                Action::DownloadAddress,
-                Action::OpenCell,
-                Action::Trust,
-                Action::AuditLog,
-                Action::Updates,
-                Action::About
-            ]
-        );
+    fn commands_have_names_of_their_own() {
+        for (index, command) in COMMANDS.iter().enumerate() {
+            let rest = &COMMANDS[index + 1..];
+            assert!(rest.iter().all(|c| c.id != command.id), "{}", command.id);
+        }
+    }
+
+    #[test]
+    fn windows_offer_only_what_they_can_do() {
+        let banking = found("", "banking");
+        for absent in [
+            Action::CleanUrl,
+            Action::SiteXray,
+            Action::SweepSites,
+            Action::HandOver,
+            Action::Developer,
+        ] {
+            assert!(!banking.contains(&absent), "{absent:?}");
+        }
         assert!(found("hsts", "banking").is_empty());
-        assert!(!found("", "research_tor").contains(&Action::HandOver));
+        let tor = found("", "research_tor");
+        for absent in [Action::HandOver, Action::History, Action::Bookmark] {
+            assert!(!tor.contains(&absent), "{absent:?}");
+        }
+        let off = Scope {
+            developer: false,
+            ..scope("standard")
+        };
+        assert!(
+            search("", off)
+                .iter()
+                .all(|c| c.action != Action::Developer)
+        );
     }
 }
