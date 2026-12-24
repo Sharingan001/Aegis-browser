@@ -16,7 +16,7 @@ use super::view::{
 use super::{Do, Page, Panel, ago, shorten};
 use crate::cell::{self, Cell, Kind};
 use crate::downloads::State;
-use crate::engine::site_of;
+use crate::engine::{site_of, sites_in};
 use crate::history::{Filter, Found, Sort, Span};
 use crate::palette::{Action, COMMANDS};
 use crate::profile::now;
@@ -768,6 +768,23 @@ impl View<'_> {
             );
             self.kept_parameters(rows, new);
         }
+        rows.item(
+            "Sites where other sites may use cookies",
+            "Sites inside a page of another site get no cookies and no storage. If a sign-in or payment field on a site does not work, add that site here and reload it. Separated by spaces.",
+            |ui| {
+                let mut text = new.cross_site_cookies.join(" ");
+                self.typed(
+                    ui,
+                    "Sites where other sites may use cookies",
+                    &mut text,
+                    "None",
+                    |text| sites_in(text).map(drop),
+                );
+                if let Ok(sites) = sites_in(&text) {
+                    new.cross_site_cookies = sites;
+                }
+            },
+        );
         let encrypted = "Refuses pages and parts of pages that are not encrypted.";
         if self.preset.https_only() {
             rows.fixed("HTTPS only", &format!("{encrypted} Always on here."), true);

@@ -425,6 +425,13 @@ impl SharedWorkerMethods<crate::DomTypeHolder> for SharedWorker {
     ) -> Fallible<DomRoot<SharedWorker>> {
         let global = window.upcast::<GlobalScope>();
 
+        // Aegis patch 5
+        if !global.may_keep_data() {
+            return Err(Error::Security(Some(
+                "Shared workers are off inside another site.".to_string(),
+            )));
+        }
+
         // Step 1. Let compliantScriptURL be the result of invoking the get trusted type
         // compliant string algorithm with TrustedScriptURL, this's relevant global object,
         // scriptURL, "SharedWorker constructor", and "script".

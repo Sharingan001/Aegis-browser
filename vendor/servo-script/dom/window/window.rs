@@ -1657,6 +1657,13 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-sessionstorage>
     fn GetSessionStorage(&self, cx: &mut JSContext) -> Fallible<DomRoot<Storage>> {
+        // Aegis patch 5
+        if !self.upcast::<GlobalScope>().may_keep_data() {
+            return Err(Error::Security(Some(
+                "Storage is off inside another site.".to_string(),
+            )));
+        }
+
         // Step 1. If this's associated Document's session storage holder is non-null,
         // then return this's associated Document's session storage holder.
         if let Some(storage) = self.session_storage.get() {
@@ -1684,6 +1691,13 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-localstorage>
     fn GetLocalStorage(&self, cx: &mut JSContext) -> Fallible<DomRoot<Storage>> {
+        // Aegis patch 5
+        if !self.upcast::<GlobalScope>().may_keep_data() {
+            return Err(Error::Security(Some(
+                "Storage is off inside another site.".to_string(),
+            )));
+        }
+
         // Step 1. If this's associated Document's local storage holder is non-null,
         // then return this's associated Document's local storage holder.
         if let Some(storage) = self.local_storage.get() {

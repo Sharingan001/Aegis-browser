@@ -1125,3 +1125,32 @@ one is compiled and written after everything was, so a build that stops halfway 
 **Cost:** a change in `vendor/` makes the build longer, about 11 minutes when it was measured.
 **Alternative:** no kept build, which compiles the whole engine each time.
 **Test:** a small project with the same steps, by hand: old steps ran the old library, new ones did not.
+
+## D-046 — 2026-12-24 — Sites inside other sites get no cookies and no storage
+
+**Problem:** Servo 0.9.0 has one cookie jar for all sites and sends its cookies with every request. A
+tracker used by two sites could recognise the user, and any site could make requests to another one
+in the user's name. No preference or interface changes that.
+
+**Decision:** three patches.
+
+- **Patch 4** (`servo-net`): a request carries cookies only if it belongs to the site in the address bar.
+  `SameSite` is applied, and a cookie without it counts as `Lax`. Answers follow the same rule.
+- **Patch 5** (`servo-script`, a fourth changed library): it tells the network code which site is in the
+  address bar, for workers and frames too. A page inside another site finds `document.cookie` empty, and
+  gets no local or session storage, shared workers or broadcast channels.
+- What cannot be placed counts as inside another site.
+- The user can allow it on a site, in the settings, for each Cell. It works at once and is in the audit
+  log. The list travels in the engine preference `devtools_server_listen_address`: its own
+  feature is not built in, and Servo hands preferences to every page process. A new preference would have
+  meant changing a library that the whole engine is built on.
+- **Patch 6** (`servo-net`): Aegis can answer a page's request with a redirect. Link Cleaner used a small
+  page that forwarded, and a link from another site then looked like one of the site itself.
+
+**Cost:** 11 MB more in `vendor/`, and GitHub compiles that library once after each change to it. Sign-in
+or payment fields inside other sites can fail until the user allows them.
+
+**Alternatives:** storage of its own for each pair of sites, as other browsers have. It breaks less and
+needs more changes. Only the network patch: scripts in frames would still read and write cookies.
+
+**Tests:** `other_sites_get_no_cookies`, `links_from_other_sites_carry_fewer_cookies`. Both failed before.

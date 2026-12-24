@@ -84,3 +84,5 @@ derive_more = { path = "vendor/derive_more" }
 ipc-channel = { path = "vendor/ipc-channel" }
 # Tells the browser where a redirect leads, so that Link Guard can stop it (D-035).
 servo-net = { path = "vendor/servo-net" }
+# Keeps sites inside other sites from using cookies and storage (D-046).
+servo-script = { path = "vendor/servo-script" }

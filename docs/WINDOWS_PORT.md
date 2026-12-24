@@ -281,6 +281,16 @@ The review from outside the project is still missing, so releases are marked as 
   you press Enter.
 - **The developer tools** leave out the values of cookies and storage, and sign-in headers.
 
+## What 0.5.0 adds: cookies stay with their site
+
+- **A site inside another site** (a frame, image, script or request) gets no cookies and cannot leave
+  any. It also gets no local or session storage, shared workers or broadcast channels. This holds in
+  every preset (D-046).
+- **`SameSite` is applied.** After a link from another site, a site gets no `Strict` cookies; after a form
+  from another site, only those marked `None`. A cookie without the mark counts as `Lax`.
+- **You can allow it** for the site in the address bar, under Settings, "Sites where other sites may
+  use cookies". It counts for this Cell only, works at once, and is in the audit log.
+
 ## Compared with the design
 
 Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13; Part 7 again in phase 6). The phases here are the
@@ -289,7 +299,7 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 | Design | State |
 |---|---|
 | Presets and their order of strictness | Four of eight run; the others refuse to start |
-| S1 and S2 | Partly: see the next section for cookies. Autoplay does not matter while video does not play |
+| S1 and S2 | Done for cookies in 0.5.0. Autoplay does not matter while video does not play |
 | S3 and S4 | Not offered. Script engine speed-ups and WebAssembly can be turned off; the rest is not built |
 | Fingerprint levels I2 to I4, tracker blocking | Not built |
 | N1 encrypted DNS, N2 Tor | Done, except WebSockets |
@@ -310,10 +320,12 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 
 - **Not ready for real banking or for hostile pages.** The sandbox is new and nobody outside
   the project has reviewed it.
-- **Servo does not apply `SameSite` cookie rules or separate third-party cookies.** A site
-  can make requests to another site in the same window that carry that site's cookies, and a
-  tracker on two sites can recognise you. The design asks for this separation in every
-  preset. In Banking, open only the bank.
+- **Trackers have other ways than cookies.** The engine's cache is shared by all sites of a window, and a
+  sign-in that the browser itself asked for goes along with requests from other sites. In Banking, open
+  only the bank.
+- Sign-in or payment fields inside another site may not work until you allow that site's cookies. Then
+  scripts there also see cookies that `SameSite` would keep from them.
+- A form that another site submits carries only `SameSite=None` cookies. A few sign-in pages rely on more.
 - After a page process has died, Aegis closes about ten seconds after its window does, and
   cookies from that session are not kept.
 - **The audit log shows edits, not every attack.** Its key is locked to the Windows

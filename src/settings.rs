@@ -79,6 +79,8 @@ pub struct Settings {
     pub link_cleaner_keep: KeepMap,
     pub sweep_after_days: u32,
     pub sweep_keep: Vec<String>,
+    /// Sites on which other sites may use cookies and storage.
+    pub cross_site_cookies: Vec<String>,
     /// The encrypted DNS server. Its address must be a number.
     pub dns_resolver: String,
     /// Which of the window's colors marks this Cell.
@@ -133,6 +135,7 @@ impl Default for Settings {
             link_cleaner_keep: KeepMap::new(),
             sweep_after_days: 14,
             sweep_keep: Vec::new(),
+            cross_site_cookies: Vec::new(),
             dns_resolver: DEFAULT_RESOLVER.into(),
             cell_color: 0,
             check_updates: false,
@@ -194,6 +197,8 @@ impl Settings {
         if crate::engine::parse_address(&self.home, None).is_none() {
             self.home.clear();
         }
+        self.cross_site_cookies
+            .retain(|site| crate::engine::sites_in(site) == Ok(vec![site.clone()]));
         if self.startup == Startup::Home && self.home.is_empty() {
             self.startup = usual.startup;
         }
@@ -235,6 +240,15 @@ impl Settings {
         switch("Update checks", self.check_updates, old.check_updates);
         if self.keep_history != old.keep_history {
             changes.push("History setting changed".into());
+        }
+        let lists = [&self.cross_site_cookies, &old.cross_site_cookies];
+        for (from, other, word) in [
+            (lists[0], lists[1], "allowed"),
+            (lists[1], lists[0], "blocked"),
+        ] {
+            for site in from.iter().filter(|site| !other.contains(site)) {
+                changes.push(format!("Cookies of other sites {word} on {site}"));
+            }
         }
         if self.dns_resolver != old.dns_resolver {
             changes.push(format!("DNS server {}", self.dns_resolver));
@@ -278,6 +292,7 @@ mod tests {
         let mut settings = Settings {
             text_size: 5000,
             home: "javascript:alert(1)".into(),
+            cross_site_cookies: vec!["a.example".into(), "x y".into(), "www.b.example".into()],
             startup: Startup::Home,
             search: "http://a.example/%s".into(),
             ..Settings::default()
@@ -287,6 +302,7 @@ mod tests {
         assert_eq!(read.text_size, 150);
         assert_eq!((read.home.as_str(), read.startup), ("", Startup::StartPage));
         assert_eq!(read.search, SEARCH[0].1);
+        assert_eq!(read.cross_site_cookies, ["a.example"]);
         settings.dns_resolver = "https://dns.example/dns-query".into();
         assert!(Settings::import(&text(&settings)).is_err());
         assert!(Settings::import(b"{}").is_err());
@@ -308,13 +324,24 @@ mod tests {
 
     #[test]
     fn changes_of_protection_are_named() {
-        let old = Settings::default();
+        let old = Settings {
+            cross_site_cookies: vec!["a.example".into()],
+            ..Settings::default()
+        };
         let new = Settings {
             https_only: true,
+            cross_site_cookies: vec!["b.example".into()],
             text_size: 120,
             ..old.clone()
         };
-        assert_eq!(new.protection_changes(&old), ["HTTPS only on"]);
+        assert_eq!(
+            new.protection_changes(&old),
+            [
+                "HTTPS only on",
+                "Cookies of other sites allowed on b.example",
+                "Cookies of other sites blocked on a.example"
+            ]
+        );
         assert!(new.needs_restart(&old) && !old.needs_restart(&old));
     }
 }

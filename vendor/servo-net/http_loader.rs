@@ -81,7 +81,7 @@ use crate::async_runtime::spawn_task;
 use crate::connector::{
     CertificateErrorOverrideManager, ServoClient, TlsHandshakeInfo, create_tls_config,
 };
-use crate::cookie::ServoCookie;
+use crate::cookie::{CookieReach, ServoCookie};
 use crate::cookie_storage::CookieStorage;
 use crate::decoder::Decoder;
 #[cfg(feature = "devtools")]
@@ -362,21 +362,29 @@ fn set_request_cookies(
     url: &ServoUrl,
     headers: &mut HeaderMap,
     cookie_jar: &RwLock<CookieStorage>,
+    reach: CookieReach,
 ) {
     let mut cookie_jar = cookie_jar.write();
     cookie_jar.remove_expired_cookies_for_url(url);
-    if let Some(cookie_list) = cookie_jar.cookies_for_url(url, CookieSource::HTTP) &&
+    if let Some(cookie_list) = cookie_jar.cookies_for_url(url, CookieSource::HTTP, reach) &&
         let Ok(cookie_list_header_value) = HeaderValue::from_bytes(cookie_list.as_bytes())
     {
         headers.insert(header::COOKIE, cookie_list_header_value);
     }
 }
 
-fn set_cookie_for_url(cookie_jar: &RwLock<CookieStorage>, request: &ServoUrl, cookie_val: &str) {
+fn set_cookie_for_url(
+    cookie_jar: &RwLock<CookieStorage>,
+    request: &ServoUrl,
+    cookie_val: &str,
+    reach: CookieReach,
+) {
     let mut cookie_jar = cookie_jar.write();
     let source = CookieSource::HTTP;
 
-    if let Some(cookie) = ServoCookie::from_cookie_string(cookie_val, request, source) {
+    if let Some(cookie) = ServoCookie::from_cookie_string(cookie_val, request, source) &&
+        reach.takes(&cookie.cookie)
+    {
         cookie_jar.push(cookie, request, source);
     }
 }
@@ -385,6 +393,7 @@ fn set_cookies_from_headers(
     url: &ServoUrl,
     headers: &HeaderMap,
     cookie_jar: &RwLock<CookieStorage>,
+    reach: CookieReach,
 ) {
     for cookie in headers.get_all(header::SET_COOKIE) {
         let cookie_bytes = cookie.as_bytes();
@@ -392,7 +401,7 @@ fn set_cookies_from_headers(
             continue;
         }
         if let Ok(cookie_str) = std::str::from_utf8(cookie_bytes) {
-            set_cookie_for_url(cookie_jar, url, cookie_str);
+            set_cookie_for_url(cookie_jar, url, cookie_str, reach);
         }
     }
 }
@@ -1184,7 +1193,7 @@ static REQUEST_BODY_HEADER_NAMES: &[HeaderName] = &[
 ];
 
 /// <https://fetch.spec.whatwg.org/#concept-response-location-url>
-fn location_url_for_response(
+pub(crate) fn location_url_for_response(
     response: &Response,
     request_fragment: Option<&str>,
 ) -> Option<Result<ServoUrl, String>> {
@@ -1579,10 +1588,17 @@ async fn http_network_or_cache_fetch(
         // Substep 1
         // TODO http://mxr.mozilla.org/servo/source/components/net/http_loader.rs#504
         // XXXManishearth http_loader has block_cookies: support content blocking here too
+        let reach = CookieReach::of(
+            &current_url,
+            http_request.client.as_ref(),
+            &http_request.mode,
+            &http_request.method,
+        );
         set_request_cookies(
             &current_url,
             &mut http_request.headers,
             &context.state.cookie_jar,
+            reach,
         );
         // Substep 2
         if !http_request.headers.contains_key(header::AUTHORIZATION) {
@@ -2502,7 +2518,13 @@ async fn http_network_fetch(
     // TODO this step isn't possible yet
     // Step 15
     if credentials_flag {
-        set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar);
+        let reach = CookieReach::of(
+            &url,
+            request.client.as_ref(),
+            &request.mode,
+            &request.method,
+        );
+        set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar, reach);
     }
     context
         .state
@@ -2788,7 +2810,7 @@ fn is_no_store_cache(headers: &HeaderMap) -> bool {
 }
 
 /// <https://fetch.spec.whatwg.org/#redirect-status>
-fn is_redirect_status(status: StatusCode) -> bool {
+pub(crate) fn is_redirect_status(status: StatusCode) -> bool {
     matches!(
         status,
         StatusCode::MOVED_PERMANENTLY |

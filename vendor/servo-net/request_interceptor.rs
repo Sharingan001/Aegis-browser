@@ -6,11 +6,12 @@ use content_security_policy::Destination;
 use embedder_traits::{GenericEmbedderProxy, WebResourceRequest, WebResourceResponseMsg};
 use log::error;
 use net_traits::http_status::HttpStatus;
-use net_traits::request::Request;
+use net_traits::request::{Request, RequestMode};
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{NetworkError, ResourceFetchTimingContainer};
 
 use crate::embedder::NetToEmbedderMsg;
+use crate::http_loader::{is_redirect_status, location_url_for_response};
 
 #[derive(Clone)]
 pub struct RequestInterceptor {
@@ -61,6 +62,16 @@ impl RequestInterceptor {
                         webresource_response.status_code,
                         webresource_response.status_message,
                     );
+                    // Aegis patch 6: the browser may redirect a page. Upstream follows `Location`
+                    // only in answers from the network.
+                    if request.mode == RequestMode::Navigate &&
+                        is_redirect_status(webresource_response.status_code)
+                    {
+                        response_override.location_url = location_url_for_response(
+                            &response_override,
+                            request.current_url().fragment(),
+                        );
+                    }
                     *response = Some(response_override);
                 },
                 WebResourceResponseMsg::SendBodyData(data) => {

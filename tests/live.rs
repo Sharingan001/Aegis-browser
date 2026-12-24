@@ -88,6 +88,11 @@ const SCENARIOS: &[Scenario] = &[
     ("site_xray", site_xray),
     ("updates_must_be_signed", updates_must_be_signed),
     ("session_sweeper", session_sweeper),
+    ("other_sites_get_no_cookies", other_sites_get_no_cookies),
+    (
+        "links_from_other_sites_carry_fewer_cookies",
+        links_from_other_sites_carry_fewer_cookies,
+    ),
     ("nothing_crosses_cells", nothing_crosses_cells),
     (
         "disposable_cells_leave_nothing",
@@ -349,8 +354,18 @@ impl Server {
     }
 
     fn listen(serve: impl Fn(TcpStream, &Mutex<Vec<String>>) + Send + Sync + 'static) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+        // Browsers refuse some ports that Windows hands out.
+        const REFUSED: [u16; 19] = [
+            1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667,
+            6668, 6669, 6679, 6697, 10080,
+        ];
+        let (listener, port) = loop {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            if !REFUSED.contains(&port) {
+                break (listener, port);
+            }
+        };
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (record, serve) = (seen.clone(), Arc::new(serve));
         thread::spawn(move || {
@@ -1209,6 +1224,238 @@ fn session_sweeper(dir: &Path) {
     let jar = fs::read_to_string(dir.join("standard/engine/cookie_jar.json")).unwrap();
     // Its name is there again, because it was visited again. Its cookie is not.
     assert!(jar.contains("\"old.test\": []"), "{jar}");
+}
+
+/// Names of the cookies that came with a request, or nothing if it was never made.
+fn cookies_sent(server: &Server, host: &str, path: &str) -> Option<String> {
+    let request = server.requests().into_iter().find(|r| {
+        r.split(' ').nth(1) == Some(path) && r.to_lowercase().contains(&format!("host: {host}:"))
+    })?;
+    let cookies = request
+        .lines()
+        .find_map(|l| l.to_lowercase().strip_prefix("cookie: ").map(str::to_owned))
+        .unwrap_or_default();
+    let mut names: Vec<_> = cookies
+        .split("; ")
+        .filter_map(|c| Some(c.split_once('=')?.0.to_owned()))
+        .collect();
+    names.sort();
+    Some(names.join(" "))
+}
+
+/// Leaves one cookie of each kind when `/login` opens.
+fn site_with_cookies(body: impl Fn(&str, &str) -> String + Send + Sync + 'static) -> Server {
+    const LOGIN: &str = "Set-Cookie: plain=1\r\nSet-Cookie: lax=1; SameSite=Lax\r\n\
+        Set-Cookie: strict=1; SameSite=Strict\r\nSet-Cookie: none=1; SameSite=None\r\n";
+    Server::listen(move |mut stream, seen| {
+        let request = read_request(&mut stream);
+        let path = request.split(' ').nth(1).unwrap_or("").to_owned();
+        let port = stream.local_addr().unwrap().port();
+        seen.lock().unwrap().push(request);
+        let (headers, kind) = match path.split('?').next().unwrap_or("") {
+            "/login" => (LOGIN, "html"),
+            // Tries to leave a cookie from inside another site.
+            "/image" => ("Set-Cookie: late=1; SameSite=None\r\n", "html"),
+            "/worker.js" => ("", "javascript"),
+            _ => ("", "html"),
+        };
+        let answer = page(headers, &body(&path, &format!(":{port}")));
+        let answer = String::from_utf8(answer).unwrap();
+        let _ = stream.write_all(answer.replacen("html", kind, 1).as_bytes());
+    })
+}
+
+/// What a page inside another site can do, told to the page around it.
+const FRAMED: &str = "<script>
+    const can = [];
+    document.cookie = 'script=1';
+    if (document.cookie) can.push('cookie');
+    for (const kind of ['localStorage', 'sessionStorage'])
+        try { window[kind].k = 1; can.push(kind); } catch (e) {}
+    try { new SharedWorker('/shared'); can.push('SharedWorker'); } catch (e) {}
+    const bus = new BroadcastChannel('bus');
+    bus.onmessage = () => parent.postMessage('heard', '*');
+    setInterval(() => bus.postMessage(1), 50);
+    new Worker('/worker.js');
+    fetch('/inner').then(() => parent.postMessage('can ' + can.join(' '), '*'));
+    </script>";
+
+fn other_sites_get_no_cookies(dir: &Path) {
+    let server = site_with_cookies(|path, port| {
+        match path {
+        "/page" | "/page?again" => format!(
+            "<title>ready</title><script>
+            var got = [];
+            onmessage = e => {{ if (!got.includes(e.data)) got.push(e.data); }};
+            new Worker('/worker.js');
+            </script>
+            <img src='http://other.test{port}/image'>
+            <iframe src='http://other.test{port}/frame'></iframe>
+            <iframe src='http://other.test{port}/frame'></iframe>
+            <iframe src='http://www.top.test{port}/own'></iframe>
+            <script>fetch('http://other.test{port}/fetch', {{credentials: 'include'}}).catch(() => 0);
+            new WebSocket('ws://127.0.0.1{port}/socket');</script>"
+        ),
+        "/frame" => FRAMED.into(),
+        "/own" => "<script>document.cookie = 'own=1'; localStorage.k = 1;
+            parent.postMessage('own ' + document.cookie, '*')</script>"
+            .into(),
+        "/worker.js" => "fetch('/work')".into(),
+        path => format!("<title>{path}</title>"),
+    }
+    });
+    let mut b = Browser::start("standard", dir);
+    for host in ["other.test", "127.0.0.1", "top.test"] {
+        b.engine.navigate(&b.tab, server.url(host, "/login"));
+        b.wait("the page", |b| {
+            b.tab.url().is_some_and(|u| u.host_str() == Some(host))
+                && b.tab.page_title().as_deref() == Some("/login")
+        });
+    }
+    let parts = ["/image", "/frame", "/fetch", "/inner", "/work"];
+    let all_asked = |server: &Server| {
+        parts
+            .iter()
+            .all(|path| cookies_sent(server, "other.test", path).is_some())
+            && cookies_sent(server, "top.test", "/work").is_some()
+            && cookies_sent(server, "127.0.0.1", "/socket").is_some()
+    };
+    b.engine.navigate(&b.tab, server.url("top.test", "/page"));
+    b.wait("every part", |_| all_asked(&server));
+    b.wait("the frames", |b| {
+        b.js("String(got.length > 1)") == text("true")
+    });
+    b.settle();
+    for path in parts {
+        let sent = cookies_sent(&server, "other.test", path);
+        assert_eq!(sent.as_deref(), Some(""), "{path}");
+    }
+    let socket = cookies_sent(&server, "127.0.0.1", "/socket");
+    assert_eq!(socket.as_deref(), Some(""));
+    // The site itself still has everything, in its workers and frames as well.
+    let work = cookies_sent(&server, "top.test", "/work");
+    assert_eq!(work.as_deref(), Some("lax none plain strict"));
+    assert_eq!(b.js("got.sort().join()"), text("can ,own own=1"));
+    let names = |b: &Browser, host| {
+        let kept = b.engine.cookies(server.url(host, "/"));
+        let mut names: Vec<_> = kept.into_iter().map(|c| c.name).collect();
+        names.sort();
+        names.join(" ")
+    };
+    assert_eq!(names(&b, "other.test"), "lax none plain strict");
+
+    // The user allows it on this site. The rule changes at once.
+    let allowed = Settings {
+        cross_site_cookies: vec!["top.test".into()],
+        ..b.engine.with_profile(|p| p.settings.clone())
+    };
+    b.engine.set_settings(allowed).unwrap();
+    assert!(
+        b.log()
+            .contains(&"setting-changed  Cookies of other sites allowed on top.test".into())
+    );
+    server.seen.lock().unwrap().clear();
+    b.engine
+        .navigate(&b.tab, server.url("top.test", "/page?again"));
+    b.wait("every part", |_| all_asked(&server));
+    b.wait("the frames", |b| b.js("String(got.length)") == text("3"));
+    assert_eq!(
+        b.js("got.sort().join()"),
+        text("can cookie localStorage sessionStorage SharedWorker,heard,own own=1")
+    );
+    for path in parts {
+        let sent = cookies_sent(&server, "other.test", path).unwrap();
+        assert!(
+            ["none", "late none"].contains(&sent.as_str()),
+            "{path}: {sent}"
+        );
+    }
+    assert_eq!(names(&b, "other.test"), "late lax none plain script strict");
+
+    // Not on any other site.
+    server.seen.lock().unwrap().clear();
+    b.engine
+        .navigate(&b.tab, server.url("third.test", "/page?again"));
+    b.wait("every part", |_| {
+        parts
+            .iter()
+            .all(|path| cookies_sent(&server, "other.test", path).is_some())
+    });
+    for path in parts {
+        let sent = cookies_sent(&server, "other.test", path);
+        assert_eq!(sent.as_deref(), Some(""), "{path}");
+    }
+}
+
+/// `SameSite`: what a site gets when another one sends the user there.
+fn links_from_other_sites_carry_fewer_cookies(dir: &Path) {
+    let server = site_with_cookies(|path, port| match path {
+        "/inside" => {
+            format!("<title>/inside</title><iframe src='http://evil.test{port}/post'></iframe>")
+        }
+        "/post" => format!(
+            "<form method=post action='http://bank.test{port}/framed'></form><script>document.forms[0].submit()</script>"
+        ),
+        path => format!("<title>{path}</title>"),
+    });
+    let mut b = Browser::start("standard", dir);
+    let open = |b: &mut Browser, host: &str, path: &str| {
+        b.engine.navigate(&b.tab, server.url(host, path));
+        b.wait("the page", |b| {
+            b.tab.url().is_some_and(|u| u.host_str() == Some(host))
+                && b.tab.page_title().as_deref() == Some(path)
+        });
+    };
+    let bank = |path: &str| server.url("bank.test", path);
+    let go = |to: Url| format!("location.href = '{to}'; 0");
+    let post = |to: Url| {
+        format!(
+            "const f = document.createElement('form'); f.method = 'post'; f.action = '{to}'; document.body.append(f); f.submit(); 0"
+        )
+    };
+    open(&mut b, "bank.test", "/login");
+    let all = "lax none plain strict";
+    for (from, script, path, expected) in [
+        ("evil.test", go(bank("/link")), "/link", "lax none plain"),
+        ("evil.test", post(bank("/form")), "/form", "none"),
+        // Link Cleaner redirects to the cleaned address.
+        (
+            "evil.test",
+            go(bank("/cleaned?utm_source=x")),
+            "/cleaned",
+            "lax none plain",
+        ),
+        ("bank.test", go(bank("/own-link")), "/own-link", all),
+        ("bank.test", post(bank("/own-form")), "/own-form", all),
+        (
+            "www.bank.test",
+            go(bank("/from-own-part")),
+            "/from-own-part",
+            all,
+        ),
+    ] {
+        open(&mut b, from, "/start");
+        b.js(&script);
+        b.wait(path, |_| cookies_sent(&server, "bank.test", path).is_some());
+        let sent = cookies_sent(&server, "bank.test", path);
+        assert_eq!(sent.as_deref(), Some(expected), "{path} from {from}");
+        b.wait_title(path);
+    }
+    open(&mut b, "bank.test", "/typed");
+    let typed = cookies_sent(&server, "bank.test", "/typed");
+    assert_eq!(typed.as_deref(), Some(all));
+    b.engine
+        .navigate(&b.tab, bank("/typed-tracked?utm_source=x"));
+    b.wait_title("/typed-tracked");
+    let typed = cookies_sent(&server, "bank.test", "/typed-tracked");
+    assert_eq!(typed.as_deref(), Some(all));
+    // Another site's frame must not act as the page around it.
+    open(&mut b, "bank.test", "/inside");
+    b.wait("the form", |_| {
+        cookies_sent(&server, "bank.test", "/framed").is_some()
+    });
+    let framed = cookies_sent(&server, "bank.test", "/framed");
+    assert_eq!(framed.as_deref(), Some("none"));
 }
 
 /// Says in its title what an earlier visit left, then leaves the same itself.

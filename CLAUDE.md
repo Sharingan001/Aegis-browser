@@ -15,8 +15,8 @@ Parts the current phase needs. Full text: Aegis_Browser_MASTER_Blueprint_A-to-Z.
 1. No Chromium, Blink, Electron, CEF, or Chromium WebView.
 2. No custom browser engine, TLS, cryptography, or password vault.
 3. Order of preference: Servo preferences -> Servo's embedding API -> built-in Rust
-   modules and Aegis UI -> engine patches (numbered, each with reason + test). All three
-   are in `vendor/servo-net` (D-035, D-043). Search for `Aegis patch`.
+   modules and Aegis UI -> engine patches (numbered, each with reason + test). They
+   are in `vendor/servo-net` and `vendor/servo-script` (D-035, D-043, D-046). Search for `Aegis patch`.
 4. Web content is untrusted; never expose privileged APIs to it. Services consume
    structured events only.
 5. Fail closed. Never silently fall back (especially in Tor mode).
@@ -58,8 +58,8 @@ are checked against this version. Re-run every check before changing it.
 - Release: raise the version in Cargo.toml (and `Cargo.lock`) on `main`. GitHub then builds, signs and
   publishes it (D-039). Never commit, print or read the private update key.
 - Tests use servers on this computer only, except `real_tor`, which runs only when named.
-- `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032) and `vendor/servo-net` (D-035, D-043)
-  are changed copies. Check them when updating Servo or Arti. GitHub compiles them again only through `.github/changed-libraries.ps1` (D-045). Test the second with `cargo test -p ipc-channel --lib`.
+- `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032), `vendor/servo-net` (D-035, D-043, D-046)
+  and `vendor/servo-script` (D-046) are changed copies. Check them when updating Servo or Arti. GitHub compiles them again only through `.github/changed-libraries.ps1` (D-045). Test the second with `cargo test -p ipc-channel --lib`.
 - `main` is the main branch and must stay green in `.github/workflows/windows.yml`.
 
 ## Output format (every step)

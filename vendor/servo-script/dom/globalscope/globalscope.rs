@@ -40,6 +40,7 @@ use net_traits::filemanager_thread::{
 };
 use net_traits::image_cache::ImageCache;
 use net_traits::policy_container::PolicyContainer;
+use net_traits::pub_domains::Site;
 use net_traits::request::{
     InsecureRequestsPolicy, Origin as RequestOrigin, Referrer, RequestBuilder, RequestClient,
     UpgradeInsecureNavigations,
@@ -165,6 +166,11 @@ use crate::scripting::script_module::{ModuleRequest, ModuleStatus, ResolvedModul
 use crate::tasks::task_manager::TaskManager;
 use crate::tasks::task_source::SendableTaskSource;
 use crate::unminify::unminified_path;
+
+thread_local! {
+    /// Aegis patch 5: where the worker of this thread belongs. Each worker has its own thread.
+    pub(crate) static WORKER_TOP_LEVEL_SITE: RefCell<Option<Site>> = const { RefCell::new(None) };
+}
 
 #[dom_struct]
 pub(crate) struct GlobalScope {
@@ -984,6 +990,11 @@ impl GlobalScope {
     /// <https://html.spec.whatwg.org/multipage/#dom-broadcastchannel-postmessage>
     /// Step 7 and following steps.
     pub(crate) fn schedule_broadcast(&self, msg: BroadcastChannelMsg, channel_id: &Uuid) {
+        // Aegis patch 5
+        if !self.may_keep_data() {
+            return;
+        }
+
         // First, broadcast locally.
         self.broadcast_message_event(msg.clone(), Some(channel_id));
 
@@ -1009,6 +1020,11 @@ impl GlobalScope {
         event: BroadcastChannelMsg,
         channel_id: Option<&Uuid>,
     ) {
+        // Aegis patch 5
+        if !self.may_keep_data() {
+            return;
+        }
+
         let BroadcastChannelState::Managed(_, channels) = &*self.broadcast_channel_state.borrow()
         else {
             return;
@@ -2362,6 +2378,33 @@ impl GlobalScope {
         receiver.recv().unwrap_or(u64::MAX)
     }
 
+    /// Aegis patch 5: the site in the address bar.
+    pub(crate) fn top_level_site(&self) -> Option<Site> {
+        if let Some(window) = self.downcast::<Window>() {
+            return window.Document().determine_the_network_partition_key();
+        }
+        WORKER_TOP_LEVEL_SITE.with_borrow(Clone::clone)
+    }
+
+    /// Aegis patch 5: whether this page or worker may use cookies and storage and may reach
+    /// others of its origin. Not inside another site, unless the user allowed that there.
+    pub(crate) fn may_keep_data(&self) -> bool {
+        let Some(top) = self.top_level_site() else {
+            return false;
+        };
+        let own = Site::from_origin(self.origin().immutable());
+        match (&top, &own) {
+            (Site::Tuple { host: top, .. }, Site::Tuple { host: own, .. }) => {
+                // The preference is explained at `CookieReach` in `servo-net`.
+                top == own ||
+                    pref!(devtools_server_listen_address)
+                        .split_ascii_whitespace()
+                        .any(|site| site == top.to_string())
+            },
+            _ => top == own,
+        }
+    }
+
     /// Part of <https://fetch.spec.whatwg.org/#populate-request-from-client>
     pub(crate) fn request_client(&self, no_gc: Option<&NoGC>) -> RequestClient {
         if let Some(window) = self.downcast::<Window>() {
@@ -2375,7 +2418,7 @@ impl GlobalScope {
             insecure_requests_policy: self.insecure_requests_policy(),
             upgrade_insecure_navigations_set: self.upgrade_insecure_navigations_set().clone(),
             has_trustworthy_ancestor_origin: false,
-            network_partition_key: None,
+            network_partition_key: self.top_level_site(),
         }
     }
 

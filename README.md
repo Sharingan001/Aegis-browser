@@ -52,6 +52,8 @@ closes, except files you download.
 
 - **Sandbox:** page code cannot open your files, use the network or start programs.
 - **Encrypted DNS:** outside Tor, site names are looked up over HTTPS only, with no fallback.
+- **Cookies stay with their site:** a site inside another site, such as a tracker, gets no cookies and
+  no storage. You can allow it for a site that needs it.
 - **Link Guard** looks for signs of phishing before a page is requested, on your computer only,
   and says exactly what it found. It asks before the first password on each site, and holds back
   commands that pages put on your clipboard.
@@ -96,8 +98,8 @@ closes, except files you download.
 - **Link Guard misses most phishing.** It knows common tricks, not which sites are fraudulent. An
   encrypted page is not a trustworthy page, and no warning does not mean safe.
 - **Nothing here makes you anonymous.** There is no fingerprinting protection or tracker blocking yet.
-- **Cookies are not separated by site.** A tracker used by two sites in the same window can recognise you,
-  and `SameSite` cookie rules are not applied. In Banking, open only the bank.
+- **Blocking cookies does not stop all tracking.** Trackers can still recognise the browser in other ways.
+  Some sign-in and payment fields inside other sites need your permission first. In Banking, open only the bank.
 - Research (Tor) hides your IP address, but it is not Tor Browser: sites may recognise this
   browser, and a site you sign in to knows who you are.
 - Outside Tor, sites see the same IP address in every Cell. The DNS server you choose (Quad9 at first)
@@ -143,7 +145,7 @@ runs only when named: `cargo test --release --test live -- real_tor`.
 | `src/` | The browser; `src/window/` has its window and own pages |
 | `tests/live.rs` | Tests against the running engine |
 | `setup/` | The installer, the license collector and the release scripts |
-| `vendor/` | Three changed libraries (decisions D-031, D-032, D-035 and D-043) |
+| `vendor/` | Four changed libraries (decisions D-031, D-032, D-035, D-043 and D-046) |
 | `docs/` | [Phases and rules](docs/WINDOWS_PORT.md), the [audit](docs/AUDIT.md) of features, [decisions](docs/DECISIONS.md), [open checks](docs/VERIFY.md), protocols and the [full design](docs/spec/INDEX.md) |
 | `branding/` | Logo, icons and colors |
 

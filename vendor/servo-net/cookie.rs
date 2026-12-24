@@ -9,10 +9,12 @@ use std::borrow::ToOwned;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::SystemTime;
 
-use cookie::Cookie;
+use cookie::{Cookie, SameSite};
+use http::Method;
 use log::{Level, debug, log_enabled};
 use malloc_size_of_derive::MallocSizeOf;
-use net_traits::pub_domains::is_pub_domain;
+use net_traits::pub_domains::{Site, is_pub_domain};
+use net_traits::request::{Origin, RequestClient, RequestMode};
 use net_traits::{CookieSource, ends_with_ignore_ascii_case};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take, take_while_m_n};
@@ -21,6 +23,7 @@ use nom::multi::{many0, many1, separated_list1};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::{IResult, Parser};
 use serde::{Deserialize, Serialize};
+use servo_config::pref;
 use servo_url::ServoUrl;
 use time::{Date, Duration, Month, OffsetDateTime, Time};
 
@@ -39,6 +42,81 @@ pub struct ServoCookie {
     pub creation_time: SystemTime,
     pub last_access: SystemTime,
     pub expiry_time: Option<SystemTime>,
+}
+
+/// Aegis patch 4: which cookies go with a request, and which its answer may leave.
+/// Upstream sends and takes all of them, whoever caused the request.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CookieReach {
+    /// The site itself or the user caused the request.
+    SameSite,
+    /// Another site sent the user here. `safe` when nothing was submitted.
+    Link { safe: bool },
+    /// Another site caused it. Only cookies marked `SameSite=None` are for that.
+    CrossSite,
+    /// As before, but the user did not allow it on the site in the address bar.
+    Blocked,
+}
+
+impl CookieReach {
+    /// `servo-script` sets the partition key: for what a page loads and for frames it is the
+    /// site in the address bar, for a new page the site that sent the user there, if any.
+    pub fn of(
+        url: &ServoUrl,
+        client: Option<&RequestClient>,
+        mode: &RequestMode,
+        method: &Method,
+    ) -> Self {
+        let Some(client) = client else {
+            return Self::Blocked;
+        };
+        let own = Site::from_origin(&url.origin());
+        let is_own = |other: &Site| match (other, &own) {
+            (Site::Tuple { host: a, .. }, Site::Tuple { host: b, .. }) => a == b,
+            _ => false,
+        };
+        let key = client.network_partition_key.as_ref();
+        if matches!(mode, RequestMode::Navigate) && !client.is_nested_browsing_context {
+            return if key.is_none_or(is_own) {
+                Self::SameSite
+            } else {
+                Self::Link {
+                    safe: method.is_safe(),
+                }
+            };
+        }
+        let allowed = |top: &Site| match top {
+            // Aegis keeps the sites where the user allowed it in this preference. It belongs to
+            // a feature that is not built in.
+            Site::Tuple { host, .. } => pref!(devtools_server_listen_address)
+                .split_ascii_whitespace()
+                .any(|site| site == host.to_string()),
+            Site::Opaque(_) => false,
+        };
+        match key {
+            Some(top) if is_own(top) => match &client.origin {
+                Origin::Origin(origin) if is_own(&Site::from_origin(origin)) => Self::SameSite,
+                _ => Self::CrossSite,
+            },
+            Some(top) if allowed(top) => Self::CrossSite,
+            _ => Self::Blocked,
+        }
+    }
+
+    pub fn sends(self, cookie: &Cookie) -> bool {
+        match (self, cookie.same_site()) {
+            (Self::SameSite, _) => true,
+            (Self::Blocked, _) => false,
+            (_, Some(SameSite::None)) => true,
+            // Without the attribute, a cookie counts as `Lax`.
+            (Self::Link { safe }, None | Some(SameSite::Lax)) => safe,
+            _ => false,
+        }
+    }
+
+    pub fn takes(self, cookie: &Cookie) -> bool {
+        matches!(self, Self::Link { .. }) || self.sends(cookie)
+    }
 }
 
 impl ServoCookie {
@@ -376,7 +454,7 @@ impl ServoCookie {
         if self.cookie.http_only().unwrap_or(false) && source == CookieSource::NonHTTP {
             return false;
         }
-        // TODO: Apply same site checks
+        // Same site checks: see `CookieReach`.
         // TOOD: Apply Partitioning checks
 
         true

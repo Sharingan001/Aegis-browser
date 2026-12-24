@@ -16,10 +16,10 @@ use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use servo::{
     AuthenticationRequest, ClipboardDelegate, ConsoleLogLevel, CookieSource,
     CreateNewWebViewRequest, EmbedderControl, EmbedderControlId, EventLoopWaker, InputMethodType,
-    JSValue, LoadStatus, NavigationRequest, Opts, PermissionRequest, Preferences, RenderingContext,
-    Servo, ServoBuilder, ServoDelegate, StorageType, StringRequest, Theme, WebResourceLoad,
-    WebResourceRequest, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewId,
-    is_reg_domain,
+    JSValue, LoadStatus, NavigationRequest, Opts, PermissionRequest, PrefValue, Preferences,
+    RenderingContext, Servo, ServoBuilder, ServoDelegate, StorageType, StringRequest, Theme,
+    WebResourceLoad, WebResourceRequest, WebResourceResponse, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId, is_reg_domain,
 };
 use url::Url;
 
@@ -272,6 +272,7 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     prefs.dom_testbinding_enabled = false;
     prefs.dom_servo_helpers_enabled = false;
     prefs.devtools_server_enabled = false;
+    prefs.devtools_server_listen_address = settings.cross_site_cookies.join(" ");
     prefs.js_asmjs_enabled = false;
     if preset.surface >= Surface::S3 || settings.plain_scripts {
         prefs.js_disable_jit = true;
@@ -302,6 +303,18 @@ pub fn site_of(url: &Url) -> Option<String> {
         return Some(rest.to_owned());
     }
     Some(host.to_owned())
+}
+
+/// The sites in `text`, which holds names or addresses separated by spaces. Fails with the
+/// first word that is neither.
+pub fn sites_in(text: &str) -> Result<Vec<String>, String> {
+    text.split_whitespace()
+        .map(|word| {
+            parse_address(word, None)
+                .and_then(|url| site_of(&url))
+                .ok_or(format!("'{word}' is not a site."))
+        })
+        .collect()
 }
 
 /// Turns typed text into an address. Words become a search with the engine that `search`
@@ -720,18 +733,13 @@ impl Rules {
             }
             let mut headers = HeaderMap::new();
             headers.insert(
-                "content-type",
-                HeaderValue::from_static("text/html; charset=utf-8"),
+                "location",
+                HeaderValue::from_str(cleaned.as_str()).expect("an address is ASCII"),
             );
-            headers.insert("cache-control", HeaderValue::from_static("no-store"));
-            // Otherwise the next request would name the uncleaned address.
-            headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
             let response = WebResourceResponse::new(url)
                 .headers(headers)
-                .status_code(StatusCode::OK);
-            let mut answer = load.intercept(response);
-            answer.send_body_data(links::forwarding_page(&cleaned).into_bytes());
-            answer.finish();
+                .status_code(StatusCode::TEMPORARY_REDIRECT);
+            load.intercept(response).finish();
         }
     }
 }
@@ -743,8 +751,7 @@ impl WebViewDelegate for Rules {
 
     fn notify_url_changed(&self, webview: WebView, url: Url) {
         self.record_visit(&url);
-        // The page that forwards from an uncleaned address is not one the user visits.
-        if self.keeps_history() && self.cleaned(&url).is_none() {
+        if self.keeps_history() {
             self.profile.borrow_mut().history.add(&url, now());
         }
         self.arrived(&webview, &url);
@@ -1475,6 +1482,11 @@ impl Engine {
         if !new.developer {
             self.rules.diagnostics.take();
         }
+        // The changed libraries read this one, here and in the page processes (D-046).
+        self.servo.set_preference(
+            "devtools_server_listen_address",
+            PrefValue::Str(new.cross_site_cookies.join(" ")),
+        );
         let saved = self.with_profile(|p| {
             p.history.expire(new.history_days, now());
             p.settings = new;
@@ -1712,5 +1724,10 @@ mod tests {
         assert_eq!(site("http://127.0.0.1:80/"), "127.0.0.1");
         assert_eq!(site("http://localhost/"), "localhost");
         assert_eq!(site_of(&Url::parse("about:blank").unwrap()), None);
+        assert_eq!(
+            sites_in(" www.example.com https://a.example.co.uk/x?y ").unwrap(),
+            ["example.com", "example.co.uk"]
+        );
+        assert!(sites_in("example.com *").is_err());
     }
 }

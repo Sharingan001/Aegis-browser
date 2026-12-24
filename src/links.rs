@@ -62,18 +62,6 @@ pub fn clean(url: &Url, keep: &KeepMap) -> Option<(Url, Vec<String>)> {
     Some((cleaned, removed))
 }
 
-/// A page that forwards to `target` without revealing the original address.
-/// The engine cannot redirect an intercepted request, so this stands in for it.
-pub fn forwarding_page(target: &Url) -> String {
-    // Escaping `<` keeps the address from ever closing the script element.
-    let quoted = serde_json::to_string(target.as_str())
-        .expect("a string always serializes")
-        .replace('<', "\\u003c");
-    format!(
-        "<!doctype html><title>Cleaning link</title><script>location.replace({quoted})</script>"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,12 +101,5 @@ mod tests {
         assert!(cleaned("https://evilshop.example/?spm=1", &keep).is_some());
         let everywhere = KeepMap::from([("*".into(), vec!["si".into()])]);
         assert_eq!(cleaned("https://any.example/?si=1", &everywhere), None);
-    }
-
-    #[test]
-    fn forwarding_page_cannot_be_broken_out_of() {
-        let url = Url::parse("https://a.example/#</script><script>alert(1)</script>").unwrap();
-        let page = forwarding_page(&url);
-        assert_eq!(page.matches("</script>").count(), 1);
     }
 }

@@ -28,6 +28,7 @@ version was removed (D-029).
 | `load_web_resource` sees every page, redirects and new tabs included, before its name is looked up, and status 204 keeps the page that is open and lets the tab go on | `link_guard_stops_*`, `link_guard_follows_every_way_in`, `link_guard_lets_the_user_go_on`; redirects need our changed `servo-net` |
 | `EmbedderControl::InputMethod` reports a password field that gets the keyboard | `passwords_are_watched` |
 | The sandboxed page process loads the C++ runtime from Aegis' folder only with the right the installer sets; otherwise it takes the copy in System32, if there is one | By hand, by listing the files of the process; `setup/tests/install.rs` checks the right |
+| Sites inside other sites get no cookies and no storage, `SameSite` is applied, and an exception works at once in open page processes | `other_sites_get_no_cookies`, `links_from_other_sites_carry_fewer_cookies`; need our changed `servo-net` and `servo-script` |
 | Everything a page copies passes `ClipboardDelegate::set_text` | `clipboard_commands_are_held` tests the copy event; the other ways were read in the source |
 
 ## Read in the source, not tested
@@ -47,8 +48,6 @@ version was removed (D-029).
   drivers offer (`surfman` 0.14.0). GitHub's build uses the `angle` feature instead, so
   it does not test the graphics path users get.
 
-- Servo 0.9.0 stores the `SameSite` part of a cookie but does not apply it (`cookie.rs`:
-  "TODO: Apply same site checks"), and keeps one cookie jar for all sites.
 - Shutting down waits for every page, also for one whose process has died
   (`constellation.rs`, `handle_exit`). `Engine::close` ends the program after ten seconds.
 - Servo's memory counter thread stops with an error when a page process ends, because it
@@ -69,6 +68,7 @@ version was removed (D-029).
 | False alarms of Link Guard on whole addresses, free hosting and page texts | The measured ordinary addresses are front pages only (D-036) | 7 |
 | Everyday sites work well enough | Only simple pages were tried | 7 |
 | The window on Windows 10, on several screens with different scaling, and with a screen reader | Aegis draws its own title bar since D-040. One screen at 125% was tried | 7 |
+| How many everyday sites need an exception for cookies | Only test pages were tried (D-046) | 7 |
 | All keyboard shortcuts, by hand | Not covered by the tests. Changing one was tried | 7 |
 | Typing through an input method, such as for Japanese | Built, but tried with a Latin keyboard only | 7 |
 | The file dialogs of backups, bookmarks and history | Reading and writing the files is tested, the dialogs of Windows are not | 7 |

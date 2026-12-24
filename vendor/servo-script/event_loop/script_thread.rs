@@ -3467,6 +3467,37 @@ impl ScriptThread {
         }
     }
 
+    /// Aegis patch 5: the origin in the address bar above a frame whose parent is `parent`.
+    /// An unknown one is like no other, so the frame gets no cookies.
+    pub(crate) fn top_level_origin_of(
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        parent: PipelineId,
+    ) -> ImmutableOrigin {
+        if let Some(parent) = Self::find_document(parent) {
+            return parent
+                .top_level_origin()
+                .unwrap_or_else(ImmutableOrigin::new_opaque);
+        }
+        // The parent is in another process. It could be waiting for this one.
+        const LONGEST: Duration = Duration::from_secs(2);
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        let message = ScriptToConstellationMessage::GetDocumentOriginDetails(parent, sender);
+        with_script_thread(|script_thread| {
+            let _ = script_thread
+                .senders
+                .pipeline_to_constellation_sender
+                .send((webview_id, pipeline_id, message));
+        });
+        match receiver.try_recv_timeout(LONGEST) {
+            Ok(Some((origin, ancestors))) => ancestors
+                .last()
+                .unwrap_or_else(|| origin.immutable())
+                .clone(),
+            _ => ImmutableOrigin::new_opaque(),
+        }
+    }
+
     fn ask_constellation_for_top_level_info(
         &self,
         sender_webview_id: WebViewId,

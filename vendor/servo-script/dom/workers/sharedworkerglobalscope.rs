@@ -52,7 +52,7 @@ use crate::dom::dedicatedworkerglobalscope::fetch_a_classic_worker_script;
 use crate::dom::event::Event;
 use crate::dom::event::messageevent::MessageEvent;
 use crate::dom::eventtarget::EventTarget;
-use crate::dom::globalscope::GlobalScope;
+use crate::dom::globalscope::{GlobalScope, WORKER_TOP_LEVEL_SITE};
 use crate::dom::html::htmlscriptelement::Script;
 use crate::dom::messageport::MessagePort;
 use crate::dom::sharedworker::{SharedWorker, SharedWorkerStorageKey, TrustedSharedWorkerAddress};
@@ -399,6 +399,8 @@ impl SharedWorkerGlobalScope {
             current_global.upgrade_insecure_navigations_set().clone();
         let current_global_ancestor_trustworthy = current_global.has_trustworthy_ancestor_origin();
         let is_nested_browsing_context = current_global.is_nested_browsing_context();
+        // Aegis patch 5
+        let top_level_site = current_global.top_level_site();
         let worker_name = worker_name.to_string();
 
         thread::Builder::new()
@@ -409,6 +411,7 @@ impl SharedWorkerGlobalScope {
                 // agent.
                 thread_state::initialize(ThreadState::SCRIPT | ThreadState::IN_WORKER);
                 ScriptEventLoopId::install(event_loop_id);
+                WORKER_TOP_LEVEL_SITE.set(top_level_site.clone());
 
                 let WorkerScriptLoadOrigin {
                     referrer_url,
@@ -426,7 +429,7 @@ impl SharedWorkerGlobalScope {
                     insecure_requests_policy,
                     upgrade_insecure_navigations_set,
                     has_trustworthy_ancestor_origin: current_global_ancestor_trustworthy,
-                    network_partition_key: None,
+                    network_partition_key: top_level_site,
                 };
 
                 let event_loop_sender = ScriptEventLoopSender::SharedWorker(own_sender.clone());

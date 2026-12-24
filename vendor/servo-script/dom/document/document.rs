@@ -5574,18 +5574,13 @@ impl Document {
         // Step 1. Let topLevelOrigin be environment’s top-level origin.
         let top_level_origin = self.top_level_origin();
 
+        // Aegis patch 5: a frame that cannot tell where it is counts as inside another site.
+        // Upstream took the address of the frame itself.
         // Step 2. If topLevelOrigin is null, then set topLevelOrigin to environment’s
         // top-level creation URL’s origin.
-        let top_level_origin = top_level_origin.or_else(|| {
-            self.window()
-                .as_global_scope()
-                .top_level_creation_url()
-                .map(|url| url.origin())
-        });
+        let top_level_origin = top_level_origin.unwrap_or_else(ImmutableOrigin::new_opaque);
 
         // Step 3. Assert: topLevelOrigin is an origin.
-        let top_level_origin = top_level_origin.expect("topLevelOrigin must be an origin");
-
         // Step 4. Let topLevelSite be the result of obtaining a site, given topLevelOrigin.
         let top_level_site = Site::from_origin(&top_level_origin);
 
@@ -6957,6 +6952,11 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
             return Err(Error::Security(Some("Document's origin is opaque".into())));
         }
 
+        // Aegis patch 5
+        if !self.window.as_global_scope().may_keep_data() {
+            return Ok(DOMString::new());
+        }
+
         let url = self.url();
         let (tx, rx) =
             profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
@@ -6977,6 +6977,11 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
 
         if !self.origin().is_tuple() {
             return Err(Error::Security(Some("Document's origin is opaque".into())));
+        }
+
+        // Aegis patch 5
+        if !self.window.as_global_scope().may_keep_data() {
+            return Ok(());
         }
 
         if !cookie.is_valid_for_cookie() {

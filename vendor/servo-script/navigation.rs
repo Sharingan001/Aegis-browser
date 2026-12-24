@@ -17,6 +17,7 @@ use http::header;
 use js::context::JSContext;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
+use net_traits::pub_domains::Site;
 use net_traits::request::{
     CredentialsMode, InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode,
     RequestBuilder, RequestClient, RequestMode,
@@ -219,6 +220,22 @@ impl InProgressLoad {
         self.webview_state.id
     }
 
+    /// Aegis patch 5: tells `servo-net` which cookies this load may have. For a frame it is the
+    /// site in the address bar, for a new page the site that sent the user there. `None` means
+    /// that the user asked for the page.
+    fn sending_site(&self) -> Option<Site> {
+        if let Some(parent) = self.parent_info {
+            let top = ScriptThread::top_level_origin_of(self.webview_id(), self.pipeline_id, parent);
+            return Some(Site::from_origin(&top));
+        }
+        // Repeating what another site submitted is still that site's doing.
+        let reloaded = self.load_data.reload_navigation && self.load_data.method.is_safe();
+        match &self.load_data.load_origin {
+            LoadOrigin::Script(origin) if !reloaded => Some(Site::from_origin(origin.immutable())),
+            _ => None,
+        }
+    }
+
     pub(crate) fn request_builder(&mut self) -> RequestBuilder {
         let client_origin = match self.load_data.load_origin {
             LoadOrigin::Script(ref initiator_origin) => initiator_origin.immutable().clone(),
@@ -244,7 +261,7 @@ impl InProgressLoad {
                 .inherited_upgrade_insecure_navigations_set
                 .clone(),
             has_trustworthy_ancestor_origin: self.load_data.has_trustworthy_ancestor_origin,
-            network_partition_key: None,
+            network_partition_key: self.sending_site(),
         };
 
         let mut request_builder = RequestBuilder::new(

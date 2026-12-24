@@ -128,6 +128,14 @@ impl Preset {
                     "Cookies, site data and visits are forgotten when this window closes (downloaded files stay)"
                 },
             ),
+            (
+                true,
+                if settings.cross_site_cookies.is_empty() {
+                    "Sites inside other sites get no cookies and no storage"
+                } else {
+                    "Sites inside other sites get no cookies and no storage, except where you allowed it"
+                },
+            ),
             (!self.takes_pages(), "No other window can send a page here"),
             (
                 true,

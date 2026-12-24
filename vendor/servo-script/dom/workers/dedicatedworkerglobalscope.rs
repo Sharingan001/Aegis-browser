@@ -59,7 +59,7 @@ use crate::dom::csp::Violation;
 use crate::dom::errorevent::ErrorEvent;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
 use crate::dom::eventtarget::EventTarget;
-use crate::dom::globalscope::GlobalScope;
+use crate::dom::globalscope::{GlobalScope, WORKER_TOP_LEVEL_SITE};
 use crate::dom::html::htmlscriptelement::Script;
 use crate::dom::messageevent::MessageEvent;
 #[cfg(feature = "devtools")]
@@ -447,6 +447,8 @@ impl DedicatedWorkerGlobalScope {
         let upgrade_insecure_navigations_set =
             current_global.upgrade_insecure_navigations_set().clone();
         let is_nested_browsing_context = current_global.is_nested_browsing_context();
+        // Aegis patch 5
+        let top_level_site = current_global.top_level_site();
 
         let worker_type = worker_options.type_;
         let worker_name = worker_options.name.to_string();
@@ -457,6 +459,7 @@ impl DedicatedWorkerGlobalScope {
             .spawn(move || {
                 thread_state::initialize(ThreadState::SCRIPT | ThreadState::IN_WORKER);
                 ScriptEventLoopId::install(event_loop_id);
+                WORKER_TOP_LEVEL_SITE.set(top_level_site.clone());
 
                 let WorkerScriptLoadOrigin {
                     referrer_url,
@@ -474,7 +477,7 @@ impl DedicatedWorkerGlobalScope {
                     insecure_requests_policy,
                     upgrade_insecure_navigations_set,
                     has_trustworthy_ancestor_origin: current_global_ancestor_trustworthy,
-                    network_partition_key: None,
+                    network_partition_key: top_level_site,
                 };
 
                 let event_loop_sender = ScriptEventLoopSender::DedicatedWorker {
