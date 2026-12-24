@@ -9,59 +9,105 @@ window, tabs, storage and protection rules, and draws pages with
 
 Made by **Kavryn**. Created by **Ishan Munday**.
 
-**Research software. Do not use it for real banking or hostile pages yet:** page code runs
+**A preview. Do not use it for real banking or hostile pages yet:** page code runs
 in a Windows sandbox, but nobody outside the project has reviewed it.
 
-## What works
+[Install](#install) · [Presets](#presets) · [Protection](#protection) ·
+[Everyday browsing](#everyday-browsing) · [Limits](#honest-limits) · [Build](#build-and-run)
+
+## Install
+
+You need 64-bit Windows 11. Windows 10 may work, but was not tried.
+
+1. Download `aegis-setup.exe` from [Releases](https://github.com/Sharingan001/Aegis-browser/releases).
+2. Open it. Windows warns about an unknown publisher, because the project has no code signing
+   certificate. "More info" and "Run anyway" go on. Do this only with a file from that page.
+
+It installs for your Windows account only and needs no administrator rights. Removing it keeps
+your browsing data unless you choose to delete that too.
+
+Aegis looks for updates when you ask it to, or each time a window opens if you turn that on. It
+accepts only updates signed with the project's key.
+
+## Presets
+
+A preset decides how strict a window is. Each is a separate process with its own cookies, storage
+and settings, and they can be open at the same time.
 
 | Preset | For | What it adds |
 |---|---|---|
 | **Standard** | Everyday pages | Tracking removed from links, checked downloads, no pages past certificate errors |
 | **Guarded** | Pages you trust less | Standard, plus unencrypted pages are refused |
-| **Banking** | One bank at a time | Guarded, without optional modules; no other window can send it a page |
-| **Research (Tor)** | Hiding your IP address | All traffic through Tor or not at all, onion addresses, nothing kept after closing |
+| **Banking** | One bank at a time | Guarded, without optional modules or address bar searches; keeps no history unless you turn it on; no other window can send it a page |
+| **Research (Tor)** | Hiding your IP address | All traffic through Tor or not at all, onion addresses, no history or cookies after closing |
 
-- Page code runs in a sandbox that cannot open your files, use the network or start programs.
-- Each preset is a separate process with its own cookies, storage and settings. They
-  can be open at the same time.
-- **Cells** divide a preset further, for example into Work and Shopping. Each has its own
-  name, color, cookies, settings, log and downloads folder. A **disposable** Cell keeps
-  nothing when it closes, except files you download.
-- **Open This Page in Another Cell** hands a page to another Cell or a stricter preset,
-  without your sign-in.
+Strict, Research strict and Detonation are designed, but refuse to start until the browser can
+keep their promises.
+
+**Cells** divide Standard, Guarded and Banking further, for example into Work and Shopping. Each has
+its own name, color, cookies, settings, log and downloads folder. A **disposable** Cell keeps nothing when it
+closes, except files you download.
+
+## Protection
+
+- **Sandbox:** page code cannot open your files, use the network or start programs.
+- **Encrypted DNS:** outside Tor, site names are looked up over HTTPS only, with no fallback.
 - **Link Guard** looks for signs of phishing before a page is requested, on your computer only,
-  and says exactly what it found. It also watches passwords on unencrypted pages and commands
-  that pages put on your clipboard.
+  and says exactly what it found. It asks before the first password on each site, and holds back
+  commands that pages put on your clipboard.
 - **Trust Ledger:** after a strong warning, Aegis is stricter with that site. It lists the
   reasons, and only you can lower it.
+- **Open This Page in Another Cell** hands a page to another Cell or a stricter preset,
+  without your sign-in.
+- **Site X-ray and Session Sweeper** review a site's security headers, and clear the data of sites
+  you no longer visit.
 - **Audit log:** what Aegis blocked, handed over or changed, sealed so that edits show.
   It holds site names, never full addresses, and one click clears it.
-- **History, bookmarks and settings** stay on your computer, locked to your Windows account. Each
-  Cell has its own, and one switch forgets everything when the window closes.
-- Themes, shortcuts you can change, finding text, right-click menus and developer tools.
-- Strict, Research strict and Detonation refuse to start until the browser can keep
-  their promises.
+- **No telemetry and no account.** History, bookmarks, open tabs and the list of downloads stay on
+  your computer, locked to your Windows account.
+- **Stricter if you want:** HTTPS only, no WebAssembly or script speed-ups, and forgetting everything
+  when the window closes.
 
-[docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md) has the phases, the exact rules and the known limits.
+## Everyday browsing
+
+- **History and bookmarks** with search, and import and export of bookmarks from other browsers.
+- **Downloads** with progress and cancel. Nothing is requested before you agree.
+- **Tabs** that reopen, duplicate, move, and come back at the next start if you want.
+- **Settings** on one page with search: dark and light themes, accent color, text size, density,
+  search engine, DNS server, start page and shortcuts.
+- **Find in page, zoom, right-click menus, site icons and address suggestions.** Suggestions come from
+  your own history and bookmarks.
+- **Developer tools** for the console, requests, storage and timing. They are off until you turn them
+  on, and never available in Banking.
+
+| Shortcut | Does |
+|---|---|
+| Ctrl+Alt+P | Shows and searches all commands |
+| Ctrl+T, Ctrl+W, Ctrl+Shift+T | Opens, closes, reopens a tab |
+| Ctrl+Shift+N | Opens or creates a Cell |
+| Ctrl+L, Ctrl+F | Goes to the address bar, finds text |
+| Ctrl+D, Ctrl+Shift+O | Bookmarks this page, shows bookmarks |
+| Ctrl+H, Ctrl+J | Shows history, downloads |
+| Ctrl+Shift+Delete | Clears browsing data |
+| Ctrl+, | Opens the settings, where you can change shortcuts |
 
 ## Honest limits
 
-- No setting makes you anonymous, and there is no fingerprinting protection yet.
+- **Link Guard misses most phishing.** It knows common tricks, not which sites are fraudulent. An
+  encrypted page is not a trustworthy page, and no warning does not mean safe.
+- **Nothing here makes you anonymous.** There is no fingerprinting protection or tracker blocking yet.
+- **Cookies are not separated by site.** A tracker used by two sites in the same window can recognise you,
+  and `SameSite` cookie rules are not applied. In Banking, open only the bank.
 - Research (Tor) hides your IP address, but it is not Tor Browser: sites may recognise this
   browser, and a site you sign in to knows who you are.
-- Outside Tor, names are looked up over encrypted DNS only. Quad9, or the server you choose, sees them instead of your network,
-  which can still see the sites you connect to.
-- Cells keep data apart, but outside Tor sites still see the same IP address in all of them.
-- An encrypted page is not a trustworthy page. No warning does not mean safe: Link Guard knows
-  common tricks, not which sites are fraudulent.
-- Servo is young: some sites look wrong or do not work, and video does not play.
+- Outside Tor, sites see the same IP address in every Cell. The DNS server you choose (Quad9 at first)
+  sees the names you look up, and your network can still see the sites you connect to.
+- Servo is young: some sites look wrong or do not work, video does not play, and live chats often
+  do not connect.
+- Screen readers cannot read Aegis's own interface yet, and every text is English.
+- Windows does not offer Aegis as the default browser yet.
 
-## Install
-
-Previews are under [Releases](https://github.com/Sharingan001/Aegis-browser/releases):
-download `aegis-setup.exe` and open it. Windows warns about an unknown publisher, because the project has
-no code signing certificate. It needs no administrator rights. Aegis checks for updates only when
-you ask it to, and accepts only signed ones.
+[docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md) has the exact rules, the measurements and all known limits.
 
 ## Build and run
 
@@ -72,12 +118,13 @@ build downloads about 270 MB and compiles the whole engine; later builds only co
 cargo build --release
 .\target\release\aegis.exe
 .\target\release\aegis.exe banking https://example.com
+.\target\release\aegis.exe research_tor
 .\target\release\aegis.exe "standard+Work"    # a Cell called Work
 .\target\release\aegis.exe standard~          # a disposable Cell
 ```
 
 If linking fails with `LNK1104`, the folder path is too long: set `CARGO_TARGET_DIR`
-to a short path. Press Ctrl+Alt+P in the browser for all commands.
+to a short path.
 
 ## Tests
 
@@ -85,19 +132,19 @@ to a short path. Press Ctrl+Alt+P in the browser for all commands.
 cargo test --release
 ```
 
-This runs the unit tests, then every protection rule against the running engine, using
-only servers on your own computer. One more test uses the real Tor network and runs only
-when named: `cargo test --release --test live -- real_tor`.
+This runs the unit tests, then the protection rules and every control of the interface against
+the running engine, using only servers on your own computer. One more test uses the real Tor network and
+runs only when named: `cargo test --release --test live -- real_tor`.
 
 ## Repository
 
 | Folder | Contents |
 |---|---|
-| `src/` | The browser |
+| `src/` | The browser; `src/window/` has its window and own pages |
 | `tests/live.rs` | Tests against the running engine |
 | `setup/` | The installer, the license collector and the release scripts |
 | `vendor/` | Three changed libraries (decisions D-031, D-032, D-035 and D-043) |
-| `docs/` | Phases, the [audit](docs/AUDIT.md) of features, decisions, open checks, protocols and the full design (`docs/spec/`) |
+| `docs/` | [Phases and rules](docs/WINDOWS_PORT.md), the [audit](docs/AUDIT.md) of features, [decisions](docs/DECISIONS.md), [open checks](docs/VERIFY.md), protocols and the [full design](docs/spec/INDEX.md) |
 | `branding/` | Logo, icons and colors |
 
 The earlier Linux version, which configured Firefox, was removed (decisions D-026
@@ -106,5 +153,5 @@ and D-029).
 ## Security and license
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md), not in a public issue.
-Aegis is under the Mozilla Public License 2.0. See
+Aegis is under the [Mozilla Public License 2.0](LICENSE). See
 [docs/LICENSES_AND_TRADEMARKS.md](docs/LICENSES_AND_TRADEMARKS.md) for the engine and libraries.
