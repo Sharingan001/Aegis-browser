@@ -515,8 +515,14 @@ impl View<'_> {
         let cross = theme::icon(icon::CLOSE, 9.0).color(color);
         write_in(ui, close.rect, middle, cross);
         // Only when it comes to the front, so that the user can still scroll away from it.
-        if active && front < 1.0 {
-            button.scroll_to_me(None);
+        if active {
+            let shown = Id::new("tab in front");
+            let before: Option<Id> = ui.data(|d| d.get_temp(shown));
+            // After a start there is no movement, but the tab may be far to the right.
+            if front < 1.0 || before != Some(id) {
+                button.scroll_to_me(None);
+                ui.data_mut(|d| d.insert_temp(shown, id));
+            }
         }
         if button.dragged()
             && let Some(at) = ui.ctx().pointer_interact_pos()

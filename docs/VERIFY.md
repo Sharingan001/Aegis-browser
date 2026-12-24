@@ -73,4 +73,3 @@ version was removed (D-029).
 | Typing through an input method, such as for Japanese | Built, but tried with a Latin keyboard only | 7 |
 | The file dialogs of backups, bookmarks and history | Reading and writing the files is tested, the dialogs of Windows are not | 7 |
 | Moving tabs with the pointer | Not covered by the tests | 7 |
-| Pages of the last time, when there are 50 | They load only when looked at. Not measured | 7 |

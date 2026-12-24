@@ -71,7 +71,9 @@ then in the real window. Each of these was fixed, and has a test where a program
 | The main menu was cut off before "Settings"; the downloads bar showed one line of three | Real window, program |
 | Buttons outside a small window in History, Downloads and the console | Program |
 | A panel jumped between two layouts at some widths | Program |
-| "Run" could be pressed with nothing to run; 20 fields had no name for screen readers | Program |
+| "Run" could be pressed with nothing to run; fields had no name for screen readers | Program |
+| Aegis's own pages kept one processor core busy while nothing happened. Now about 2% of a core | Measuring |
+| After a start with many tabs, the tab in front was out of sight | Real window |
 
 ## Order of work
 

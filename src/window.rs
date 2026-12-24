@@ -553,6 +553,8 @@ impl App {
         theme::load(&egui.egui_ctx);
         let draw_at = Arc::new(Mutex::new(None));
         let next = draw_at.clone();
+        // The only way to ask for a redraw. `has_requested_repaint` is also true for one that is
+        // due much later, such as for the blinking cursor, and acting on it keeps a core busy.
         egui.egui_ctx.set_request_repaint_callback(move |info| {
             let at = Instant::now().checked_add(info.delay);
             if let (Some(at), Ok(mut next)) = (at, next.lock()) {
@@ -1458,9 +1460,6 @@ impl Browser {
                 Cursor::Grabbing => CursorIcon::Grabbing,
                 _ => CursorIcon::Default,
             });
-        }
-        if ctx.has_requested_repaint() {
-            self.window.request_redraw();
         }
         for action in actions {
             self.act(action);
