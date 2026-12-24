@@ -257,6 +257,7 @@ The review from outside the project is still missing, so releases are marked as 
 |---|---|
 | `setup/tests/install.rs` | Installing, refusing while Aegis runs, updating, removing, on the files of the release |
 | `updates_must_be_signed` | Other key, changed fingerprint, old version, changed installer, nothing asked without the user |
+| By hand, 2026-12-24, Windows 11, published files | 0.3.0 updated itself to 0.4.0. A setting, a Cell and the cookies of both profiles stayed. Removing left nothing but the uninstaller |
 
 ## What 0.4.0 adds: a complete browser
 
