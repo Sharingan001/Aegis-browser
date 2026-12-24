@@ -1154,3 +1154,47 @@ or payment fields inside other sites can fail until the user allows them.
 needs more changes. Only the network patch: scripts in frames would still read and write cookies.
 
 **Tests:** `other_sites_get_no_cookies`, `links_from_other_sites_carry_fewer_cookies`. Both failed before.
+
+## D-047 — 2026-12-24 — Motion in the interface, without a library
+
+**Decision:** tabs grow when they open, close their gap, make room and follow the pointer when they
+are dragged. All of it goes through one function, `glide` in `view.rs`, which brings a number a part of
+the way to its goal in each frame, so that the goal may change on the way. Menus, suggestions, the find
+box, panels and notices fade or slide in. The setting "Animations" turns all of it off.
+
+- The page below is laid out anew only once, when a panel opens, never in each frame.
+- When everything is in its place, nothing is drawn.
+- Things that close disappear at once, except that the other tabs glide into the gap.
+
+**Alternative:** an animation library. The drawing library has what is needed.
+**Tests:** `things_glide_to_their_place_and_then_rest`, and `no_dead_controls_*`, which opens, closes and
+drags tabs with animations on and measures each frame.
+
+## D-048 — 2026-12-24 — Five palettes, each dark and light
+
+**Decision:** Aegis (the brand), Midnight, Dusk, Forest and Ember. A palette changes only the shades of
+the window. The theme still decides between dark and light, and the accent stays the user's choice.
+Colors of warnings, of presets and of Cells are the same in all palettes, so that they stay
+recognisable. A test measures the contrast of every palette with every accent.
+**Alternative:** colors that the user mixes freely. They could make a warning unreadable.
+**Test:** `colors_are_readable_in_every_palette_with_every_accent`.
+
+## D-049 — 2026-12-24 — Links of other programs open in Standard
+
+**Problem:** Windows did not know Aegis as a browser. Starting it while its window was open was an error.
+
+**Decision:**
+
+- The installer tells Windows that Aegis can open `http` and `https` addresses. It never makes Aegis the
+  default; the user does that in the settings of Windows, and Aegis has a button that leads there.
+- Windows then runs `aegis link <address>`. The address goes to the main Standard window through the
+  checked pipe of the hand-off, or starts that window. More than one address is refused.
+- Never to Banking, Guarded, Tor or a Cell: those windows are for pages the user chose there.
+  Link Guard checks the page as it checks any other.
+- Local addresses are allowed, unlike between windows, because the user or a program here chose them and
+  no page did. Addresses with a user name or password are refused, because they imitate other sites.
+- Starting Aegis again brings the open Standard window to the front with a new tab.
+
+**Alternative:** a disposable Cell for such links. Safer, but sign-ins from e-mails would never last.
+**Tests:** `links_of_other_programs_reach_only_the_standard_window`, `a_link_reaches_an_open_window`,
+`installs_refuses_while_running_and_removes`.

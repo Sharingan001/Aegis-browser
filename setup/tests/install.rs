@@ -9,8 +9,19 @@ use std::process::{Command, Output};
 
 const ENTRY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Aegis";
 
+const CLASS: &str = r"HKCU\Software\Classes\AegisURL";
+const CLIENT: &str = r"HKCU\Software\Clients\StartMenuInternet\Aegis";
+
 fn listed() -> Option<String> {
-    let found = Command::new("reg").args(["query", ENTRY]).output().unwrap();
+    query(&[ENTRY])
+}
+
+fn query(what: &[&str]) -> Option<String> {
+    let found = Command::new("reg")
+        .arg("query")
+        .args(what)
+        .output()
+        .unwrap();
     let text = String::from_utf8_lossy(&found.stdout).into_owned();
     found.status.success().then_some(text)
 }
@@ -56,6 +67,17 @@ fn installs_refuses_while_running_and_removes() {
             .all(|text| entry.contains(text)),
         "{entry}"
     );
+    // Windows offers it as a browser, and gives it the address as one quoted argument.
+    let class = query(&[CLASS, "/s"]).unwrap();
+    let command = format!("\"{}\" link \"%1\"", program.join("aegis.exe").display());
+    assert!(
+        class.contains(&command) && class.contains("URL Protocol"),
+        "{class}"
+    );
+    let client = query(&[CLIENT, "/s"]).unwrap();
+    assert_eq!(client.matches("AegisURL").count(), 2, "{client}");
+    let registered = [r"HKCU\Software\RegisteredApplications", "/v", "Aegis"];
+    assert!(query(&registered).unwrap().contains(r"Aegis\Capabilities"));
     // The page sandbox needs this right to load the runtime.
     let found = Command::new("icacls")
         .arg(program.join("msvcp140.dll"))
@@ -85,6 +107,8 @@ fn installs_refuses_while_running_and_removes() {
     let gone = run(&program.join("uninstall.exe"), &home, "quiet");
     assert!(gone.status.success(), "{gone:?}");
     assert!(listed().is_none() && !shortcut.exists());
+    assert!(query(&[CLASS]).is_none() && query(&[CLIENT]).is_none());
+    assert!(query(&registered).is_none());
     assert_eq!(names(), ["mine.txt"], "only Aegis' own files go");
     assert!(data.exists(), "data goes only when the user says so");
     fs::remove_dir_all(home).unwrap();

@@ -607,6 +607,17 @@ impl View<'_> {
                 });
             });
         }
+        if self.cell.id() == "standard" {
+            rows.item(
+                "Default browser",
+                "Links in other programs then open here, in Standard. Only you can choose this, in the settings of Windows.",
+                |ui| {
+                    if ui.button("Choose in Windows").clicked() {
+                        self.actions.push(Do::DefaultBrowser);
+                    }
+                },
+            );
+        }
         if self.preset.is_banking() {
             rows.fixed(
                 "Search from the address bar",

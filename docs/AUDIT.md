@@ -35,9 +35,9 @@ finding text, stopping a page, a choice of search engine, light colors, text siz
 | Bookmarks | None | Everything, with import from other browsers | 1 | Yes |
 | Downloads | Partly | Progress, cancel, a kept list, open the folder | 1 | Yes |
 | Developer tools | None | Console, requests, cookies, timing, state | 2 | Yes, off until turned on |
-| Appearance | One fixed look | Light, accent color, size, density, motion | 1 | Yes |
+| Appearance | One fixed look | Light, five palettes, accent color, size, density, motion | 1 | Yes |
 | Search and addresses | One search engine | Choice of engine, suggestions from this computer | 1 | Yes |
-| Tabs | Open, close, switch | Reopen, duplicate, move, icons, go on with last tabs | 1 | Yes |
+| Tabs | Open, close, switch | Reopen, duplicate, move, icons, go on with last tabs; since 0.6.0 pin and switch to an open one | 1 | Yes |
 | Shortcuts | Fixed | A list, and changing them | 2 | Yes |
 | Notices | One line until closed | Hiding by itself | 3 | Yes |
 | Site data | Old sites only | A list of all sites, clear one or all | 1 | Yes |
@@ -54,7 +54,7 @@ finding text, stopping a page, a choice of search engine, light colors, text siz
 | Password store | Project rule 2 forbids building one |
 | Languages | Every text is English. A menu with one entry would be a fake control. Dates can follow Windows or be written as 2026-12-24 |
 | Tablet and phone layouts | Aegis runs on Windows only. Windows from 480 by 360 points up are supported |
-| Animation library | The drawing library has the few short transitions that help |
+| Animation library | The drawing library has what is needed (D-047) |
 
 ## Mistakes found while testing it
 
@@ -74,6 +74,10 @@ then in the real window. Each of these was fixed, and has a test where a program
 | "Run" could be pressed with nothing to run; fields had no name for screen readers | Program |
 | Aegis's own pages kept one processor core busy while nothing happened. Now about 2% of a core | Measuring |
 | After a start with many tabs, the tab in front was out of sight | Real window |
+| 0.6.0: a second page that arrived before the first had loaded took its tab, and the first was lost | Real window |
+| 0.6.0: starting Standard while it was open showed an error instead of its window | Real window |
+| 0.6.0: buttons of the toolbar did not react to the pointer | Real window |
+| 0.6.0: the scroll bar covered the right edge of controls | Real window |
 
 ## Order of work
 

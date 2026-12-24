@@ -897,7 +897,10 @@ fn new_address_while_loading(dir: &Path) {
         page("", &format!("<title>{path}</title>"))
     });
     let mut b = Browser::start("standard", dir);
+    // The window may put another page in the place of an unused tab, but not of this one.
+    assert!(b.engine.is_unused(&b.tab));
     b.engine.navigate(&b.tab, server.url("127.0.0.1", "/slow"));
+    assert!(!b.engine.is_unused(&b.tab));
     b.wait("the slow request", |_| server.asked_for("/slow").is_some());
     b.engine
         .navigate(&b.tab, server.url("127.0.0.1", "/wanted"));

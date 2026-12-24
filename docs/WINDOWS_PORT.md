@@ -291,6 +291,17 @@ The review from outside the project is still missing, so releases are marked as 
 - **You can allow it** for the site in the address bar, under Settings, "Sites where other sites may
   use cookies". It counts for this Cell only, works at once, and is in the audit log.
 
+## Version 0.6.0: a browser for every day
+
+- **Motion.** Tabs grow, glide and follow the pointer; buttons, menus and boxes fade or slide (D-047).
+- **Five palettes**, each dark and light, with a small picture of each in the settings (D-048).
+- **Pinned tabs** stay on the left, small, without a button to close them. They open again after every
+  start, and load when they are shown. "Forget everything" forgets them too.
+- **The address bar finds open tabs** and switches to them instead of opening a page twice.
+- **About This Site**, behind "Encrypted to ...", shows the connection in words, lets other sites use
+  cookies there, and clears what the site stored.
+- **Default browser.** Links of other programs open in Standard, if you choose Aegis in Windows (D-049).
+
 ## Compared with the design
 
 Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13; Part 7 again in phase 6). The phases here are the
@@ -338,7 +349,10 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - "Encrypted to" names the site of the address, also on an error page that connected to nothing.
 - Continuing past a caution on a stopped form keeps what you typed, but you must send it again.
 - **The installer has no code signing certificate**, so Windows warns about an unknown publisher.
-- Windows does not offer Aegis as the default browser yet.
+- As the default browser, Aegis opens web addresses only, not `.html` files. Aegis cannot see whether it
+  is the default, so its settings do not say.
+- Aegis has no add-ons. They would run other people's code on every page, which the design keeps out of
+  Banking altogether. Whether to have them is not decided.
 - Aegis draws its own title bar, so the layout menu of Windows 11 does not appear over the maximize
   button.
 - Pages can cause at most 20 log entries a minute; the log says when some were skipped.

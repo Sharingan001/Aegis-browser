@@ -48,6 +48,8 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::cell::Cell;
 
+/// Stands in place of the sending window for a link of another program.
+const LINK: &str = "link";
 const VERSION: u64 = 2;
 const MAX_FRAME: usize = 65_536;
 const MAX_CLIENTS: u32 = 8;
@@ -131,6 +133,31 @@ pub fn check(from: &Cell, to: &Cell, url: &Url) -> Result<(), Refusal> {
         // These presets would ask an ordinary name server for it.
         Some(Host::Domain(name)) if ends_with_label(name, "onion") => Err(Refusal::Onion),
         Some(_) => Ok(()),
+    }
+}
+
+/// The rules for a link that the user opened in another program. Only the main Standard
+/// window takes them, so none gets into Banking or a Cell unasked. Local addresses are
+/// fine, because no page chose to go there. `about:blank` asks for a new tab.
+pub fn check_link(to: &Cell, url: &Url) -> Result<(), Refusal> {
+    if to.preset.is_banking() {
+        return Err(Refusal::Banking);
+    }
+    if to.id() != "standard" {
+        return Err(Refusal::Direction);
+    }
+    if url.as_str() == "about:blank" {
+        return Ok(());
+    }
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(Refusal::Scheme);
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(Refusal::Credentials);
+    }
+    match url.host() {
+        Some(Host::Domain(name)) if ends_with_label(name, "onion") => Err(Refusal::Onion),
+        _ => Ok(()),
     }
 }
 
@@ -243,7 +270,8 @@ fn read_message(stream: &mut impl Read) -> io::Result<Message> {
 
 /// An address another window handed over, already checked. Dropping it refuses.
 pub struct Arrival {
-    pub from: Cell,
+    /// Nothing for a link of another program.
+    pub from: Option<Cell>,
     pub url: Url,
     answer: Sender<()>,
 }
@@ -256,7 +284,7 @@ impl Arrival {
     }
 }
 
-fn receive(message: Message, own: &Cell) -> Result<(Cell, Url), Refusal> {
+fn receive(message: Message, own: &Cell) -> Result<(Option<Cell>, Url), Refusal> {
     let Message::Open {
         from,
         to,
@@ -268,15 +296,19 @@ fn receive(message: Message, own: &Cell) -> Result<(Cell, Url), Refusal> {
     if to != own.id() {
         return Err(Refusal::WrongWindow);
     }
-    let from = Cell::parse(&from).map_err(|_| Refusal::Direction)?;
     // A sender writes addresses in their one standard form. Anything else could
     // be read differently by another parser.
     let url = Url::parse(&text)
         .ok()
         .filter(|url| url.as_str() == text)
         .ok_or(Refusal::Address)?;
+    if from == LINK {
+        check_link(own, &url)?;
+        return Ok((None, url));
+    }
+    let from = Cell::parse(&from).map_err(|_| Refusal::Direction)?;
     check(&from, own, &url)?;
-    Ok((from, url))
+    Ok((Some(from), url))
 }
 
 /// Starts listening for hand-offs to `own`, whose profile is in `dir`. Fails if
@@ -357,9 +389,26 @@ pub enum Outcome {
 /// Hands `url` to the window of `to`, whose profile is in `dir`. Starts
 /// that window with `program` if it is not open. Blocks; call from a worker.
 pub fn send(dir: &Path, from: &Cell, to: &Cell, url: &Url, program: Option<&Path>) -> Outcome {
-    if let Err(refusal) = check(from, to, url) {
-        return Outcome::Refused(refusal);
+    match check(from, to, url) {
+        Err(refusal) => Outcome::Refused(refusal),
+        Ok(()) => pass(dir, from.id(), to, url, program),
     }
+}
+
+/// Like [`send`], for a link that Windows gave to Aegis.
+pub fn send_link(dir: &Path, to: &Cell, url: &Url, program: Option<&Path>) -> Outcome {
+    match check_link(to, url) {
+        Err(refusal) => Outcome::Refused(refusal),
+        Ok(()) => pass(dir, LINK.into(), to, url, program),
+    }
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn AllowSetForegroundWindow(process: u32) -> i32;
+}
+
+fn pass(dir: &Path, from: String, to: &Cell, url: &Url, program: Option<&Path>) -> Outcome {
     let mut pipe = match connect(dir, to, program) {
         Ok(pipe) => pipe,
         Err(e) => return Outcome::NotSent(e.to_string()),
@@ -370,8 +419,12 @@ pub fn send(dir: &Path, from: &Cell, to: &Cell, url: &Url, program: Option<&Path
     if !known || !is_this_program(server) {
         return Outcome::NotSent("another program is answering in its place".into());
     }
+    // The user is here now, and wants to see the page there. Without this, that window
+    // could only blink in the taskbar.
+    // SAFETY: takes a number and has no other effect.
+    unsafe { AllowSetForegroundWindow(server) };
     let message = Message::Open {
-        from: from.id(),
+        from,
         to: to.id(),
         url: url.as_str().into(),
     };
@@ -707,6 +760,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn links_of_other_programs_reach_only_the_standard_window() {
+        let ask = |to: &str, url: &str| receive(open("link", to, url), &cell(to)).map(|_| ());
+        for url in [
+            "https://example.com/a?b#c",
+            "http://localhost:3000/",
+            "http://192.168.1.1/",
+            "about:blank",
+        ] {
+            assert_eq!(ask("standard", url), Ok(()), "{url}");
+            for to in ["guarded", "research_tor", "standard+Work"] {
+                assert_eq!(ask(to, url), Err(Refusal::Direction), "{to} {url}");
+            }
+            assert_eq!(ask("banking", url), Err(Refusal::Banking));
+            assert_eq!(ask("banking+Bank", url), Err(Refusal::Banking));
+        }
+        for (url, refusal) in [
+            ("file:///C:/secret.txt", Refusal::Scheme),
+            ("javascript:alert(1)", Refusal::Scheme),
+            ("about:config", Refusal::Scheme),
+            ("ms-settings:privacy", Refusal::Scheme),
+            ("https://bank.example@evil.example/", Refusal::Credentials),
+            ("http://abc.onion/", Refusal::Onion),
+            ("https://EXAMPLE.com/", Refusal::Address),
+            ("--content-process", Refusal::Address),
+        ] {
+            assert_eq!(ask("standard", url), Err(refusal), "{url}");
+        }
+        // The name of the sender is no Cell, so it opens no other door.
+        assert!(Cell::parse(LINK).is_err());
+    }
+
+    #[test]
+    fn a_link_reaches_an_open_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (standard, to) = (dir.path().join("standard"), cell("standard"));
+        let url = Url::parse("https://example.com/").unwrap();
+        let (arrived, arrivals) = channel();
+        listen(&standard, to.clone(), move |a| {
+            assert!(a.accept());
+            arrived.send((a.from.is_none(), a.url.clone())).unwrap();
+        })
+        .unwrap();
+        assert_eq!(send_link(&standard, &to, &url, None), Outcome::Accepted);
+        assert_eq!(arrivals.recv().unwrap(), (true, url));
+    }
+
     fn open(from: &str, to: &str, url: &str) -> Message {
         Message::Open {
             from: from.into(),
@@ -856,7 +956,8 @@ mod tests {
             // Refuses the first by dropping it, and accepts the others.
             if a.url.path() != "/drop" {
                 assert!(a.accept());
-                arrived.send((a.from.id(), a.url.clone())).unwrap();
+                let from = a.from.as_ref().map(Cell::id);
+                arrived.send((from, a.url.clone())).unwrap();
             }
         })
         .unwrap();
@@ -868,7 +969,8 @@ mod tests {
         );
         for _ in 0..20 {
             assert_eq!(send(&guarded, from, to, &url, None), Outcome::Accepted);
-            assert_eq!(arrivals.recv().unwrap(), ("standard".into(), url.clone()));
+            let from = Some("standard".into());
+            assert_eq!(arrivals.recv().unwrap(), (from, url.clone()));
         }
     }
 }

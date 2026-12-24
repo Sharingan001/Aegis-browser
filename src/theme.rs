@@ -276,6 +276,8 @@ pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool) {
         style.spacing.interact_size.y = height;
         style.spacing.icon_width = 20.0;
         style.spacing.combo_width = 180.0;
+        // Room of its own, so that the bar never covers a control.
+        style.spacing.scroll.floating_allocated_width = 10.0;
 
         let visuals = &mut style.visuals;
         visuals.panel_fill = colors.surface;

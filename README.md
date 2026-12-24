@@ -53,7 +53,7 @@ closes, except files you download.
 - **Sandbox:** page code cannot open your files, use the network or start programs.
 - **Encrypted DNS:** outside Tor, site names are looked up over HTTPS only, with no fallback.
 - **Cookies stay with their site:** a site inside another site, such as a tracker, gets no cookies and
-  no storage. You can allow it for a site that needs it.
+  no storage. Click "Encrypted to ..." to allow it for a site that needs it.
 - **Link Guard** looks for signs of phishing before a page is requested, on your computer only,
   and says exactly what it found. It asks before the first password on each site, and holds back
   commands that pages put on your clipboard.
@@ -74,9 +74,11 @@ closes, except files you download.
 
 - **History and bookmarks** with search, and import and export of bookmarks from other browsers.
 - **Downloads** with progress and cancel. Nothing is requested before you agree.
-- **Tabs** that reopen, duplicate, move, and come back at the next start if you want.
-- **Settings** on one page with search: dark and light themes, accent color, text size, density,
-  search engine, DNS server, start page and shortcuts.
+- **Tabs** that move with the pointer, reopen, duplicate, and come back at the next start if you want.
+  Pinned tabs always come back. The address bar finds tabs that are already open.
+- **Default browser:** links in other programs open in Standard, if you choose Aegis in Windows.
+- **Settings** on one page with search: five color themes, each dark and light, accent color, text size, density,
+  animations, search engine, DNS server, start page and shortcuts.
 - **Find in page, zoom, right-click menus, site icons and address suggestions.** Suggestions come from
   your own history and bookmarks.
 - **Developer tools** for the console, requests, storage and timing. They are off until you turn them
@@ -107,7 +109,7 @@ closes, except files you download.
 - Servo is young: some sites look wrong or do not work, video does not play, and live chats often
   do not connect.
 - Screen readers cannot read Aegis's own interface yet, and every text is English.
-- Windows does not offer Aegis as the default browser yet.
+- There are no add-ons.
 
 [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md) has the exact rules, the measurements and all known limits.
 

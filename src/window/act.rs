@@ -140,6 +140,17 @@ impl Browser {
                 self.engine().save_lists();
             }
             Do::ShowFile(path) => self.show_file(&path),
+            Do::DefaultBrowser => {
+                // Only the installer tells Windows about Aegis.
+                let installed = std::env::current_exe()
+                    .is_ok_and(|program| program.with_file_name("uninstall.exe").exists());
+                let page = "ms-settings:defaultapps?registeredAppUser=Aegis";
+                if !installed {
+                    self.tell("Install Aegis first. Windows offers only installed browsers.");
+                } else if let Err(e) = Command::new("explorer.exe").arg(page).spawn() {
+                    self.tell(format!("Could not open the settings of Windows: {e}"));
+                }
+            }
             Do::PickDownloads => {
                 let dialog = rfd::FileDialog::new().set_parent(&self.window);
                 if let Some(folder) = dialog.pick_folder() {

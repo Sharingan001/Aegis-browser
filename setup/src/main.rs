@@ -17,9 +17,11 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile,
 };
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RegDeleteTreeW, RegSetKeyValueW,
+    HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegSetKeyValueW,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{
+    IShellLinkW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellLink,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     IDCANCEL, IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
     MB_OKCANCEL, MB_RETRYCANCEL, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MessageBoxW,
@@ -32,6 +34,11 @@ const VERSION: &str = env!("AEGIS_VERSION");
 static PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/files.zst"));
 /// Where Windows lists installed programs.
 const ENTRY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Aegis";
+/// What Aegis can open, for the list of browsers in the settings of Windows. The user
+/// chooses there; Aegis never makes itself the default.
+const CLASS: &str = r"Software\Classes\AegisURL";
+const CLIENT: &str = r"Software\Clients\StartMenuInternet\Aegis";
+const REGISTERED: &str = r"Software\RegisteredApplications";
 /// Every sandboxed app may read the program's own files. The page sandbox has to load them.
 const SANDBOXED_READ: &str = "*S-1-15-2-1:(OI)(CI)(RX)";
 
@@ -131,6 +138,7 @@ impl Setup {
         }
         self.make_shortcut()?;
         self.register(contents.iter().map(|(_, data)| data.len()).sum())?;
+        self.offer()?;
         if !self.quiet {
             Command::new(self.program.join("aegis.exe")).spawn()?;
         }
@@ -171,16 +179,55 @@ impl Setup {
             ("EstimatedSize", u32::try_from(size / 1024)?),
         ];
         for (name, text) in texts {
-            let wide: Vec<u8> = text
-                .encode_utf16()
-                .chain([0])
-                .flat_map(u16::to_le_bytes)
-                .collect();
-            set(name, REG_SZ.0, &wide)?;
+            set_text(ENTRY, name, &text)?;
         }
         for (name, number) in numbers {
-            set(name, REG_DWORD.0, &number.to_le_bytes())?;
+            set(ENTRY, name, REG_DWORD.0, &number.to_le_bytes())?;
         }
+        Ok(())
+    }
+
+    /// Offers Aegis as a browser. Only web addresses, because it opens no local files.
+    fn offer(&self) -> Outcome {
+        let program = self.program.display();
+        let (icon, run) = (
+            format!(r"{program}\aegis.ico"),
+            format!("\"{program}\\aegis.exe\""),
+        );
+        let abilities = format!(r"{CLIENT}\Capabilities");
+        let about = "A browser with separate windows for banking and other sites, by Kavryn.";
+        for (key, name, text) in [
+            (CLASS, "", "Aegis web address"),
+            (CLASS, "URL Protocol", ""),
+            (&format!(r"{CLASS}\DefaultIcon"), "", &icon),
+            (
+                &format!(r"{CLASS}\shell\open\command"),
+                "",
+                &format!("{run} link \"%1\""),
+            ),
+            (CLIENT, "", "Aegis"),
+            (&format!(r"{CLIENT}\DefaultIcon"), "", &icon),
+            (&format!(r"{CLIENT}\shell\open\command"), "", &run),
+            (&abilities, "ApplicationName", "Aegis"),
+            (&abilities, "ApplicationDescription", about),
+            (&abilities, "ApplicationIcon", &icon),
+            (
+                &format!(r"{abilities}\StartMenu"),
+                "StartMenuInternet",
+                "Aegis",
+            ),
+            (&format!(r"{abilities}\URLAssociations"), "http", "AegisURL"),
+            (
+                &format!(r"{abilities}\URLAssociations"),
+                "https",
+                "AegisURL",
+            ),
+            // Last, because it makes Windows look at the others.
+            (REGISTERED, "Aegis", &abilities),
+        ] {
+            set_text(key, name, text)?;
+        }
+        tell_windows();
         Ok(())
     }
 
@@ -215,11 +262,19 @@ impl Setup {
         }
         // Stays if it holds anything that Aegis did not put there.
         let _ = fs::remove_dir(&self.program);
-        // SAFETY: the string outlives the call.
-        let removed = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(ENTRY)) };
-        if removed != ERROR_FILE_NOT_FOUND {
-            removed.ok()?;
+        let (list, name) = (HSTRING::from(REGISTERED), HSTRING::from("Aegis"));
+        // SAFETY: the strings outlive the calls.
+        let mut removed = vec![unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &list, &name) }];
+        for key in [CLIENT, CLASS, ENTRY] {
+            // SAFETY: as above.
+            removed.push(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(key)) });
         }
+        for result in removed {
+            if result != ERROR_FILE_NOT_FOUND {
+                result.ok()?;
+            }
+        }
+        tell_windows();
         if wipe {
             fs::remove_dir_all(&self.data)
                 .map_err(|e| format!("Aegis is gone, but not all its data: {e}"))?;
@@ -231,12 +286,27 @@ impl Setup {
     }
 }
 
-fn set(name: &str, kind: u32, data: &[u8]) -> windows::core::Result<()> {
+/// Says that the programs for web addresses changed.
+fn tell_windows() {
+    // SAFETY: this message needs no data.
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}
+
+fn set_text(key: &str, name: &str, text: &str) -> windows::core::Result<()> {
+    let wide: Vec<u8> = text
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    set(key, name, REG_SZ.0, &wide)
+}
+
+fn set(key: &str, name: &str, kind: u32, data: &[u8]) -> windows::core::Result<()> {
     // SAFETY: the length is that of the data.
     unsafe {
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
-            &HSTRING::from(ENTRY),
+            &HSTRING::from(key),
             &HSTRING::from(name),
             kind,
             Some(data.as_ptr().cast()),

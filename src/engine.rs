@@ -2,7 +2,7 @@
 //! tabs and reacts to [`Event`]s; every rule is applied here, below the window.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -203,6 +203,8 @@ struct Rules {
     context: Rc<dyn RenderingContext>,
     events: RefCell<Vec<Event>>,
     wanted: RefCell<Vec<Wanted>>,
+    /// Tabs that were sent to an address. They still look empty until the page arrives.
+    used: RefCell<HashSet<WebViewId>>,
     /// The current minute, and how many entries pages caused in it.
     page_entries: Cell<(u64, u32)>,
     watches: RefCell<HashMap<WebViewId, Watch>>,
@@ -990,6 +992,7 @@ impl Engine {
             context: config.context,
             events: RefCell::new(events),
             wanted: RefCell::default(),
+            used: RefCell::default(),
             page_entries: Cell::default(),
             watches: RefCell::default(),
             looks: RefCell::default(),
@@ -1044,6 +1047,7 @@ impl Engine {
             self.rules.push(Event::OfferDownload(url));
         } else {
             self.forget(webview);
+            self.rules.used.borrow_mut().insert(webview.id());
             webview.load(url.clone());
             let webview = webview.clone();
             self.rules.wanted.borrow_mut().push(Wanted {
@@ -1068,6 +1072,12 @@ impl Engine {
         self.rules.looks.borrow_mut().retain(|w| w != webview);
         self.rules.looking.borrow_mut().retain(|w| w != webview);
         self.rules.watches.borrow_mut().remove(&webview.id());
+        self.rules.used.borrow_mut().remove(&webview.id());
+    }
+
+    /// Whether nothing was ever opened in this tab.
+    pub fn is_unused(&self, webview: &WebView) -> bool {
+        !self.rules.used.borrow().contains(&webview.id())
     }
 
     pub fn is_loading(&self, webview: &WebView) -> bool {
@@ -1245,7 +1255,7 @@ impl Engine {
     /// unless it is on record and the sender still waits for the answer.
     pub fn receive(&self, arrival: Arrival, scale: f32) -> Option<WebView> {
         let site = site_of(&arrival.url).unwrap_or_default();
-        let from = arrival.from.id();
+        let from = arrival.from.as_ref().map_or("link".into(), Compartment::id);
         if !self.rules.record("handoff-received", &site, &from) {
             return None;
         }

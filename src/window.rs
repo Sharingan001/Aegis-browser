@@ -397,6 +397,8 @@ enum Do {
     ForgetDownloads,
     ShowFile(PathBuf),
     PickDownloads,
+    /// Shows where Windows lets the user choose a browser.
+    DefaultBrowser,
     Sweep(Vec<String>),
     Clear(Clear),
     Set(Box<Settings>),
@@ -889,7 +891,9 @@ impl Browser {
     fn add_arrived(&mut self, view: WebView) {
         let unused = self.tabs.len() == 1
             && (!self.editing || self.address.is_empty())
-            && self.tab().is_some_and(|t| t.page() == Some(Page::Start));
+            && self
+                .tab()
+                .is_some_and(|t| t.page() == Some(Page::Start) && self.engine().is_unused(&t.view));
         self.add_tab(Tab::new(view, Some(Page::Start)), false);
         self.focus_address = false;
         if unused {
@@ -1110,12 +1114,15 @@ impl Browser {
                 Event::Arrived(arrival) => {
                     // Dropping it tells the other window that nothing opened.
                     if self.tabs.len() < MAX_TABS {
-                        let from = arrival.from.label();
+                        let from = arrival.from.as_ref().map(Cell::label);
                         let scale = self.window.scale_factor() as f32;
                         if let Some(webview) = self.engine().receive(arrival, scale) {
                             self.add_arrived(webview);
-                            self.tell(format!("Opened a page from your {from} window."));
+                            if let Some(from) = from {
+                                self.tell(format!("Opened a page from your {from} window."));
+                            }
                         }
+                        self.window.set_minimized(false);
                         self.window.focus_window();
                     }
                 }

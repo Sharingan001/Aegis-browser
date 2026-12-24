@@ -1,16 +1,20 @@
 //! `aegis [preset or Cell] [address]` opens the browser. The default is Standard.
+//! `aegis link <address>` is what Windows runs for a link in another program.
 // Otherwise Windows opens a console beside every window.
 #![windows_subsystem = "windows"]
 
 use std::error::Error;
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use aegis::cell::{self, Cell, Kind};
 use aegis::engine::parse_address;
+use aegis::handoff::{self, Outcome};
 use aegis::preset::PRESETS;
 use aegis::{sandbox, update, window};
+use url::Url;
 
 fn folder(variable: &str) -> Result<PathBuf, String> {
     std::env::var_os(variable)
@@ -58,6 +62,20 @@ fn accepts_tor_limits() -> bool {
     ) == YES
 }
 
+/// Opens `url` in the Standard window, which `program` starts if there is none.
+fn open_link(base: &Path, url: &Url, program: Option<&Path>) -> Result<(), Box<dyn Error>> {
+    let standard = Cell::parse("standard")?;
+    std::fs::create_dir_all(base)?;
+    let dir = base.join(standard.id());
+    match handoff::send_link(&dir, &standard, url, program) {
+        Outcome::Accepted => Ok(()),
+        Outcome::Refused(why) => Err(format!("The link was not opened. {}", why.message()).into()),
+        Outcome::NotSent(why) | Outcome::Unknown(why) => {
+            Err(format!("The Standard window did not open the link: {why}.").into())
+        }
+    }
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
     // The first would send host names to other addresses, and the second switches
     // off the relay that encrypts DNS, so stray values must not reach the engine.
@@ -85,20 +103,32 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         return Ok(());
     }
+    let base = folder("LOCALAPPDATA")?.join("Aegis").join("browser");
+    if arguments.first().is_some_and(|a| a == "link") {
+        // The address comes from another program, so it may be anything.
+        let [_, address] = arguments.as_slice() else {
+            return Err("The link was not opened, because it is not one address.".into());
+        };
+        let url = Url::parse(address).map_err(|_| "The link is not a valid address.")?;
+        return open_link(&base, &url, Some(&std::env::current_exe()?));
+    }
     let cell = Cell::parse(arguments.first().map_or("standard", String::as_str))?;
     let address = arguments.get(1).map_or("about:blank", String::as_str);
     let first = parse_address(address, None).ok_or(format!("'{address}' is not a web address"))?;
     if cell.preset.uses_tor() && !accepts_tor_limits() {
         return Ok(());
     }
-    let base = folder("LOCALAPPDATA")?.join("Aegis").join("browser");
     cell::remove_leftovers(&base);
     // Fails while an installer is still running. The next start tries again.
     let _ = std::fs::remove_dir_all(update::folder(&base));
     let cell = cell::as_spelled(cell, &base);
-    let profile = cell
-        .open(&base)
-        .map_err(|e| format!("{} could not be opened: {e}", cell.label()))?;
+    let profile = match cell.open(&base) {
+        // Starting Aegis again brings its window to the front, with a new tab.
+        Err(e) if e.kind() == ErrorKind::ResourceBusy && cell.id() == "standard" => {
+            return open_link(&base, &first, None);
+        }
+        opened => opened.map_err(|e| format!("{} could not be opened: {e}", cell.label()))?,
+    };
     let mut downloads = folder("USERPROFILE")?.join("Downloads");
     if matches!(cell.kind, Kind::Named(_)) {
         downloads.push(format!("Aegis {}", cell.label()));

@@ -12,6 +12,13 @@ documentation or test range, or an onion service. Both ends apply these rules; t
 receiver does not rely on the sender. The receiver also refuses any address that is not
 in the standard form the URL library writes.
 
+A link that the user opens in another program has rules of its own (D-049). Windows then
+runs `aegis link <address>`, which uses this pipe with `link` in place of the sender's
+name. Only the main Standard window takes it. The address must be `http` or `https`,
+without a user name or password, and no onion service. Local addresses are allowed, because
+no page chose them. `about:blank` asks for a new tab: Aegis was started while its window
+was open.
+
 A name that a name server resolves to a private address is not noticed.
 
 ## Transport
@@ -31,7 +38,7 @@ Unknown fields, types or versions close the connection without an answer.
 
 | Type | From | Fields |
 |---|---|---|
-| `open` | Sender | `from` and `to` (`standard`, `standard+Work` or `standard~` and 16 digits), `url` |
+| `open` | Sender | `from` and `to` (`standard`, `standard+Work` or `standard~` and 16 digits; `from` can also be `link`), `url` |
 | `accepted` | Receiver | none |
 | `refused` | Receiver | `reason` |
 
