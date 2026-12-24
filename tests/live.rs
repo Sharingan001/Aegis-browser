@@ -1402,8 +1402,11 @@ fn links_from_other_sites_carry_fewer_cookies(dir: &Path) {
     let open = |b: &mut Browser, host: &str, path: &str| {
         b.engine.navigate(&b.tab, server.url(host, path));
         b.wait("the page", |b| {
-            b.tab.url().is_some_and(|u| u.host_str() == Some(host))
+            // Earlier, a script could still run in the page before, or be lost with a page that
+            // is only half there.
+            b.tab.url() == Some(server.url(host, path))
                 && b.tab.page_title().as_deref() == Some(path)
+                && b.tab.load_status() == LoadStatus::Complete
         });
     };
     let bank = |path: &str| server.url("bank.test", path);
