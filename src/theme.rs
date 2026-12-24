@@ -1,5 +1,5 @@
 //! How Aegis looks: colors, fonts, sizes and motion, all in one place. The dark colors are
-//! those of `branding/palette.json`; the light ones and the accent are checked for contrast.
+//! those of `branding/palette.json`; all others and the accent are checked for contrast.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use egui::{
     RichText, Shape, Stroke, TextStyle, vec2,
 };
 
-use crate::settings::{ACCENTS, Density, Settings};
+use crate::settings::{ACCENTS, Density, Palette, Settings};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Colors {
@@ -65,6 +65,35 @@ const LIGHT: Colors = Colors {
     error: rgb(0xb91c1c),
 };
 
+/// Base, surface, raised, overlay, text, quiet and solid.
+type Shades = [u32; 7];
+
+/// The other palettes change only the shades, dark and then light. What warns looks the same
+/// in all of them.
+fn shades(palette: Palette) -> Option<(Shades, Shades)> {
+    #[rustfmt::skip]
+    let shades = match palette {
+        Palette::Aegis => return None,
+        Palette::Midnight => (
+            [0x000000, 0x0b0b0c, 0x19191b, 0x2f2f33, 0xf5f5f6, 0xa1a1aa, 0x6b6b73],
+            [0xeeeeef, 0xf8f8f8, 0xffffff, 0xd4d4d8, 0x18181b, 0x52525b, 0x83838d],
+        ),
+        Palette::Dusk => (
+            [0x130f1e, 0x1b1629, 0x292139, 0x443a5b, 0xfaf8ff, 0xaca4be, 0x736889],
+            [0xf0edf7, 0xf9f7fc, 0xffffff, 0xd8d1e6, 0x1f1630, 0x594f6e, 0x8b7fa4],
+        ),
+        Palette::Forest => (
+            [0x0a1410, 0x101d17, 0x1b2c24, 0x32493d, 0xf5fbf8, 0x9cb1a6, 0x586d62],
+            [0xeaf1ed, 0xf6faf8, 0xffffff, 0xcad8d0, 0x10241b, 0x43574c, 0x788d7f],
+        ),
+        Palette::Ember => (
+            [0x17110d, 0x201812, 0x30251d, 0x4c3d32, 0xfdf9f5, 0xb8a99b, 0x7a6a5d],
+            [0xf4efe7, 0xfbf8f3, 0xffffff, 0xddd3c5, 0x2a1f15, 0x5e5041, 0x968672],
+        ),
+    };
+    Some(shades)
+}
+
 thread_local! {
     static COLORS: Cell<Colors> = const { Cell::new(DARK) };
 }
@@ -105,8 +134,23 @@ fn readable(color: Color32, others: &[Color32], darker: bool) -> Color32 {
     }
 }
 
-fn chosen(dark: bool, accent: [u8; 3]) -> Colors {
-    let usual = if dark { DARK } else { LIGHT };
+/// The colors for these choices.
+pub fn chosen(palette: Palette, dark: bool, accent: [u8; 3]) -> Colors {
+    let mut usual = if dark { DARK } else { LIGHT };
+    if let Some(shades) = shades(palette) {
+        let shades = if dark { shades.0 } else { shades.1 };
+        let [base, surface, raised, overlay, text, quiet, solid] = shades.map(rgb);
+        usual = Colors {
+            base,
+            surface,
+            raised,
+            overlay,
+            text,
+            quiet,
+            solid,
+            ..usual
+        };
+    }
     if accent == ACCENTS[0].1 {
         return usual;
     }
@@ -202,7 +246,7 @@ pub fn load(ctx: &Context) {
 
 /// Puts the user's choices in place. `moving` is false where nothing may be animated.
 pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool) {
-    let colors = chosen(dark, settings.accent);
+    let colors = chosen(settings.palette, dark, settings.accent);
     COLORS.set(colors);
     ctx.set_zoom_factor(settings.text_size as f32 / 100.0);
     let theme = if dark {
@@ -305,27 +349,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colors_are_readable_with_every_accent() {
+    fn colors_are_readable_in_every_palette_with_every_accent() {
         let mut accents: Vec<_> = ACCENTS.iter().map(|(_, color)| *color).collect();
         // The user can choose any other color as well.
         accents.extend([[0; 3], [255; 3], [255, 255, 0], [0, 0, 255], [128, 0, 0]]);
-        for accent in accents {
-            for dark in [true, false] {
-                let c = chosen(dark, accent);
+        for (palette, accent, dark) in Palette::ALL.iter().flat_map(|(palette, _)| {
+            let accents = accents.iter();
+            accents.flat_map(|a| [true, false].map(|dark| (*palette, *a, dark)))
+        }) {
+            {
+                let c = chosen(palette, dark, accent);
                 for back in [c.base, c.surface, c.raised] {
                     for text in [c.text, c.quiet, c.accent, c.warning, c.error] {
                         assert!(
                             contrast(text, back) >= 4.5,
-                            "{accent:?}: {text:?} on {back:?}"
+                            "{palette:?} {accent:?}: {text:?} on {back:?}"
                         );
                     }
                 }
                 // Checkboxes and scroll bars lie on these two.
                 for back in [c.base, c.surface] {
-                    assert!(contrast(c.solid, back) >= 3.0, "{dark} {back:?}");
+                    assert!(
+                        contrast(c.solid, back) >= 3.0,
+                        "{palette:?} {dark} {back:?}"
+                    );
                 }
                 assert!(contrast(Color32::WHITE, c.primary) >= 4.5, "{accent:?}");
-                assert!(contrast(c.text, c.overlay) >= 4.5 && contrast(c.text, c.solid) >= 4.5);
+                for back in [c.overlay, c.solid] {
+                    let found = contrast(c.text, back);
+                    assert!(found >= 4.5, "{palette:?} {dark} {back:?}: {found}");
+                }
             }
         }
     }

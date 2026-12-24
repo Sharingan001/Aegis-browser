@@ -11,7 +11,7 @@ use url::Url;
 
 use super::dock::Dock;
 use super::view::{
-    CELL_COLORS, View, bytes, called, icon_button, option, pick, primary, tick, white,
+    CELL_COLORS, View, bytes, called, icon_button, option, pick, primary, tick, white, write_in,
 };
 use super::{Do, Page, Panel, ago, shorten};
 use crate::cell::{self, Cell, Kind};
@@ -21,7 +21,9 @@ use crate::history::{Filter, Found, Sort, Span};
 use crate::palette::{Action, COMMANDS};
 use crate::profile::now;
 use crate::relay;
-use crate::settings::{ACCENTS, Density, Motion, RESOLVERS, SEARCH, Settings, Startup, Theme};
+use crate::settings::{
+    ACCENTS, Density, Motion, Palette, RESOLVERS, SEARCH, Settings, Startup, Theme,
+};
 use crate::shortcuts::keys_of;
 use crate::system::{self, Local};
 use crate::theme::{self, colors, icon};
@@ -99,13 +101,77 @@ pub(super) const SECTIONS: [(Section, char, &str); 11] = [
     (Section::About, icon::INFO, "About"),
 ];
 
-/// Looks that set several choices at once: name, theme, accent and density.
-const LOOKS: [(&str, Theme, usize, Density); 4] = [
-    ("Aegis", Theme::Dark, 0, Density::Standard),
-    ("Daylight", Theme::Light, 0, Density::Standard),
-    ("Quiet", Theme::Dark, 5, Density::Comfortable),
-    ("Workbench", Theme::Light, 1, Density::Compact),
+/// Looks that set several choices at once: name, theme, colors, accent and density.
+const LOOKS: [(&str, Theme, Palette, usize, Density); 4] = [
+    ("Aegis", Theme::Dark, Palette::Aegis, 0, Density::Standard),
+    (
+        "Daylight",
+        Theme::Light,
+        Palette::Aegis,
+        0,
+        Density::Standard,
+    ),
+    (
+        "Quiet",
+        Theme::Dark,
+        Palette::Midnight,
+        5,
+        Density::Comfortable,
+    ),
+    (
+        "Workbench",
+        Theme::Light,
+        Palette::Aegis,
+        1,
+        Density::Compact,
+    ),
 ];
+
+fn ui_is_dark(ui: &Ui) -> bool {
+    ui.visuals().dark_mode
+}
+
+/// A small window in the colors of `palette`, with its name below.
+fn swatch(
+    ui: &mut Ui,
+    on: bool,
+    name: &str,
+    palette: Palette,
+    dark: bool,
+    accent: [u8; 3],
+) -> egui::Response {
+    let c = theme::chosen(palette, dark, accent);
+    let (area, button) = ui.allocate_exact_size(vec2(62.0, 60.0), Sense::click());
+    button
+        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, name));
+    let over = button.hovered() || button.has_focus();
+    let over = ui.ctx().animate_bool(button.id, over);
+    let front = ui.ctx().animate_bool(button.id.with("on"), on);
+    let part = |x: f32, y: f32, width: f32, height: f32| {
+        egui::Rect::from_min_size(area.min + vec2(x, y), vec2(width, height))
+    };
+    let painter = ui.painter();
+    let window = part(0.0, 0.0, 62.0, 40.0);
+    painter.rect_filled(window, 7.0, c.base);
+    painter.rect_filled(part(6.0, 6.0, 22.0, 8.0), 3.0, c.raised);
+    painter.rect_filled(part(1.0, 12.0, 60.0, 9.0), 0.0, c.raised);
+    painter.rect_filled(part(18.0, 14.0, 38.0, 5.0), 2.5, c.base);
+    painter.rect_filled(part(6.0, 14.0, 5.0, 5.0), 2.5, c.accent);
+    painter.rect_filled(part(8.0, 26.0, 30.0, 3.0), 1.5, c.text);
+    painter.rect_filled(part(8.0, 32.0, 20.0, 3.0), 1.5, c.quiet);
+    let now = colors();
+    let edge = now
+        .overlay
+        .lerp_to_gamma(now.quiet, over)
+        .lerp_to_gamma(now.accent, front);
+    let edge = egui::Stroke::new(1.0 + front, edge);
+    painter.rect_stroke(window, 7.0, edge, egui::StrokeKind::Inside);
+    let color = now.quiet.lerp_to_gamma(now.text, front.max(over));
+    let text = RichText::new(name).small().color(color);
+    let below = Layout::centered_and_justified(egui::Direction::TopDown);
+    write_in(ui, part(0.0, 42.0, 62.0, 18.0), below, text);
+    button
+}
 
 /// Lays out the rows of the settings, and hides those that a search does not ask for.
 struct Rows<'a> {
@@ -604,13 +670,13 @@ impl View<'_> {
     fn appearance(&mut self, rows: &mut Rows, new: &mut Settings, usual: &Settings) {
         rows.item(
             "Look",
-            "Sets theme, accent color and density at once.",
+            "Sets theme, colors, accent and density at once.",
             |ui| {
-                for (name, theme, accent, density) in LOOKS.into_iter().rev() {
-                    let look = (theme, ACCENTS[accent].1, density);
-                    let on = (new.theme, new.accent, new.density) == look;
+                for (name, theme, palette, accent, density) in LOOKS.into_iter().rev() {
+                    let look = (theme, palette, ACCENTS[accent].1, density);
+                    let on = (new.theme, new.palette, new.accent, new.density) == look;
                     if option(ui, on, Button::selectable(on, name)).clicked() {
-                        (new.theme, new.accent, new.density) = look;
+                        (new.theme, new.palette, new.accent, new.density) = look;
                     }
                 }
             },
@@ -627,6 +693,26 @@ impl View<'_> {
                     (Theme::Light, "Light"),
                 ];
                 segments(ui, value, &all);
+            },
+        );
+        let (dark, accent) = (ui_is_dark(rows.ui), new.accent);
+        rows.choice(
+            "Colors",
+            "Each has a dark and a light form, which the theme decides.",
+            &mut new.palette,
+            &usual.palette,
+            |ui, value| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                // Beside the text the row runs from right to left, below it from left to right.
+                let mut all = Palette::ALL;
+                if ui.layout().prefer_right_to_left() {
+                    all.reverse();
+                }
+                for (palette, name) in all {
+                    if swatch(ui, *value == palette, name, palette, dark, accent).clicked() {
+                        *value = palette;
+                    }
+                }
             },
         );
         rows.choice(

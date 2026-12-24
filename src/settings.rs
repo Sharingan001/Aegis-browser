@@ -19,6 +19,28 @@ pub enum Theme {
     Light,
 }
 
+/// The colors of the window, each in a dark and a light form.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Palette {
+    #[default]
+    Aegis,
+    Midnight,
+    Dusk,
+    Forest,
+    Ember,
+}
+
+impl Palette {
+    pub const ALL: [(Self, &'static str); 5] = [
+        (Self::Aegis, "Aegis"),
+        (Self::Midnight, "Midnight"),
+        (Self::Dusk, "Dusk"),
+        (Self::Forest, "Forest"),
+        (Self::Ember, "Ember"),
+    ];
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Density {
@@ -89,6 +111,7 @@ pub struct Settings {
     pub check_updates: bool,
 
     pub theme: Theme,
+    pub palette: Palette,
     pub accent: [u8; 3],
     /// Percent.
     pub text_size: u32,
@@ -140,6 +163,7 @@ impl Default for Settings {
             cell_color: 0,
             check_updates: false,
             theme: Theme::default(),
+            palette: Palette::default(),
             accent: ACCENTS[0].1,
             text_size: 100,
             density: Density::default(),

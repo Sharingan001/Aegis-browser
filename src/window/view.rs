@@ -81,8 +81,33 @@ fn name_it(response: &egui::Response, kind: WidgetType, on: bool, name: &str) {
     response.widget_info(|| WidgetInfo::labeled(kind, on, name));
 }
 
+/// Brings a number to `goal`, a part of the way in each frame, so that the goal may change on
+/// the way. It begins at `start`, and jumps where animations are off.
+fn glide(ctx: &egui::Context, id: Id, start: f32, goal: f32) -> f32 {
+    let time = ctx.global_style().animation_time;
+    let before = ctx.data(|d| d.get_temp(id)).unwrap_or(start);
+    let mut now = goal;
+    if time > 0.0 {
+        let passed = ctx.input(|i| i.stable_dt).min(0.1);
+        now += (before - goal) * (-2.0 * passed / time).exp();
+        if (now - goal).abs() < 0.5 {
+            now = goal;
+        } else {
+            ctx.request_repaint();
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, now));
+    now
+}
+
+/// How far something that opens has come, from 0 to 1. It has to be asked while closed, too.
+fn opening(ctx: &egui::Context, name: &str, open: bool) -> f32 {
+    ctx.animate_bool_responsive(Id::new(name), open)
+}
+
 /// A button that is only an icon. Its name appears when the pointer rests on it.
 pub(super) fn icon_button(ui: &mut Ui, on: bool, icon: char, name: &str) -> egui::Response {
+    let behind = ui.painter().add(egui::Shape::Noop);
     let button = Button::new(theme::icon(icon, 14.0))
         .fill(Color32::TRANSPARENT)
         .stroke(egui::Stroke::NONE)
@@ -94,6 +119,19 @@ pub(super) fn icon_button(ui: &mut Ui, on: bool, icon: char, name: &str) -> egui
         })
         .inner;
     name_it(&response, WidgetType::Button, on, name);
+    let ctx = ui.ctx();
+    let over = ctx.animate_bool(response.id, response.hovered());
+    let held = response.is_pointer_button_down_on();
+    let held = ctx.animate_bool(response.id.with("held"), held);
+    let c = colors();
+    let edge = if response.has_focus() {
+        theme::line(c.accent)
+    } else {
+        egui::Stroke::NONE
+    };
+    let fill = c.overlay.gamma_multiply(0.7 * over + 0.3 * held);
+    let area = egui::epaint::RectShape::new(response.rect, 7.0, fill, edge, StrokeKind::Inside);
+    ui.painter().set(behind, area);
     response.on_hover_text(name)
 }
 
@@ -197,6 +235,10 @@ fn menu_row(ui: &mut Ui, on: bool, text: &str, keys: &str) -> bool {
     ui.add_enabled(on, row).clicked()
 }
 
+fn tab_id(tab: &Tab) -> Id {
+    Id::new(("tab", tab.view.id()))
+}
+
 fn tab_label(tab: &Tab) -> String {
     tab.title().unwrap_or_else(|| "New tab".into())
 }
@@ -279,8 +321,10 @@ impl View<'_> {
                     .frame(bar(c.raised).inner_margin(Margin::symmetric(8, 3)))
                     .show_inside(ui, |ui| self.bookmarks_bar(ui));
             }
+            let shown = opening(ui.ctx(), "notice shown", self.notice.is_some());
             if let Some(notice) = self.notice {
                 egui::Panel::top("notice").frame(row).show_inside(ui, |ui| {
+                    ui.multiply_opacity(shown.max(0.05));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(ui, true, icon::CLOSE, "Close").clicked() {
                             self.actions.push(Do::ClearNotice);
@@ -291,10 +335,15 @@ impl View<'_> {
                     });
                 });
             }
-            if !self.shown_downloads.is_empty() {
+            let some = !self.shown_downloads.is_empty();
+            let shown = opening(ui.ctx(), "downloads shown", some);
+            if some {
                 egui::Panel::top("downloads")
                     .frame(row)
-                    .show_inside(ui, |ui| self.downloads(ui));
+                    .show_inside(ui, |ui| {
+                        ui.multiply_opacity(shown.max(0.05));
+                        self.downloads(ui);
+                    });
             }
         }
         if self.dock {
@@ -306,9 +355,7 @@ impl View<'_> {
                 .show_inside(ui, |ui| self.dock(ui));
         }
         // The text fades in. The page below moves only once, because it would be laid out anew.
-        let shown = ui
-            .ctx()
-            .animate_bool(Id::new("panel shown"), self.panel.is_some());
+        let shown = opening(ui.ctx(), "panel shown", self.panel.is_some());
         if self.panel.is_some() {
             // Its buttons must stay in reach in a small window.
             let highest = ui.available_height() * 0.8;
@@ -438,11 +485,7 @@ impl View<'_> {
                     .max_width(space)
                     .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, |ui| {
-                        for index in 0..self.tabs.len() {
-                            self.one_tab(ui, index, width);
-                        }
-                    });
+                    .show(ui, |ui| self.tab_row(ui, width));
                 let name = self.named("New tab", Action::NewTab);
                 if icon_button(ui, true, icon::ADD, &name).clicked() {
                     self.actions.push(Do::Run(Action::NewTab));
@@ -451,16 +494,61 @@ impl View<'_> {
         });
     }
 
-    fn one_tab(&mut self, ui: &mut Ui, index: usize, width: f32) {
+    /// New tabs grow, the others glide to their places, and a dragged one follows the pointer.
+    fn tab_row(&mut self, ui: &mut Ui, width: f32) {
+        let ctx = ui.ctx().clone();
+        let count = self.tabs.len();
+        let whole = width * count as f32;
+        let id = Id::new("tab row");
+        // Right after the start, everything is in its place at once.
+        let first = ctx.data(|d| d.get_temp::<f32>(id)).is_none();
+        let size = vec2(glide(&ctx, id, whole, whole), 40.0);
+        let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+        let mut dragged = None;
+        let mut edge = 0.0;
+        let mut places = Vec::new();
+        for index in 0..count {
+            let id = tab_id(&self.tabs[index]);
+            let goal = width * index as f32;
+            let (at, wide) = if first { (goal, width) } else { (edge, 0.0) };
+            let wide = glide(&ctx, id.with("width"), wide, width);
+            let mut x = glide(&ctx, id.with("x"), at, goal);
+            edge = x + wide;
+            let grab: Option<f32> = ctx.data(|d| d.get_temp(id.with("grab")));
+            if let (true, Some(grab), Some(pointer)) =
+                (ctx.is_being_dragged(id), grab, ctx.pointer_interact_pos())
+            {
+                dragged = Some(index);
+                x = (pointer.x - grab - row.min.x).clamp(0.0, (whole - width).max(0.0));
+                ctx.data_mut(|d| d.insert_temp(id.with("x"), x));
+                let to = ((x + width / 2.0) / width) as usize;
+                if to != index && to < count {
+                    self.actions.push(Do::MoveTab(index, to));
+                }
+            }
+            let place = row.min + vec2(x, 0.0);
+            places.push(egui::Rect::from_min_size(place, vec2(wide, 40.0)));
+        }
+        // The dragged one comes last, so that it lies above the others.
+        for index in (0..count).filter(|i| Some(*i) != dragged).chain(dragged) {
+            self.one_tab(ui, index, places[index], width);
+        }
+    }
+
+    /// Draws a tab in `area`, which is on its way to being `width` wide.
+    fn one_tab(&mut self, ui: &mut Ui, index: usize, mut area: egui::Rect, width: f32) {
         let c = colors();
         let tab = &self.tabs[index];
         let active = index == self.active;
         let label = tab_label(tab);
-        let (place, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
-        let mut area = place;
+        let left = area.min.x;
+        let settled = area.width() == width;
         area.min.y += 6.0;
-        area.max.x -= 2.0;
-        let id = Id::new(("tab", tab.view.id()));
+        area.max.x = (area.max.x - 2.0).max(left);
+        let id = tab_id(tab);
+        // What does not fit yet is cut off, not squeezed.
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
+        ui.shrink_clip_rect(area);
         let button = ui.interact(area, id, Sense::click_and_drag());
         button.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, active, &label));
         let front = ui.ctx().animate_bool(id.with("front"), active);
@@ -483,6 +571,7 @@ impl View<'_> {
             ui.painter()
                 .rect_stroke(area, round, edge, StrokeKind::Inside);
         }
+        area.max.x = area.max.x.max(left + width - 2.0);
         let mut inside = area.shrink2(vec2(10.0, 0.0));
         inside.max.x -= 20.0;
         let mark = egui::Rect::from_center_size(
@@ -491,7 +580,11 @@ impl View<'_> {
         );
         let color = if active { c.text } else { c.quiet };
         let middle = Layout::centered_and_justified(Direction::TopDown);
-        if let Some(picture) = tab.icon.as_ref().filter(|_| tab.page().is_none()) {
+        let moving = ui.style().animation_time > 0.0;
+        if moving && tab.page().is_none() && self.engine.is_loading(&tab.view) {
+            let spinner = egui::Spinner::new().color(c.accent);
+            spinner.paint_at(ui, mark.shrink(1.0));
+        } else if let Some(picture) = tab.icon.as_ref().filter(|_| tab.page().is_none()) {
             let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
             ui.painter()
                 .image(picture.id(), mark, whole, Color32::WHITE);
@@ -519,24 +612,20 @@ impl View<'_> {
             let shown = Id::new("tab in front");
             let before: Option<Id> = ui.data(|d| d.get_temp(shown));
             // After a start there is no movement, but the tab may be far to the right.
-            if front < 1.0 || before != Some(id) {
+            if front < 1.0 || !settled || before != Some(id) {
                 button.scroll_to_me(None);
                 ui.data_mut(|d| d.insert_temp(shown, id));
             }
         }
-        if button.dragged()
-            && let Some(at) = ui.ctx().pointer_interact_pos()
+        if button.drag_started()
+            && let Some(at) = ui.input(|i| i.pointer.press_origin())
         {
-            if at.x < place.min.x && index > 0 {
-                self.actions.push(Do::MoveTab(index, index - 1));
-            } else if at.x > place.max.x && index + 1 < self.tabs.len() {
-                self.actions.push(Do::MoveTab(index, index + 1));
-            }
+            ui.data_mut(|d| d.insert_temp(id.with("grab"), at.x - left));
         }
         let close = close.on_hover_text(self.named("Close tab", Action::CloseTab));
         if close.clicked() || button.middle_clicked() {
             self.actions.push(Do::Close(index));
-        } else if button.clicked() {
+        } else if button.clicked() || (button.drag_started() && !active) {
             self.actions.push(Do::Show(index));
         }
         let count = self.tabs.len();
@@ -613,7 +702,9 @@ impl View<'_> {
         if button.clicked() {
             *self.page_has_keys = false;
         }
-        egui::Popup::menu(&button).show(|ui| {
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&button));
+        let gap = 6.0 * opening(ui.ctx(), "menu shown", open) - 2.0;
+        egui::Popup::menu(&button).gap(gap).show(|ui| {
             ui.set_width(280.0);
             // In a small window, the rest is reached with the wheel.
             let highest = ui.ctx().content_rect().height() - 100.0;
@@ -833,7 +924,9 @@ impl View<'_> {
 
     /// Known pages for what is being typed, under the address field.
     fn suggestions(&mut self, ui: &mut Ui, page: egui::Rect) {
-        if self.suggestions.found.is_empty() {
+        let some = !self.suggestions.found.is_empty();
+        let shown = opening(ui.ctx(), "suggestions shown", some);
+        if !some {
             return;
         }
         let below = self.suggestions.below;
@@ -841,7 +934,7 @@ impl View<'_> {
         let mut chosen = None;
         Area::new(Id::new("suggestions"))
             .order(Order::Foreground)
-            .fixed_pos(egui::pos2(below.left(), below.bottom() + 6.0))
+            .fixed_pos(egui::pos2(below.left(), below.bottom() + 6.0 * shown))
             .constrain_to(ui.ctx().content_rect())
             .show(ui.ctx(), |ui| {
                 Frame::menu(ui.style()).show(ui, |ui| {
@@ -887,12 +980,13 @@ impl View<'_> {
     }
 
     fn find_box(&mut self, ui: &mut Ui, page: egui::Rect) {
+        let shown = opening(ui.ctx(), "find shown", self.find.is_some());
         let Some(find) = &mut *self.find else { return };
         let mut close = false;
         Area::new(Id::new("find"))
             .order(Order::Foreground)
             .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(page.right_top() + vec2(-16.0, 8.0))
+            .fixed_pos(page.right_top() + vec2(-16.0, 16.0 * shown - 8.0))
             .constrain_to(ui.ctx().content_rect())
             .show(ui.ctx(), |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
@@ -1381,5 +1475,51 @@ impl View<'_> {
                     ));
                 });
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn things_glide_to_their_place_and_then_rest() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |moving: bool, goal: f32| {
+            ctx.all_styles_mut(|s| s.animation_time = if moving { 0.12 } else { 0.0 });
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut now = 0.0;
+            let output = ctx.run_ui(input, |ui| {
+                now = glide(ui.ctx(), Id::new("a"), 0.0, goal);
+            });
+            let next = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            (now, next.is_zero())
+        };
+        // A new style or a first frame asks for one more frame by itself.
+        for _ in 0..5 {
+            assert_eq!(frame(true, 0.0).0, 0.0);
+        }
+        let mut before = 0.0;
+        let mut frames = 0;
+        while before < 100.0 {
+            let (now, again) = frame(true, 100.0);
+            assert!(now > before && now <= 100.0, "{before} to {now}");
+            assert!(again || now == 100.0, "stopped at {now}");
+            (before, frames) = (now, frames + 1);
+        }
+        assert!((10..=30).contains(&frames), "{frames} frames");
+        // The goal may change on the way.
+        let half = (0..4).map(|_| frame(true, 0.0).0).last().unwrap();
+        assert!(half > 5.0 && half < 95.0 && frame(true, 100.0).0 > half);
+        assert_eq!(frame(false, 40.0).0, 40.0);
+        for _ in 0..30 {
+            frame(true, 40.0);
+        }
+        assert!(!frame(true, 40.0).1, "it must not draw while nothing moves");
     }
 }
