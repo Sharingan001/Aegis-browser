@@ -1030,3 +1030,26 @@ once every test passes, and security problems are reported through GitHub.
 **Cost of the key's place:** whoever takes over the GitHub account can sign updates. Keeping it only
 on the owner's computer was recommended and would prevent that. If the key is lost, installed copies
 refuse every later update, and users must install by hand.
+
+## D-040 — 2026-12-24 — The maker's name, and a window of our own design
+
+**Decision (owner):** the company is called **Kavryn** and the author is Ishan Munday. The browser
+stays Aegis. The names are in the About panel, on the start page, in the installer and in the file
+details of both programs. A web search found no other Kavryn. Registers of companies and trademarks
+were not searched, and other products are called Aegis too.
+
+- **Title bar:** drawn by Aegis, so that the tabs fit in it. Aegis therefore also handles moving,
+  resizing and the three window buttons.
+- **Start page:** drawn by Aegis in tabs the user opened empty. A tab that a page opened never shows
+  it, because pages may write in such a tab. It is not a web page and sends nothing to one.
+- **Fonts and icons** are read from Windows (Segoe), so none are shipped. Without them, the built-in
+  font is used. Colors come from `branding/palette.json`; a test compares them and their contrast.
+- **Wheel:** a turn glides to its place instead of jumping, unless "Animation effects" is off in
+  Windows. Panels open at once, because a page would otherwise be laid out again for every step.
+- **`winresource`** (build only) writes the icon and file details. Windows' own compiler does the
+  work; calling it ourselves would mean finding it on every computer.
+
+**Cost:** the layout menu that Windows 11 shows over the maximize button does not appear.
+**Alternative:** the frame of Windows with the tabs below it, which takes more room.
+**Tests:** `only_the_edge_of_a_window_resizes_it`, `turning_the_wheel_back_stops_the_page_first`,
+`colors_are_readable_and_those_of_the_brand`.

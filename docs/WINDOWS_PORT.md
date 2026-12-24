@@ -305,6 +305,8 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - Continuing past a caution on a stopped form keeps what you typed, but you must send it again.
 - **The installer has no code signing certificate**, so Windows warns about an unknown publisher.
 - Windows does not offer Aegis as the default browser yet.
+- Aegis draws its own title bar, so the layout menu of Windows 11 does not appear over the maximize
+  button.
 - Pages can cause at most 20 log entries a minute; the log says when some were skipped.
 - **Research (Tor) is not Tor Browser.** It hides the IP address, but sites can tell this
   browser from others and may recognise it again. A tracker used by two sites sees the

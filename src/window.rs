@@ -6,10 +6,10 @@ use std::error::Error;
 use std::mem;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use egui::{Align, Color32, Key as EguiKey, Layout, RichText, TextEdit, Ui};
+use egui::{Align, Color32, Key as EguiKey, Layout, RichText, Sense, TextEdit, Ui, vec2};
 use egui_glow::EguiGlow;
 use euclid::{Point2D, Rect, Size2D};
 use servo::{
@@ -22,14 +22,16 @@ use servo::{
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event::{
+    ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent,
+};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{
     Key as WinitKey, KeyCode, KeyLocation, ModifiersState, NamedKey as WinitNamedKey, PhysicalKey,
 };
-use winit::platform::windows::IconExtWindows;
+use winit::platform::windows::{CornerPreference, IconExtWindows, WindowAttributesExtWindows};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use winit::window::{CursorIcon, Icon, Window, WindowId};
+use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowId};
 
 use crate::audit::Entry;
 use crate::cell::{self, Cell, Kind};
@@ -41,11 +43,29 @@ use crate::linkguard::{FIRST_PASSWORD, Finding as Sign, Level, level};
 use crate::palette::{self, Action};
 use crate::preset::{PRESETS, Preset};
 use crate::profile::{Profile, now};
+use crate::theme;
 use crate::update::{self, Update};
 use crate::xray::{Finding, Severity};
 
 const MAX_TABS: usize = 50;
 const LINE_HEIGHT: f64 = 76.0;
+/// Seconds in which a turn of the wheel covers most of its way.
+const WHEEL_TIME: f64 = 0.06;
+
+// Declared here because the feature of `windows-sys` that has it would rebuild the engine.
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SystemParametersInfoW(action: u32, number: u32, answer: *mut i32, save: u32) -> i32;
+}
+
+/// Whether the user left "Animation effects" on in the settings of Windows.
+fn animations() -> bool {
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    let mut on = 1;
+    // SAFETY: this question writes one BOOL. If it fails, `on` stays as it is.
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on, 0) };
+    on != 0
+}
 
 #[derive(Debug)]
 struct Wake;
@@ -114,6 +134,7 @@ enum Panel {
         /// The user agreed, and the installer is being downloaded.
         loading: bool,
     },
+    About,
     Dialog {
         origin: String,
         dialog: SimpleDialog,
@@ -155,6 +176,12 @@ enum Do {
     Accept,
     Dismiss,
     ClearNotice,
+    FocusAddress,
+    /// Moves the window with the pointer.
+    Move,
+    Minimize,
+    Maximize,
+    Quit,
 }
 
 struct Download {
@@ -167,6 +194,11 @@ struct Browser {
     egui: EguiGlow,
     // Tabs must go before the engine, and both before the window.
     tabs: Vec<WebView>,
+    /// Tabs the user opened empty. They show the start page until they show a site.
+    /// A tab that a page opened never does, because pages may write in it.
+    opened_empty: Vec<WebView>,
+    /// The tab in front shows the start page.
+    start: bool,
     engine: Option<Engine>,
     page_context: Rc<OffscreenRenderingContext>,
     window_context: Rc<WindowRenderingContext>,
@@ -185,6 +217,13 @@ struct Browser {
     /// Where the page is, in physical pixels.
     page: Rect<f32, servo::DevicePixel>,
     mouse: DevicePoint,
+    /// The pointer is on the border that resizes the window.
+    border: Option<ResizeDirection>,
+    /// What is left of the last turns of the wheel, and when some of it was sent.
+    wheel: (f64, f64),
+    wheel_at: Instant,
+    /// When the interface has to be drawn again without an event, such as for a tooltip.
+    draw_at: Arc<Mutex<Option<Instant>>>,
     modifiers: ModifiersState,
     window: Window,
 }
@@ -231,7 +270,11 @@ impl App {
                 .with_title(format!("Aegis {}", self.cell.label()))
                 .with_window_icon(icon)
                 .with_inner_size(LogicalSize::new(1200.0, 800.0))
-                .with_min_inner_size(LogicalSize::new(480.0, 360.0)),
+                .with_min_inner_size(LogicalSize::new(480.0, 360.0))
+                // Aegis draws its own title bar, which holds the tabs.
+                .with_decorations(false)
+                .with_undecorated_shadow(true)
+                .with_corner_preference(CornerPreference::Round),
         )?;
         let size = window.inner_size();
         let window_context = Rc::new(
@@ -249,6 +292,15 @@ impl App {
         let egui = EguiGlow::new(event_loop, page_context.glow_gl_api(), None, None, false);
         egui.egui_ctx
             .options_mut(|options| options.zoom_with_keyboard = false);
+        theme::apply(&egui.egui_ctx, animations());
+        let draw_at = Arc::new(Mutex::new(None));
+        let next = draw_at.clone();
+        egui.egui_ctx.set_request_repaint_callback(move |info| {
+            let at = Instant::now().checked_add(info.delay);
+            if let (Some(at), Ok(mut next)) = (at, next.lock()) {
+                *next = Some(next.map_or(at, |n: Instant| n.min(at)));
+            }
+        });
         let engine = Engine::new(Config {
             cell: self.cell.clone(),
             profile: self
@@ -269,6 +321,12 @@ impl App {
         let mut browser = Browser {
             egui,
             tabs: Vec::new(),
+            opened_empty: if blank {
+                vec![first.clone()]
+            } else {
+                Vec::new()
+            },
+            start: blank,
             engine: Some(engine),
             page_context,
             window_context,
@@ -285,6 +343,10 @@ impl App {
             downloads_dir: self.downloads_dir.clone(),
             page: Rect::zero(),
             mouse: DevicePoint::zero(),
+            border: None,
+            wheel: (0.0, 0.0),
+            wheel_at: Instant::now(),
+            draw_at,
             modifiers: ModifiersState::empty(),
             window,
         };
@@ -304,6 +366,17 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
         }
+    }
+
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if let (StartCause::ResumeTimeReached { .. }, Some(browser)) = (cause, &self.browser) {
+            browser.window.request_redraw();
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let at = self.browser.as_ref().and_then(|b| *b.draw_at.lock().ok()?);
+        event_loop.set_control_flow(at.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _: Wake) {
@@ -372,6 +445,7 @@ impl Browser {
         let _ = self.window_context.make_current();
         self.panel = None;
         self.waiting.clear();
+        self.opened_empty.clear();
         self.tabs.clear();
         let result = self.engine.take().map_or(Ok(()), Engine::close);
         self.egui.destroy();
@@ -409,6 +483,7 @@ impl Browser {
             }
         }
         self.editing = false;
+        self.wheel = (0.0, 0.0);
         self.page_has_keys = !self.is_warned();
         self.fit_page();
         self.window.request_redraw();
@@ -418,6 +493,7 @@ impl Browser {
         if index < self.tabs.len() {
             let tab = self.tabs.remove(index);
             self.engine().closed(&tab);
+            self.opened_empty.retain(|t| *t != tab);
             self.drop_warning(&tab);
             let next = if index < self.active {
                 self.active - 1
@@ -435,6 +511,7 @@ impl Browser {
         }
         let blank = Url::parse("about:blank").expect("about:blank is valid");
         let webview = self.engine().open(blank, self.window.scale_factor() as f32);
+        self.opened_empty.push(webview.clone());
         self.add_tab(webview, true);
     }
 
@@ -680,7 +757,56 @@ impl Browser {
     }
 
     fn over_page(&self) -> bool {
-        self.page.contains(self.mouse)
+        !self.start && self.border.is_none() && self.page.contains(self.mouse)
+    }
+
+    /// Windows does this for windows with a title bar of its own.
+    fn border_under(&self, mouse: DevicePoint) -> Option<ResizeDirection> {
+        let size = self.window.inner_size();
+        if self.window.is_maximized() {
+            return None;
+        }
+        let scale = self.window.scale_factor() as f32;
+        border(
+            (mouse.x, mouse.y),
+            (size.width as f32, size.height as f32),
+            scale,
+        )
+    }
+
+    /// Sends the page a part of the way that the wheel still has to go, so that it glides.
+    fn glide(&mut self) {
+        let (x, y) = self.wheel;
+        if (x, y) == (0.0, 0.0) {
+            return;
+        }
+        let passed = self.wheel_at.elapsed().as_secs_f64();
+        self.wheel_at = Instant::now();
+        let part = if animations() {
+            1.0 - (-passed / WHEEL_TIME).exp()
+        } else {
+            1.0
+        };
+        let step = |left: f64| if left.abs() < 1.0 { left } else { left * part };
+        let (dx, dy) = (step(x), step(y));
+        self.wheel = (x - dx, y - dy);
+        self.send_wheel(dx, dy);
+        self.window.request_redraw();
+    }
+
+    fn send_wheel(&self, x: f64, y: f64) {
+        let delta = WheelDelta {
+            x,
+            y,
+            z: 0.0,
+            mode: WheelMode::DeltaPixel,
+        };
+        let at = self.point_in_page();
+        self.send(InputEvent::Wheel(WheelEvent::new(
+            delta,
+            at.into(),
+            page_modifiers(self.modifiers),
+        )));
     }
 
     fn point_in_page(&self) -> DevicePoint {
@@ -718,10 +844,17 @@ impl Browser {
             WindowEvent::CursorMoved { position, .. } => {
                 let was_over = self.over_page();
                 self.mouse = point(*position);
+                let border = self.border_under(self.mouse);
+                if border != self.border {
+                    self.border = border;
+                    self.window
+                        .set_cursor(border.map_or(CursorIcon::Default, CursorIcon::from));
+                }
                 if self.over_page() {
                     let at = self.point_in_page();
                     self.send(InputEvent::MouseMove(MouseMoveEvent::new(at.into())));
                 } else if was_over {
+                    self.wheel = (0.0, 0.0);
                     self.send(InputEvent::MouseLeftViewport(
                         MouseLeftViewportEvent::default(),
                     ));
@@ -729,6 +862,11 @@ impl Browser {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = *state == ElementState::Pressed;
+                if let (true, MouseButton::Left, Some(border)) = (pressed, button, self.border) {
+                    // Fails only where a window cannot be resized this way.
+                    let _ = self.window.drag_resize_window(border);
+                    return;
+                }
                 match button {
                     MouseButton::Back if pressed => self.act(Do::Back),
                     MouseButton::Forward if pressed => self.act(Do::Forward),
@@ -762,24 +900,17 @@ impl Browser {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if self.over_page() => {
-                let (x, y) = match delta {
+                match delta {
                     MouseScrollDelta::LineDelta(x, y) => {
-                        (f64::from(*x) * LINE_HEIGHT, f64::from(*y) * LINE_HEIGHT)
+                        if self.wheel == (0.0, 0.0) {
+                            self.wheel_at = Instant::now();
+                        }
+                        self.wheel.0 = add_turn(self.wheel.0, f64::from(*x) * LINE_HEIGHT);
+                        self.wheel.1 = add_turn(self.wheel.1, f64::from(*y) * LINE_HEIGHT);
+                        self.window.request_redraw();
                     }
-                    MouseScrollDelta::PixelDelta(p) => (p.x, p.y),
-                };
-                let delta = WheelDelta {
-                    x,
-                    y,
-                    z: 0.0,
-                    mode: WheelMode::DeltaPixel,
-                };
-                let at = self.point_in_page();
-                self.send(InputEvent::Wheel(WheelEvent::new(
-                    delta,
-                    at.into(),
-                    page_modifiers(self.modifiers),
-                )));
+                    MouseScrollDelta::PixelDelta(p) => self.send_wheel(p.x, p.y),
+                }
                 return;
             }
             _ => {}
@@ -1013,6 +1144,15 @@ impl Browser {
                 self.next_question();
             }
             Do::ClearNotice => self.notice = None,
+            Do::FocusAddress => self.focus_address = true,
+            Do::Move => {
+                // Fails only where a window cannot be moved this way.
+                let _ = self.window.drag_window();
+            }
+            Do::Minimize => self.window.set_minimized(true),
+            Do::Maximize => self.window.set_maximized(!self.window.is_maximized()),
+            // Without a tab, the window closes and saves the profile.
+            Do::Quit => self.tabs.clear(),
         }
     }
 
@@ -1102,6 +1242,7 @@ impl Browser {
                 None
             }
             (Action::Posture, _) => Some(Panel::Posture),
+            (Action::About, _) => Some(Panel::About),
             (Action::OpenCell, _) => Some(Panel::Cells {
                 named: cell::named(&self.engine().base()),
                 name: String::new(),
@@ -1161,6 +1302,16 @@ impl Browser {
             eprintln!("aegis: could not draw: {e:?}");
             return;
         }
+        if let Ok(mut at) = self.draw_at.lock() {
+            *at = None;
+        }
+        self.start = self.tab().is_some_and(|tab| {
+            self.opened_empty.contains(tab)
+                && tab.url().is_none_or(|url| url.as_str() == "about:blank")
+        });
+        // Nobody can see what they type into a page behind the start page.
+        self.page_has_keys &= !self.start;
+        self.glide();
         if !self.editing {
             self.address = self
                 .tab()
@@ -1171,7 +1322,12 @@ impl Browser {
         }
         let mut actions = Vec::new();
         let mut page = egui::Rect::NOTHING;
-        let blit = self.page_context.render_to_parent_callback().map(Arc::new);
+        let start = self.start;
+        let blit = self
+            .page_context
+            .render_to_parent_callback()
+            .filter(|_| !start)
+            .map(Arc::new);
         // `run` borrows the interface, so the rest of the browser is lent apart.
         let cell = self.engine().cell().clone();
         let signs = self.tab().map_or(Vec::new(), |t| self.engine().signs(t));
@@ -1185,6 +1341,7 @@ impl Browser {
             settings: self.engine().with_profile(|p| p.settings.clone()),
             tabs: &self.tabs,
             active: self.active,
+            maximized: self.window.is_maximized(),
             address: &mut self.address,
             editing: &mut self.editing,
             focus_address: mem::take(&mut self.focus_address),
@@ -1197,6 +1354,9 @@ impl Browser {
         self.egui.run(&self.window, |ui| {
             view.show(ui);
             page = ui.available_rect_before_wrap();
+            if start {
+                view.start_page(ui);
+            }
             if let Some(blit) = blit.clone() {
                 ui.painter().add(egui::PaintCallback {
                     rect: page,
@@ -1264,6 +1424,47 @@ fn tab_label(tab: &WebView) -> Option<String> {
         })
 }
 
+/// The edge of a window at `(x, y)`, if any. Corners reach further, to be easy to hit.
+fn border((x, y): (f32, f32), size: (f32, f32), scale: f32) -> Option<ResizeDirection> {
+    use ResizeDirection::*;
+    let near = |reach: f32| {
+        let reach = reach * scale;
+        (
+            x < reach,
+            x >= size.0 - reach,
+            y < reach,
+            y >= size.1 - reach,
+        )
+    };
+    let (left, right, top, bottom) = near(5.0);
+    if !(left || right || top || bottom) {
+        return None;
+    }
+    Some(match near(12.0) {
+        (true, _, true, _) => NorthWest,
+        (true, _, _, true) => SouthWest,
+        (_, true, true, _) => NorthEast,
+        (_, true, _, true) => SouthEast,
+        _ if left => West,
+        _ if right => East,
+        _ if top => North,
+        _ => South,
+    })
+}
+
+/// Turning the wheel the other way stops the page first, instead of only slowing it.
+fn add_turn(left: f64, turn: f64) -> f64 {
+    if left * turn < 0.0 { turn } else { left + turn }
+}
+
+fn hint(preset: &Preset) -> &'static str {
+    if preset.is_banking() {
+        "Enter your bank's address"
+    } else {
+        "Enter an address, or words to search DuckDuckGo"
+    }
+}
+
 fn ago(seconds: u64) -> String {
     match seconds {
         0..60 => "just now".into(),
@@ -1290,6 +1491,7 @@ struct View<'a> {
     loading: bool,
     tabs: &'a [WebView],
     active: usize,
+    maximized: bool,
     address: &'a mut String,
     editing: &'a mut bool,
     focus_address: bool,
@@ -1314,6 +1516,51 @@ fn white(text: &str) -> RichText {
     RichText::new(text).strong().color(Color32::WHITE)
 }
 
+/// A button that is only an icon. Its name appears when the pointer rests on it.
+fn icon_button(ui: &mut Ui, on: bool, icon: char, name: &str) -> egui::Response {
+    let button = egui::Button::new(theme::icon(icon, 14.0))
+        .fill(Color32::TRANSPARENT)
+        .stroke(egui::Stroke::NONE)
+        .min_size(vec2(34.0, 30.0));
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = vec2(8.0, 4.0);
+        ui.add_enabled(on, button)
+    })
+    .inner
+    .on_hover_text(name)
+}
+
+/// Draws text in `area` without moving what comes next.
+fn write_in(ui: &mut Ui, area: egui::Rect, layout: Layout, text: RichText) {
+    ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout))
+        .add(egui::Label::new(text).truncate().selectable(false));
+}
+
+/// Minimize, maximize or close: as large as Windows draws them, and square.
+fn window_button(ui: &mut Ui, icon: char, name: &str) -> egui::Response {
+    let (area, button) = ui.allocate_exact_size(vec2(46.0, ui.available_height()), Sense::click());
+    let over = ui.ctx().animate_bool(button.id, button.hovered());
+    let color = if icon == theme::icon::CLOSE {
+        Color32::from_rgb(0xc4, 0x2b, 0x1c)
+    } else {
+        theme::OVERLAY
+    };
+    let painter = ui.painter();
+    painter.rect_filled(area, 0.0, color.gamma_multiply(over));
+    if button.has_focus() {
+        let edge = theme::line(theme::ACCENT);
+        painter.rect_stroke(area, 0.0, edge, egui::StrokeKind::Inside);
+    }
+    let middle = Layout::centered_and_justified(egui::Direction::TopDown);
+    write_in(ui, area, middle, theme::icon(icon, 10.0));
+    button.on_hover_text(name)
+}
+
+/// The button that Aegis recommends. There is at most one in a panel.
+fn primary(text: &str) -> egui::Button<'_> {
+    egui::Button::new(white(text)).fill(theme::PRIMARY)
+}
+
 impl View<'_> {
     fn accent(&self) -> Color32 {
         match (&self.cell.kind, self.preset.name) {
@@ -1327,134 +1574,213 @@ impl View<'_> {
     }
 
     fn show(&mut self, ui: &mut Ui) {
-        let fill = ui.visuals().panel_fill;
-        let frame = egui::Frame::NONE.fill(fill).inner_margin(6.0);
+        let bar = |fill| egui::Frame::NONE.fill(fill);
         egui::Panel::top("tabs")
-            .frame(frame)
+            .frame(bar(theme::BASE))
+            .show_separator_line(false)
+            .exact_size(40.0)
             .show_inside(ui, |ui| self.tabs(ui));
-        egui::Panel::top("toolbar")
-            .frame(frame)
+        let toolbar = egui::Panel::top("toolbar")
+            .frame(bar(theme::RAISED).inner_margin(6.0))
+            .show_separator_line(false)
             .show_inside(ui, |ui| self.toolbar(ui));
+        self.progress(ui, toolbar.response.rect);
+        let row = bar(theme::SURFACE).inner_margin(egui::Margin::symmetric(12, 6));
         if let Some(notice) = self.notice {
-            egui::Panel::top("notice")
-                .frame(frame)
-                .show_inside(ui, |ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
-                            self.actions.push(Do::ClearNotice);
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(notice));
-                    });
+            egui::Panel::top("notice").frame(row).show_inside(ui, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon_button(ui, true, theme::icon::CLOSE, "Close").clicked() {
+                        self.actions.push(Do::ClearNotice);
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(notice));
                 });
+            });
         }
         if !self.downloads.is_empty() {
             egui::Panel::top("downloads")
-                .frame(frame)
+                .frame(row)
                 .show_inside(ui, |ui| self.downloads(ui));
         }
+        // The text fades in. The page below moves only once, because it would be laid out anew.
+        let shown = ui
+            .ctx()
+            .animate_bool(egui::Id::new("panel shown"), self.panel.is_some());
         if self.panel.is_some() {
+            // Its buttons must stay in reach in a small window.
+            let highest = ui.available_height() * 0.8;
             egui::Panel::top("panel")
-                .frame(frame.inner_margin(12.0))
-                .show_inside(ui, |ui| self.panel(ui));
+                .frame(row.inner_margin(egui::Margin::symmetric(20, 14)))
+                .show_inside(ui, |ui| {
+                    ui.multiply_opacity(shown.max(0.05));
+                    egui::ScrollArea::vertical()
+                        .max_height(highest)
+                        // Or it keeps the height of its first frame, without the buttons.
+                        .min_scrolled_height(highest)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_max_width(ui.available_width().min(860.0));
+                            self.panel(ui);
+                        });
+                });
         }
     }
 
+    /// The color of the window's preset or Cell, under the toolbar. It moves while a page loads.
+    fn progress(&self, ui: &Ui, toolbar: egui::Rect) {
+        let mut line = toolbar;
+        line.min.y = line.max.y - 2.0;
+        let painter = ui.ctx().layer_painter(ui.layer_id());
+        painter.rect_filled(line, 0.0, self.accent());
+        if !self.loading {
+            return;
+        }
+        if ui.style().animation_time > 0.0 {
+            let part = line.width() * 0.3;
+            let way = (ui.input(|i| i.time) / 1.2).fract() as f32;
+            line.min.x += (line.width() + part) * way - part;
+            line.max.x = line.min.x + part;
+            ui.ctx().request_repaint();
+        }
+        painter.rect_filled(line.intersect(toolbar), 0.0, theme::ACCENT);
+    }
+
+    /// The tabs, in the place of a title bar. Its empty part moves the window.
     fn tabs(&mut self, ui: &mut Ui) {
-        egui::ScrollArea::horizontal().show(ui, |ui| {
-            ui.horizontal(|ui| {
+        let empty = ui.interact(
+            ui.max_rect(),
+            egui::Id::new("title bar"),
+            Sense::click_and_drag(),
+        );
+        if empty.double_clicked() {
+            self.actions.push(Do::Maximize);
+        } else if empty.drag_started_by(egui::PointerButton::Primary) {
+            self.actions.push(Do::Move);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if window_button(ui, theme::icon::CLOSE, "Close (Alt+F4)").clicked() {
+                self.actions.push(Do::Quit);
+            }
+            let (icon, name) = if self.maximized {
+                (theme::icon::RESTORE, "Restore")
+            } else {
+                (theme::icon::MAXIMIZE, "Maximize")
+            };
+            if window_button(ui, icon, name).clicked() {
+                self.actions.push(Do::Maximize);
+            }
+            if window_button(ui, theme::icon::MINIMIZE, "Minimize").clicked() {
+                self.actions.push(Do::Minimize);
+            }
+            // Always leaves a place to take hold of the window.
+            ui.add_space(24.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add_space(12.0);
+                let (area, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                theme::logo(ui.painter(), area);
+                ui.add_space(10.0);
                 // Pages cannot see this name, so they cannot imitate it.
                 if let Some(name) = self.cell.name() {
                     let mark = white(name).background_color(self.accent());
-                    ui.label(mark)
+                    ui.add(egui::Label::new(mark).selectable(false))
                         .on_hover_text("All tabs here belong to this Cell");
-                    ui.separator();
+                    ui.add_space(10.0);
                 }
-                for (index, tab) in self.tabs.iter().enumerate() {
-                    let label = tab_label(tab).unwrap_or_else(|| "New tab".into());
-                    let button = ui.selectable_label(index == self.active, shorten(&label, 24));
-                    if button.middle_clicked() {
-                        self.actions.push(Do::Close(index));
-                    } else if button.on_hover_text(label).clicked() {
-                        self.actions.push(Do::Show(index));
-                    }
-                    if ui
-                        .small_button("x")
-                        .on_hover_text("Close tab (Ctrl+W)")
-                        .clicked()
-                    {
-                        self.actions.push(Do::Close(index));
-                    }
-                    ui.separator();
-                }
-                if ui.button("+").on_hover_text("New tab (Ctrl+T)").clicked() {
+                let space = (ui.available_width() - 40.0).max(0.0);
+                let width = (space / self.tabs.len().max(1) as f32).clamp(88.0, 220.0);
+                egui::ScrollArea::horizontal()
+                    .max_width(space)
+                    .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        for index in 0..self.tabs.len() {
+                            self.one_tab(ui, index, width);
+                        }
+                    });
+                if icon_button(ui, true, theme::icon::ADD, "New tab (Ctrl+T)").clicked() {
                     self.actions.push(Do::Run(Action::NewTab));
                 }
             });
         });
     }
 
+    fn one_tab(&mut self, ui: &mut Ui, index: usize, width: f32) {
+        let tab = &self.tabs[index];
+        let active = index == self.active;
+        let label = tab_label(tab).unwrap_or_else(|| "New tab".into());
+        let (place, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+        let mut area = place;
+        area.min.y += 6.0;
+        area.max.x -= 2.0;
+        let id = egui::Id::new(("tab", tab.id()));
+        let button = ui.interact(area, id, Sense::click());
+        let front = ui.ctx().animate_bool(id.with("front"), active);
+        let over = ui
+            .ctx()
+            .animate_bool(id.with("over"), button.contains_pointer());
+        let fill = theme::BASE
+            .lerp_to_gamma(theme::RAISED, 0.55 * over)
+            .lerp_to_gamma(theme::RAISED, front);
+        let round = egui::CornerRadius {
+            nw: 8,
+            ne: 8,
+            sw: 0,
+            se: 0,
+        };
+        ui.painter().rect_filled(area, round, fill);
+        if button.has_focus() {
+            let edge = theme::line(theme::ACCENT);
+            ui.painter()
+                .rect_stroke(area, round, edge, egui::StrokeKind::Inside);
+        }
+        let mut inside = area.shrink2(vec2(12.0, 0.0));
+        inside.max.x -= 18.0;
+        let color = if active { theme::TEXT } else { theme::QUIET };
+        let text = RichText::new(shorten(&label, 80)).size(13.0).color(color);
+        write_in(ui, inside, Layout::left_to_right(Align::Center), text);
+        let end = egui::pos2(area.max.x - 16.0, area.center().y);
+        let close = ui.interact(
+            egui::Rect::from_center_size(end, vec2(20.0, 20.0)),
+            id.with("close"),
+            Sense::click(),
+        );
+        if close.hovered() || close.has_focus() {
+            ui.painter().rect_filled(close.rect, 5.0, theme::OVERLAY);
+        }
+        let middle = Layout::centered_and_justified(egui::Direction::TopDown);
+        let cross = theme::icon(theme::icon::CLOSE, 9.0).color(color);
+        write_in(ui, close.rect, middle, cross);
+        // Only when it comes to the front, so that the user can still scroll away from it.
+        if active && front < 1.0 {
+            button.scroll_to_me(None);
+        }
+        if close.on_hover_text("Close tab (Ctrl+W)").clicked() || button.middle_clicked() {
+            self.actions.push(Do::Close(index));
+        } else if button.on_hover_text(label).clicked() {
+            self.actions.push(Do::Show(index));
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut Ui) {
+        // The row is as high as the address field, so that everything has one middle.
+        ui.spacing_mut().interact_size.y = 36.0;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             let tab = self.tabs.get(self.active);
             let back = tab.is_some_and(WebView::can_go_back);
             let forward = tab.is_some_and(WebView::can_go_forward);
-            if ui.add_enabled(back, egui::Button::new("Back")).clicked() {
+            if icon_button(ui, back, theme::icon::BACK, "Back (Alt+Left)").clicked() {
                 self.actions.push(Do::Back);
             }
-            if ui
-                .add_enabled(forward, egui::Button::new("Forward"))
-                .clicked()
-            {
+            let name = "Forward (Alt+Right)";
+            if icon_button(ui, forward, theme::icon::FORWARD, name).clicked() {
                 self.actions.push(Do::Forward);
             }
-            if ui.button("Reload").clicked() {
+            if icon_button(ui, true, theme::icon::RELOAD, "Reload (Ctrl+R)").clicked() {
                 self.actions.push(Do::Reload);
             }
-            let badge = white(&match self.cell.name() {
-                Some(name) => format!("{name}: {}", self.preset.label.to_uppercase()),
-                None => self.preset.label.to_uppercase(),
-            });
-            let badge = ui
-                .add(egui::Button::new(badge).fill(self.accent()))
-                .on_hover_text("What this preset protects, and its settings");
-            if badge.clicked() {
-                self.actions.push(Do::Run(Action::Posture));
-            }
-            // States how the page travelled, not whether to trust it.
-            let transport = tab
-                .and_then(WebView::url)
-                .and_then(|url| match url.scheme() {
-                    "https" => Some(format!(
-                        "Encrypted to {}",
-                        site_of(&url).unwrap_or_default()
-                    )),
-                    "http" if downloads::is_onion(&url) => Some("Encrypted by Tor".into()),
-                    "http" if downloads::may_connect(&url, true) => Some("This computer".into()),
-                    "http" => Some("Not encrypted".into()),
-                    _ => None,
-                });
-            if let Some(transport) = transport {
-                let plain = transport == "Not encrypted";
-                let text = RichText::new(transport).small();
-                ui.label(if plain {
-                    text.color(ui.visuals().warn_fg_color)
-                } else {
-                    text
-                });
-            }
-            let mark = match (self.has_signs, self.raised) {
-                (true, _) => "Warning signs",
-                (false, true) => "Protection raised",
-                _ => "",
-            };
-            if !mark.is_empty() {
-                let text = RichText::new(mark).color(ui.visuals().warn_fg_color);
-                if ui.button(text).on_hover_text("See why").clicked() {
-                    self.actions.push(Do::Run(Action::Trust));
-                }
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Commands").on_hover_text("Ctrl+Alt+P").clicked() {
+                if icon_button(ui, true, theme::icon::MORE, "Commands (Ctrl+Alt+P)").clicked() {
                     *self.page_has_keys = false;
                     if self.panel.is_none() {
                         *self.panel = Some(Panel::Palette {
@@ -1462,42 +1788,195 @@ impl View<'_> {
                         });
                     }
                 }
-                if self.loading {
-                    ui.spinner();
-                }
-                let hint = if self.preset.is_banking() {
-                    "Enter your bank's address"
-                } else {
-                    "Enter an address, or words to search DuckDuckGo"
-                };
-                let field = ui.add_sized(
-                    ui.available_size(),
-                    TextEdit::singleline(self.address).hint_text(hint),
-                );
-                if self.focus_address {
-                    field.request_focus();
-                    *self.page_has_keys = false;
-                }
-                if field.gained_focus() || self.focus_address {
-                    *self.editing = true;
-                    if let Some(mut state) = TextEdit::load_state(ui.ctx(), field.id) {
-                        let end = egui::text::CCursor::new(self.address.chars().count());
-                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
-                        state.cursor.set_char_range(Some(all));
-                        state.store(ui.ctx(), field.id);
-                    }
-                }
-                if field.lost_focus() {
-                    *self.editing = false;
-                    if ui.input(|i| i.key_pressed(EguiKey::Enter)) {
-                        self.actions.push(Do::Go(self.address.clone()));
-                    }
-                }
-                if *self.page_has_keys && field.has_focus() {
-                    field.surrender_focus();
-                }
+                let typing = ui
+                    .ctx()
+                    .animate_bool(egui::Id::new("typing"), *self.editing);
+                let edge = theme::OVERLAY.lerp_to_gamma(theme::ACCENT, typing);
+                egui::Frame::NONE
+                    .fill(theme::BASE)
+                    .stroke(theme::line(edge))
+                    .corner_radius(9.0)
+                    .inner_margin(3.0)
+                    .show(ui, |ui| {
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.address(ui));
+                    });
             });
         });
+    }
+
+    fn address(&mut self, ui: &mut Ui) {
+        let tab = self.tabs.get(self.active);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().interact_size.y = 26.0;
+        ui.spacing_mut().button_padding = vec2(10.0, 3.0);
+        let badge = white(&match self.cell.name() {
+            Some(name) => format!("{name}: {}", self.preset.label),
+            None => self.preset.label.into(),
+        });
+        let badge = ui
+            .add(
+                egui::Button::new(badge.size(13.0))
+                    .fill(self.accent())
+                    .stroke(egui::Stroke::NONE)
+                    .corner_radius(6.0),
+            )
+            .on_hover_text("What this preset protects, and its settings");
+        if badge.clicked() {
+            self.actions.push(Do::Run(Action::Posture));
+        }
+        // States how the page travelled, not whether to trust it.
+        let transport = tab
+            .and_then(WebView::url)
+            .and_then(|url| match url.scheme() {
+                "https" => Some(format!(
+                    "Encrypted to {}",
+                    site_of(&url).unwrap_or_default()
+                )),
+                "http" if downloads::is_onion(&url) => Some("Encrypted by Tor".into()),
+                "http" if downloads::may_connect(&url, true) => Some("This computer".into()),
+                "http" => Some("Not encrypted".into()),
+                _ => None,
+            });
+        if let Some(transport) = transport {
+            let color = if transport == "Not encrypted" {
+                ui.visuals().warn_fg_color
+            } else {
+                theme::QUIET
+            };
+            ui.label(RichText::new(transport).small().color(color));
+        }
+        let mark = match (self.has_signs, self.raised) {
+            (true, _) => "Warning signs",
+            (false, true) => "Protection raised",
+            _ => "",
+        };
+        if !mark.is_empty() {
+            let text = RichText::new(mark).color(ui.visuals().warn_fg_color);
+            if ui.button(text).on_hover_text("See why").clicked() {
+                self.actions.push(Do::Run(Action::Trust));
+            }
+        }
+        let field = ui.add_sized(
+            ui.available_size(),
+            TextEdit::singleline(self.address)
+                .frame(egui::Frame::NONE)
+                .vertical_align(Align::Center)
+                .hint_text(hint(self.preset)),
+        );
+        if self.focus_address {
+            field.request_focus();
+            *self.page_has_keys = false;
+        }
+        if field.gained_focus() || self.focus_address {
+            *self.editing = true;
+            if let Some(mut state) = TextEdit::load_state(ui.ctx(), field.id) {
+                let end = egui::text::CCursor::new(self.address.chars().count());
+                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), field.id);
+            }
+        }
+        if field.lost_focus() {
+            *self.editing = false;
+            if ui.input(|i| i.key_pressed(EguiKey::Enter)) {
+                self.actions.push(Do::Go(self.address.clone()));
+            }
+        }
+        if *self.page_has_keys && field.has_focus() {
+            field.surrender_focus();
+        }
+    }
+
+    /// Shown in place of an empty tab that the user opened. It is not a page, and no
+    /// page can put anything here.
+    fn start_page(&mut self, ui: &mut Ui) {
+        let area = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(area, 0.0, theme::BASE);
+        let ready: Vec<_> = PRESETS.iter().filter(|p| p.blocked.is_none()).collect();
+        let wide = (area.width() - 48.0).min(760.0);
+        let columns = if wide >= 640.0 { ready.len() } else { 2 };
+        let tile = vec2((wide - 12.0 * (columns - 1) as f32) / columns as f32, 104.0);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+            ui.vertical_centered(|ui| {
+                ui.add_space((area.height() * 0.5 - 280.0).max(16.0));
+                let (mark, _) = ui.allocate_exact_size(vec2(88.0, 88.0), Sense::hover());
+                theme::logo(ui.painter(), mark);
+                ui.label(RichText::new("Aegis").heading().size(30.0));
+                ui.add_space(8.0);
+                // The address bar is the one place to type in, so this only leads there.
+                let search = egui::Button::new((
+                    theme::icon(theme::icon::SEARCH, 14.0).color(theme::QUIET),
+                    RichText::new(hint(self.preset)).color(theme::QUIET),
+                ))
+                .fill(theme::SURFACE)
+                .corner_radius(12.0)
+                .right_text("")
+                .min_size(vec2(wide.min(560.0), 46.0));
+                if ui.add(search).clicked() {
+                    self.actions.push(Do::FocusAddress);
+                }
+                ui.add_space(16.0);
+                let height = (tile.y + 12.0) * ready.len().div_ceil(columns) as f32;
+                ui.allocate_ui(vec2(wide, height), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for preset in ready {
+                            self.preset_tile(ui, preset, tile);
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                let maker = format!(
+                    "Aegis {} preview by Kavryn. Created by Ishan Munday.",
+                    update::VERSION
+                );
+                ui.weak(RichText::new(maker).small());
+            });
+        });
+    }
+
+    fn preset_tile(&mut self, ui: &mut Ui, preset: &'static Preset, size: egui::Vec2) {
+        let here = self.cell == Cell::main(preset);
+        let (icon, about) = match preset.name {
+            "guarded" => (theme::icon::SHIELD, "Refuses unencrypted pages"),
+            "banking" => (theme::icon::BANK, "Kept apart, without modules"),
+            "research_tor" => (theme::icon::ROUTE, "Hides your IP address"),
+            _ => (theme::icon::GLOBE, "For everyday pages"),
+        };
+        let (area, button) = ui.allocate_exact_size(size, Sense::click());
+        let over = ui
+            .ctx()
+            .animate_bool(button.id, button.hovered() || button.has_focus());
+        let edge = theme::RAISED.lerp_to_gamma(theme::ACCENT, over);
+        ui.painter().rect(
+            area,
+            12.0,
+            theme::SURFACE.lerp_to_gamma(theme::RAISED, over),
+            theme::line(edge),
+            egui::StrokeKind::Inside,
+        );
+        let about = if here { "This window" } else { about };
+        let mut line = area.shrink(14.0);
+        for (text, height) in [
+            (theme::icon(icon, 20.0).color(theme::ACCENT), 30.0),
+            (RichText::new(preset.label).strong(), 24.0),
+            (RichText::new(about).small().color(theme::QUIET), 20.0),
+        ] {
+            write_in(ui, line, Layout::top_down(Align::Min), text);
+            line.min.y += height;
+        }
+        let text = if here {
+            "What this preset protects, and its settings"
+        } else {
+            "Opens a separate window, with its own cookies"
+        };
+        if button.on_hover_text(text).clicked() {
+            self.actions.push(if here {
+                Do::Run(Action::Posture)
+            } else {
+                Do::OpenCell(Cell::main(preset).id())
+            });
+        }
     }
 
     fn downloads(&mut self, ui: &mut Ui) {
@@ -1551,6 +2030,7 @@ impl View<'_> {
             Panel::Palette { query } => {
                 let field = ui.add(
                     TextEdit::singleline(query)
+                        .margin(egui::Margin::symmetric(12, 7))
                         .hint_text("Type a command")
                         .desired_width(f32::INFINITY),
                 );
@@ -1559,11 +2039,24 @@ impl View<'_> {
                     field.request_focus();
                 }
                 let found = palette::search(query, self.preset);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.spacing_mut().interact_size.y = 28.0;
+                ui.spacing_mut().button_padding.y = 3.0;
+                ui.add_space(6.0);
                 for (index, command) in found.iter().enumerate() {
-                    let row = ui
-                        .selectable_label(index == 0, command.title)
-                        .on_hover_text(command.description);
-                    if row.clicked() || (index == 0 && entered) {
+                    let color = if index == 0 {
+                        theme::TEXT
+                    } else {
+                        theme::QUIET
+                    };
+                    let about = RichText::new(command.description).small().color(color);
+                    let row = egui::Button::selectable(index == 0, command.title)
+                        .right_text(about)
+                        .truncate()
+                        .min_size(vec2(ui.available_width(), 0.0));
+                    if ui.add(row).on_hover_text(command.description).clicked()
+                        || (index == 0 && entered)
+                    {
                         actions.push(Do::Run(command.action));
                     }
                 }
@@ -1577,12 +2070,21 @@ impl View<'_> {
                     None => format!("{} preset", self.preset.label),
                 });
                 for (on, text) in self.preset.posture(self.cell.keeps_data()) {
-                    ui.label(if on {
-                        format!("On:  {text}")
-                    } else {
-                        format!("Off:  {text}")
+                    ui.spacing_mut().interact_size.y = 20.0;
+                    ui.horizontal(|ui| {
+                        let (word, color) = if on {
+                            ("On", theme::ACCENT)
+                        } else {
+                            ("Off", theme::QUIET)
+                        };
+                        let (place, _) = ui.allocate_exact_size(vec2(28.0, 20.0), Sense::hover());
+                        let word = RichText::new(word).color(color);
+                        write_in(ui, place, Layout::left_to_right(Align::Center), word);
+                        // Inside `vertical`, a long line wraps.
+                        ui.vertical(|ui| ui.label(text));
                     });
                 }
+                ui.reset_style();
                 if matches!(self.cell.kind, Kind::Named(_)) {
                     ui.separator();
                     ui.horizontal(|ui| {
@@ -1626,6 +2128,21 @@ impl View<'_> {
                 }
                 buttons(ui, actions, None, "Close");
             }
+            Panel::About => {
+                ui.horizontal(|ui| {
+                    let (mark, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+                    theme::logo(ui.painter(), mark);
+                    ui.vertical(|ui| {
+                        ui.heading("Aegis by Kavryn");
+                        ui.label(format!("Version {}, a preview", update::VERSION));
+                    });
+                });
+                ui.add_space(6.0);
+                ui.label("Created by Ishan Munday.");
+                ui.label("Built in Rust on the Servo engine. Free software under the Mozilla Public License 2.0; the licenses of all its parts are in LICENSES.txt, beside the program.");
+                ui.label("Nobody outside the project has reviewed its security yet.");
+                buttons(ui, actions, None, "Close");
+            }
             Panel::Updates { result, loading } => {
                 ui.heading("Updates");
                 ui.label(format!("This is Aegis {}.", update::VERSION));
@@ -1644,7 +2161,7 @@ impl View<'_> {
                         if *loading {
                             ui.label("Downloading and checking it...");
                             ui.spinner();
-                        } else if ui.button("Update").clicked() {
+                        } else if ui.add(primary("Update")).clicked() {
                             actions.push(Do::Update(update.clone()));
                         }
                     }
@@ -1746,7 +2263,7 @@ impl View<'_> {
                     } else {
                         "Do not open"
                     };
-                    if ui.button(RichText::new(leave).strong()).clicked() {
+                    if ui.add(primary(leave)).clicked() {
                         actions.push(Do::Dismiss);
                     }
                     let elsewhere = !warning.open && !warning.form && self.preset.takes_pages();
@@ -2070,4 +2587,31 @@ fn page_key(key: &KeyEvent, modifiers: ModifiersState) -> KeyboardEvent {
         key.repeat,
         false,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_edge_of_a_window_resizes_it() {
+        use ResizeDirection::*;
+        let at = |x, y| border((x, y), (1000.0, 800.0), 2.0);
+        assert_eq!(at(500.0, 400.0), None);
+        assert_eq!(at(20.0, 20.0), None);
+        assert_eq!(at(9.0, 400.0), Some(West));
+        assert_eq!(at(10.0, 400.0), None);
+        assert_eq!(at(999.0, 400.0), Some(East));
+        assert_eq!(at(500.0, 0.0), Some(North));
+        assert_eq!(at(500.0, 799.0), Some(South));
+        assert_eq!(at(20.0, 1.0), Some(NorthWest));
+        assert_eq!(at(999.0, 780.0), Some(SouthEast));
+    }
+
+    #[test]
+    fn turning_the_wheel_back_stops_the_page_first() {
+        assert_eq!(add_turn(100.0, 76.0), 176.0);
+        assert_eq!(add_turn(100.0, -76.0), -76.0);
+        assert_eq!(add_turn(0.0, 76.0), 76.0);
+    }
 }

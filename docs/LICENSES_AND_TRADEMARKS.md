@@ -11,6 +11,7 @@ An engineering summary, not legal advice.
 | `derive_more` 2.1.1 (`vendor/`) | MIT | One feature changed (D-031); its license is in the folder |
 | `ipc-channel` 0.23.2 (`vendor/`) | MIT or Apache 2.0 | Made by the Servo project, changed for the sandbox (D-032); its licenses are in the folder |
 | Other Rust libraries | Listed in `LICENSES.txt` | Mostly MIT and Apache 2.0; not reviewed one by one |
+| Segoe fonts and icons | Part of Windows | Read from the user's Windows, never shipped with Aegis |
 | Microsoft's C++ runtime (three files, installer only) | Visual Studio license terms | Copied from the Visual Studio that built Aegis |
 
 ## In a release
@@ -22,6 +23,9 @@ An engineering summary, not legal advice.
 - **Not done:** have a lawyer review encryption export rules and any video formats added later.
 
 ## Names
+
+Aegis is made by Kavryn and was created by Ishan Munday. Registers of trademarks and companies were
+not searched for either name, and other products are called Aegis too.
 
 Aegis is independent. It is not made or endorsed by Mozilla, the Servo project or the
 Tor Project. Do not use their logos, or names that suggest a connection. Saying

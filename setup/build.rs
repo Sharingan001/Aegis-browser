@@ -22,6 +22,17 @@ fn main() {
     println!(
         "cargo:rustc-link-arg-bins=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='amd64' publicKeyToken='6595b64144ccf1df' language='*'"
     );
+    println!("cargo:rerun-if-changed=../branding/icons/aegis.ico");
+    winresource::WindowsResource::new()
+        .set_icon("../branding/icons/aegis.ico")
+        .set("ProductName", "Aegis")
+        .set("ProductVersion", version)
+        .set("FileVersion", version)
+        .set("FileDescription", "Aegis Setup")
+        .set("CompanyName", "Kavryn")
+        .set("LegalCopyright", "Copyright (c) 2026 Ishan Munday")
+        .compile()
+        .expect("the Windows SDK has rc.exe");
 
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("files.zst");
     let packed = File::create(out).unwrap();

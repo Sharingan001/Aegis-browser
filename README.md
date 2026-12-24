@@ -7,6 +7,8 @@ A privacy- and security-first browser for Windows, written in Rust. It has its o
 window, tabs, storage and protection rules, and draws pages with
 [Servo](https://servo.org), an independent engine. It is not based on Firefox or Chromium.
 
+Made by **Kavryn**. Created by **Ishan Munday**.
+
 **Research software. Do not use it for real banking or hostile pages yet:** page code runs
 in a Windows sandbox, but nobody outside the project has reviewed it.
 

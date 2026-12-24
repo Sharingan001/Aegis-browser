@@ -51,7 +51,9 @@ fn installs_refuses_while_running_and_removes() {
     assert!(shortcut.exists());
     let entry = listed().unwrap();
     assert!(
-        entry.contains(env!("AEGIS_VERSION")) && entry.contains("uninstall.exe"),
+        [env!("AEGIS_VERSION"), "Kavryn", "uninstall.exe"]
+            .iter()
+            .all(|text| entry.contains(text)),
         "{entry}"
     );
     // The page sandbox needs this right to load the runtime.

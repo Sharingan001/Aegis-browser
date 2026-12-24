@@ -3,6 +3,7 @@
 Project: "Aegis Browser", our own desktop browser for Windows, written in Rust on the
 Servo engine (decision D-025), with multi-level security, isolated Cells, phishing
 protection, and modules. It is not based on Firefox.
+Company: Kavryn. Author: Ishan Munday. The browser is called Aegis (D-040).
 Phases, what is enforced, and known limits: docs/WINDOWS_PORT.md.
 The older Linux version that configured Firefox was removed, also from the Git history
 (D-026, D-029). Only the owner's backup file has it.
@@ -45,7 +46,7 @@ Servo **0.9.0** (exact version in Cargo.toml). All VERIFY items for the Windows 
 are checked against this version. Re-run every check before changing it.
 
 ## Build and test (Windows)
-- Code: `src/`. Tests against the running engine: `tests/live.rs`.
+- Code: `src/`. Colors, fonts and icons of the window are in `src/theme.rs` only. Tests against the running engine: `tests/live.rs`.
 - Set `CARGO_TARGET_DIR` to a short path first, or linking can fail with LNK1104.
 - Build: `cargo build --release`. Run: `aegis.exe [standard|guarded|banking|research_tor] [address]`.
   A Cell is `"standard+Name"`, a disposable one `standard~` (D-034).

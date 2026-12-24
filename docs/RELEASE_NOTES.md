@@ -1,6 +1,9 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.4.0:** a new look with the tabs in the title bar, a start page, smooth scrolling and an
+About panel. Aegis is made by Kavryn and was created by Ishan Munday.
+
 To install, download `aegis-setup.exe` and open it. You need 64-bit Windows 11. Windows 10 may
 work, but was not tried.
 

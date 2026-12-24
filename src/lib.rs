@@ -15,6 +15,7 @@ pub mod preset;
 pub mod profile;
 pub mod relay;
 pub mod sandbox;
+mod theme;
 pub mod update;
 pub mod window;
 pub mod xray;

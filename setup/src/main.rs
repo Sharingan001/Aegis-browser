@@ -91,7 +91,7 @@ impl Setup {
 
     fn install(&self, update: bool) -> Outcome {
         let question = format!(
-            "Install Aegis {VERSION}?\n\nThis is a preview. Nobody outside the project has reviewed its security yet, so do not use it for real banking.\n\nIt is installed for your Windows account only, in\n{}\nThe licenses are there too, in LICENSES.txt.",
+            "Install Aegis {VERSION} by Kavryn?\nCreated by Ishan Munday.\n\nThis is a preview. Nobody outside the project has reviewed its security yet, so do not use it for real banking.\n\nIt is installed for your Windows account only, in\n{}\nThe licenses are there too, in LICENSES.txt.",
             self.program.display()
         );
         if !self.quiet
@@ -160,7 +160,7 @@ impl Setup {
         let texts = [
             ("DisplayName", "Aegis".to_owned()),
             ("DisplayVersion", VERSION.to_owned()),
-            ("Publisher", "The Aegis project".to_owned()),
+            ("Publisher", "Kavryn".to_owned()),
             ("DisplayIcon", format!(r"{program}\aegis.ico")),
             ("InstallLocation", program.to_string()),
             ("UninstallString", format!("\"{program}\\uninstall.exe\"")),
