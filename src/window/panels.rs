@@ -4,7 +4,7 @@
 use egui::{Align, Key as EguiKey, Layout, RichText, Sense, TextEdit, Ui, vec2};
 use servo::{SelectElementOptionOrOptgroup, SimpleDialog};
 
-use super::view::{CELL_COLORS, View, primary, tick, white, write_in};
+use super::view::{CELL_COLORS, View, called, pick, primary, tick, white, write_in};
 use super::{Do, Panel, ago, file_name, shorten};
 use crate::cell::{Cell, Kind};
 use crate::downloads;
@@ -448,7 +448,7 @@ impl View<'_> {
                         (Some(7 * 24), "Last week"),
                         (None, "Everything"),
                     ] {
-                        ui.selectable_value(&mut choice.hours, hours, name);
+                        pick(ui, &mut choice.hours, hours, name);
                     }
                 });
                 if keeps {
@@ -499,7 +499,7 @@ impl View<'_> {
             Panel::Color { origin, color, .. } => {
                 ui.strong(format!("{origin} asks for a color:"));
                 ui.horizontal(|ui| {
-                    ui.color_edit_button_srgb(color);
+                    called(ui.color_edit_button_srgb(color), "Color");
                     let [r, g, b] = color;
                     ui.monospace(format!("#{r:02x}{g:02x}{b:02x}"));
                 });
@@ -551,7 +551,8 @@ impl View<'_> {
                     .show(ui, |ui| ui.label(dialog.message()));
                 if let SimpleDialog::Prompt(prompt) = dialog {
                     let mut text = prompt.current_value().to_owned();
-                    if ui.text_edit_singleline(&mut text).changed() {
+                    let field = ui.text_edit_singleline(&mut text);
+                    if called(field, "Answer").changed() {
                         prompt.set_current_value(&text);
                     }
                 }

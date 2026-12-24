@@ -1,0 +1,724 @@
+//! Uses every control of the interface, for `tests/live.rs`: it draws the real interface
+//! without a window, finds each button, switch and field in what a screen reader is told,
+//! and clicks or types. A control that does nothing, or that has no name, is a mistake.
+
+use std::cell::RefCell;
+use std::collections::{HashSet, VecDeque};
+use std::path::Path;
+
+use egui::accesskit::{Action as Can, Node, NodeId, Role, Toggled};
+use egui::{Event, PointerButton, Pos2, RawInput, Rect, vec2};
+use servo::{AuthenticationRequest, ConsoleLogLevel, EmbedderControl, WebView};
+use url::Url;
+
+use super::dock::PARTS;
+use super::pages::{Pages, SECTIONS};
+use super::view::View;
+use super::{Clear, Do, Find, Menu, Page, Panel, Suggestions, Tab};
+use crate::cell::Cell;
+use crate::downloads::{Record, State};
+use crate::engine::{Engine, Warning};
+use crate::history::suggest;
+use crate::ledger::{Reason, Site};
+use crate::linkguard::{Finding as Sign, Level};
+use crate::profile::now;
+use crate::settings::Settings;
+use crate::theme;
+
+/// The parts of the window that the interface borrows.
+struct Stage<'a> {
+    engine: &'a Engine,
+    ctx: egui::Context,
+    time: f64,
+    size: egui::Vec2,
+    applied: Settings,
+    tabs: Vec<Tab>,
+    active: usize,
+    address: String,
+    editing: bool,
+    page_has_keys: bool,
+    panel: Option<Panel>,
+    pages: Pages,
+    dock: bool,
+    find: Option<Find>,
+    menu: Option<Menu>,
+    suggestions: Suggestions,
+    notices: VecDeque<(u64, String)>,
+    shown_downloads: Vec<usize>,
+}
+
+/// Every control on screen, with what a screen reader is told about it.
+type Tree = Vec<(NodeId, Node)>;
+
+impl Stage<'_> {
+    /// Draws once. Returns what the user did, and what is on screen.
+    fn frame(&mut self, events: Vec<Event>) -> (Vec<Do>, Tree) {
+        self.time += 0.4;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            time: Some(self.time),
+            focused: true,
+            events,
+            ..RawInput::default()
+        };
+        let cell = self.engine.cell().clone();
+        let settings = self.engine.with_profile(|p| p.settings.clone());
+        let own = self.tabs[self.active].page();
+        let mut actions = Vec::new();
+        let mut view = View {
+            preset: cell.preset,
+            cell,
+            engine: self.engine,
+            settings,
+            applied: &self.applied,
+            has_signs: true,
+            raised: false,
+            loading: false,
+            tabs: &self.tabs,
+            active: self.active,
+            maximized: false,
+            full: false,
+            dock: self.dock,
+            address: &mut self.address,
+            editing: &mut self.editing,
+            focus_address: false,
+            page_has_keys: &mut self.page_has_keys,
+            panel: &mut self.panel,
+            pages: &mut self.pages,
+            find: &mut self.find,
+            menu: &self.menu,
+            tooltip: None,
+            suggestions: &mut self.suggestions,
+            notice: Some("A notice"),
+            notices: &self.notices,
+            shown_downloads: &self.shown_downloads,
+            downloads_dir: Path::new("C:\\downloads"),
+            can_reopen: true,
+            actions: &mut actions,
+        };
+        let output = self.ctx.clone().run_ui(input, |ui| {
+            view.show(ui);
+            let page = ui.available_rect_before_wrap();
+            match own {
+                Some(Page::Start) => view.start_page(ui),
+                Some(own) => view.own_page(ui, own),
+                None => {}
+            }
+            view.show_above(ui, page, own.is_none());
+        });
+        let tree = output.platform_output.accesskit_update;
+        let mut tree = tree.expect("the tree is on").nodes;
+        // The order is not the same in each frame.
+        tree.sort_by_key(|(id, _)| *id);
+        (actions, tree)
+    }
+
+    fn idle(&mut self) -> (Vec<Do>, Tree) {
+        let mut did = Vec::new();
+        for _ in 0..3 {
+            did.extend(self.frame(Vec::new()).0);
+        }
+        let (more, tree) = self.frame(Vec::new());
+        did.extend(more);
+        (did, tree)
+    }
+
+    fn click(&mut self, at: Pos2) -> (Vec<Do>, Tree) {
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut did = self.frame(vec![press(true)]).0;
+        did.extend(self.frame(vec![press(false)]).0);
+        let (more, tree) = self.idle();
+        did.extend(more);
+        (did, tree)
+    }
+
+    /// Forgets which menus are open and where the keyboard is.
+    fn fresh(&mut self) {
+        self.ctx.memory_mut(|m| *m = Default::default());
+        let settings = self.engine.with_profile(|p| p.settings.clone());
+        theme::apply(&self.ctx, &settings, true, false);
+    }
+}
+
+fn is_field(node: &Node) -> bool {
+    matches!(
+        node.role(),
+        Role::TextInput | Role::PasswordInput | Role::MultilineTextInput
+    )
+}
+
+fn is_control(node: &Node) -> bool {
+    let role = matches!(
+        node.role(),
+        Role::Button
+            | Role::CheckBox
+            | Role::RadioButton
+            | Role::ComboBox
+            | Role::Link
+            | Role::SpinButton
+            | Role::ColorWell
+            | Role::Slider
+    );
+    is_field(node) || (role && node.supports_action(Can::Click))
+}
+
+/// Something else is chosen by choosing this one, so choosing it again does nothing.
+fn is_chosen(node: &Node) -> bool {
+    node.role() != Role::CheckBox && node.toggled() == Some(Toggled::True)
+}
+
+fn name(node: &Node, tree: &Tree) -> String {
+    let own = node.label().or(node.placeholder()).unwrap_or_default();
+    if !own.is_empty() {
+        return own.into();
+    }
+    let labels = node.labelled_by().iter();
+    let labels = labels.filter_map(|id| tree.iter().find(|(other, _)| other == id));
+    labels
+        .filter_map(|(_, node)| node.label().or(node.value()))
+        .collect()
+}
+
+fn middle(node: &Node) -> Option<Pos2> {
+    let b = node.bounds()?;
+    Some(Pos2::new(
+        ((b.x0 + b.x1) / 2.0) as f32,
+        ((b.y0 + b.y1) / 2.0) as f32,
+    ))
+}
+
+/// What was tested, and what was wrong.
+#[derive(Default)]
+pub struct Report {
+    pub tested: Vec<String>,
+    pub mistakes: Vec<String>,
+}
+
+struct Scene<'a> {
+    name: String,
+    /// Puts everything back to where the scene starts.
+    set: Box<dyn Fn(&mut Stage) + 'a>,
+}
+
+impl Scene<'_> {
+    fn start(&self, stage: &mut Stage, path: &[NodeId]) -> Tree {
+        stage.fresh();
+        (self.set)(stage);
+        let mut tree = stage.idle().1;
+        for step in path {
+            let at = tree.iter().find(|(id, _)| id == step);
+            let at = at.and_then(|(_, node)| middle(node));
+            let Some(at) = at else { break };
+            stage.frame(vec![Event::PointerMoved(at)]);
+            tree = stage.click(at).1;
+        }
+        tree
+    }
+
+    /// Uses each control that is not in `known`, and then those that it brings up.
+    fn run(
+        &self,
+        stage: &mut Stage,
+        path: &[NodeId],
+        known: &mut HashSet<NodeId>,
+        report: &mut Report,
+    ) {
+        let tree = self.start(stage, path);
+        let controls: Vec<_> = tree.iter().filter(|(_, n)| is_control(n)).collect();
+        let new: Vec<_> = controls
+            .into_iter()
+            .filter(|(id, _)| known.insert(*id))
+            .collect();
+        for (id, node) in new {
+            let name = name(node, &tree);
+            let title = format!("{}: {:?} '{name}'", self.name, node.role());
+            let place = middle(node).unwrap_or_default();
+            let mut wrong = |what: &str| {
+                let place = format!("{:.0},{:.0}", place.x, place.y);
+                report.mistakes.push(format!("{title} {what} at {place}"));
+            };
+            if name.trim().is_empty() {
+                wrong("has no name");
+            }
+            if node.is_disabled() || is_chosen(node) {
+                continue;
+            }
+            let Some(at) = middle(node) else {
+                wrong("has no place");
+                continue;
+            };
+            if at.x < 0.0 || at.x > stage.size.x || at.y < 0.0 || at.y > stage.size.y {
+                wrong("cannot be reached");
+                continue;
+            }
+            self.start(stage, path);
+            // The pointer changes how things look, which is not an effect.
+            stage.frame(vec![Event::PointerMoved(at)]);
+            let before = stage.idle().1;
+            let (did, mut after) = stage.click(at);
+            let value = |tree: &Tree| {
+                let node = tree.iter().find(|(other, _)| other == id);
+                node.and_then(|(_, n)| n.value().map(str::to_owned))
+            };
+            if is_field(node) {
+                let typed = stage.frame(vec![Event::Text("7".into())]).0;
+                after = stage.idle().1;
+                // A password is not told to screen readers, so its field looks empty.
+                let hidden = matches!(&stage.panel, Some(Panel::SignIn { password, .. }) if !password.is_empty());
+                if typed.is_empty() && !hidden && value(&before) == value(&after) {
+                    wrong("does not take text");
+                }
+            } else if did.is_empty() && before == after {
+                wrong("does nothing");
+            }
+            report.tested.push(title);
+            // Each section of the settings has a scene of its own.
+            let section = SECTIONS.iter().any(|(_, _, section)| *section == name);
+            let opened =
+                did.is_empty() && !section && !is_field(node) && node.role() != Role::ColorWell;
+            let more = after
+                .iter()
+                .any(|(id, n)| is_control(n) && !known.contains(id));
+            if opened && more && path.len() < 2 {
+                let path = [path, &[*id]].concat();
+                self.run(stage, &path, known, report);
+            }
+        }
+    }
+}
+
+fn sign() -> Sign {
+    Sign {
+        rule: "test",
+        points: 5,
+        text: "A reason".into(),
+    }
+}
+
+/// Fills the profile, so that every list has something in it.
+fn fill(engine: &Engine) {
+    let url = |path: &str| Url::parse(&format!("https://example.com/{path}")).unwrap();
+    engine.with_profile(|p| {
+        for index in 0..4 {
+            p.history
+                .add(&url(&index.to_string()), now() - index * 90_000);
+        }
+        p.visits.insert("example.com".into(), now());
+        for path in ["a", "b", "c"] {
+            crate::bookmarks::add(&mut p.bookmarks, url(path).as_str(), path, now());
+        }
+        let states = [
+            State::Saved,
+            State::Held,
+            State::Failed("Cancelled.".into()),
+        ];
+        p.downloads = states
+            .into_iter()
+            .enumerate()
+            .map(|(id, state)| {
+                let mut record = Record::new(id, &url("file.pdf"), now());
+                (record.size, record.state) = (5_000, state);
+                record
+            })
+            .collect();
+        // Not usual values, so that everything can be put back.
+        p.settings.text_size = 110;
+        p.settings.bookmarks_bar = true;
+        p.settings.link_cleaner = false;
+        p.settings.search = "https://example.com/?q=%s".into();
+        p.settings
+            .shortcuts
+            .insert("reload".into(), "F5".to_owned());
+        p.settings.developer = true;
+    });
+}
+
+/// Fills the developer tools, whose own buttons empty them.
+fn talk(engine: &Engine, webview: &WebView) {
+    engine.with_diagnostics(|d| {
+        d.messages.clear();
+        d.requests.clear();
+        d.message(webview.id(), ConsoleLogLevel::Error, "broken", false);
+        d.message(webview.id(), ConsoleLogLevel::Log, "fine", false);
+        d.requests.push_back(crate::diagnostics::Request {
+            time: now(),
+            tab: Some(webview.id()),
+            method: "GET".into(),
+            url: "https://example.com/".into(),
+            kind: "Document".into(),
+            headers: vec![("accept".into(), "text/html".into())],
+            redirect: false,
+            note: "",
+        });
+    });
+}
+
+/// Panels of Aegis that need nothing from a page.
+fn panels<'a>(engine: &'a Engine, webview: &'a WebView) -> Vec<(&'static str, PanelMaker<'a>)> {
+    let url = Url::parse("https://example.com/file.pdf").unwrap();
+    let cell = engine.cell().clone();
+    let another = Cell::parse("standard+Another").unwrap();
+    let warning = {
+        let url = url.clone();
+        move |level, open, sure| Panel::Guard {
+            warning: Warning {
+                webview: webview.clone(),
+                url: url.clone(),
+                signs: vec![sign()],
+                level,
+                open,
+                form: false,
+            },
+            sure,
+        }
+    };
+    let (warning_2, warning_3) = (warning.clone(), warning.clone());
+    let (offer, xray, hand) = (url.clone(), url.clone(), url);
+    let targets = vec![another.clone(), cell];
+    let entries: Vec<_> = engine.with_profile(|p| p.audit.entries().to_vec());
+    vec![
+        (
+            "commands",
+            Box::new(|| Panel::Palette {
+                query: String::new(),
+            }),
+        ),
+        ("posture", Box::new(|| Panel::Posture)),
+        ("about", Box::new(|| Panel::About)),
+        ("clearing", Box::new(|| Panel::Clear(Clear::default()))),
+        (
+            "x-ray",
+            Box::new(move || Panel::Xray {
+                url: xray.clone(),
+                result: Some(Ok(Vec::new())),
+            }),
+        ),
+        (
+            "sweeper",
+            Box::new(|| Panel::Sweep {
+                sites: vec!["old.example".into()],
+            }),
+        ),
+        (
+            "download",
+            Box::new(move || Panel::Offer {
+                url: offer.clone(),
+                signs: vec![sign()],
+            }),
+        ),
+        (
+            "caution",
+            Box::new(move || warning(Level::Caution, true, false)),
+        ),
+        (
+            "blocked page",
+            Box::new(move || warning_2(Level::Block, false, false)),
+        ),
+        (
+            "blocked page, second step",
+            Box::new(move || warning_3(Level::Block, false, true)),
+        ),
+        (
+            "clipboard",
+            Box::new(|| Panel::Command {
+                origin: "https://example.com".into(),
+                text: "powershell".into(),
+                sign: sign(),
+            }),
+        ),
+        (
+            "ledger",
+            Box::new(|| {
+                let reason = Reason {
+                    rule: "test".into(),
+                    text: "A reason".into(),
+                    time: now(),
+                };
+                let raised = Site {
+                    reasons: vec![reason],
+                    ..Site::default()
+                };
+                let quiet = Site {
+                    quiet: true,
+                    ..Site::default()
+                };
+                let sites = vec![
+                    ("example.com".into(), raised),
+                    ("example.org".into(), quiet),
+                ];
+                Panel::Trust {
+                    site: "example.com".into(),
+                    signs: vec![sign()],
+                    sites,
+                }
+            }),
+        ),
+        (
+            "handing over",
+            Box::new(move || Panel::HandOff {
+                url: hand.clone(),
+                targets: targets.clone(),
+            }),
+        ),
+        (
+            "Cells",
+            Box::new(move || Panel::Cells {
+                named: vec![another.clone()],
+                name: "New".into(),
+            }),
+        ),
+        (
+            "audit log",
+            Box::new(move || Panel::Audit {
+                check: Ok(()),
+                newest: entries.clone(),
+                total: 1,
+            }),
+        ),
+        (
+            "damaged audit log",
+            Box::new(|| Panel::Audit {
+                check: Err("Entry 3 was changed.".into()),
+                newest: Vec::new(),
+                total: 1,
+            }),
+        ),
+        (
+            "updates",
+            Box::new(|| Panel::Updates {
+                result: Some(Ok(None)),
+                loading: false,
+            }),
+        ),
+        (
+            "restoring",
+            Box::new(|| Panel::Restore {
+                settings: Box::default(),
+                bookmarks: Vec::new(),
+                changes: vec!["HTTPS only off".into()],
+            }),
+        ),
+        (
+            "asking first",
+            Box::new(|| Panel::Confirm {
+                title: "Sure?".into(),
+                text: "This cannot be undone.".into(),
+                yes: "Yes",
+                does: None,
+            }),
+        ),
+    ]
+}
+
+type PanelMaker<'a> = Box<dyn Fn() -> Panel + 'a>;
+
+/// Uses every control in a window of this width. `webview` shows a site. The controls
+/// that the site asked for, and its request to sign in, are answered along the way.
+pub fn check_controls(
+    engine: &Engine,
+    webview: &WebView,
+    asked: Vec<EmbedderControl>,
+    sign_in: Option<AuthenticationRequest>,
+    width: f32,
+) -> Report {
+    fill(engine);
+    let ctx = egui::Context::default();
+    theme::load(&ctx);
+    // Takes the fonts over, before the memory is emptied for the first control.
+    let _ = ctx.run_ui(RawInput::default(), |_| {});
+    ctx.enable_accesskit();
+    let mut applied = engine.with_profile(|p| p.settings.clone());
+    applied.https_only = !applied.https_only;
+    let empty = engine.open(super::blank(), 1.0);
+    let mut stage = Stage {
+        engine,
+        ctx,
+        time: 1.0,
+        // High enough that nothing has to be scrolled into view.
+        size: vec2(width, 6000.0),
+        applied,
+        tabs: vec![
+            Tab::new(webview.clone(), None),
+            Tab::new(empty, Some(Page::Start)),
+        ],
+        active: 0,
+        address: String::new(),
+        editing: false,
+        page_has_keys: false,
+        panel: None,
+        pages: Pages::default(),
+        dock: false,
+        find: None,
+        menu: None,
+        suggestions: Suggestions {
+            found: Vec::new(),
+            picked: None,
+            below: Rect::NOTHING,
+        },
+        notices: VecDeque::from([(now(), "A notice".to_owned())]),
+        shown_downloads: vec![0, 1, 2],
+    };
+    let clean = |stage: &mut Stage| {
+        talk(engine, webview);
+        stage.active = 0;
+        stage.address = "https://example.com/".into();
+        stage.editing = false;
+        stage.panel = None;
+        stage.pages = Pages::default();
+        stage.dock = false;
+        stage.find = None;
+        stage.menu = None;
+        stage.suggestions.found.clear();
+    };
+    let on_page = |page: Page| {
+        move |stage: &mut Stage| {
+            clean(stage);
+            stage.active = 1;
+            stage.tabs[1].own = Some(page);
+        }
+    };
+    let cell = engine.cell().clone();
+    let mut scenes = vec![Scene {
+        name: "window".into(),
+        set: Box::new(clean),
+    }];
+    for page in [Page::Start, Page::History, Page::Bookmarks, Page::Downloads] {
+        if page.is_for(&cell) {
+            scenes.push(Scene {
+                name: format!("{page:?}"),
+                set: Box::new(on_page(page)),
+            });
+        }
+    }
+    for (section, _, name) in SECTIONS {
+        scenes.push(Scene {
+            name: format!("Settings, {name}"),
+            set: Box::new(move |stage| {
+                on_page(Page::Settings)(stage);
+                stage.pages.section = section;
+                stage.pages.sites = Some(vec![("example.com".into(), "cookies".into(), None)]);
+                let another = Cell::parse("standard+Another").unwrap();
+                stage.pages.cells = Some(vec![another]);
+            }),
+        });
+    }
+    if !engine.preset().is_banking() {
+        for (part, name) in PARTS {
+            scenes.push(Scene {
+                name: format!("Developer tools, {name}"),
+                set: Box::new(move |stage| {
+                    clean(stage);
+                    stage.dock = true;
+                    stage.pages.dock.show(part);
+                }),
+            });
+        }
+    }
+    scenes.push(Scene {
+        name: "find".into(),
+        set: Box::new(move |stage| {
+            clean(stage);
+            stage.find = Some(Find {
+                words: "a".into(),
+                focus: false,
+                current: 1,
+                count: 2,
+            });
+        }),
+    });
+    if cell.keeps_data() {
+        scenes.push(Scene {
+            name: "suggestions".into(),
+            set: Box::new(move |stage| {
+                clean(stage);
+                stage.editing = true;
+                stage.suggestions.found =
+                    engine.with_profile(|p| suggest("exam", &p.history, &p.bookmarks, 6));
+            }),
+        });
+    }
+    for (name, make) in panels(engine, webview) {
+        scenes.push(Scene {
+            name: format!("panel, {name}"),
+            set: Box::new(move |stage| {
+                clean(stage);
+                stage.panel = Some(make());
+            }),
+        });
+    }
+    // What a page asks for cannot be asked twice, so it is lent out and taken back.
+    let origin = "https://example.com".to_owned();
+    let mut lent: Vec<(String, Option<Panel>, Option<Menu>)> = Vec::new();
+    for control in asked {
+        let origin = origin.clone();
+        lent.push(match control {
+            EmbedderControl::ContextMenu(control) => {
+                let at = Pos2::new(20.0, 400.0);
+                ("page menu".into(), None, Some(Menu { control, at }))
+            }
+            EmbedderControl::SimpleDialog(dialog) => {
+                let panel = Panel::Dialog { origin, dialog };
+                ("dialog of a page".into(), Some(panel), None)
+            }
+            EmbedderControl::SelectElement(select) => (
+                "list of a page".into(),
+                Some(Panel::Select { select }),
+                None,
+            ),
+            EmbedderControl::ColorPicker(picker) => {
+                let color = [1, 2, 3];
+                let panel = Panel::Color {
+                    origin,
+                    picker,
+                    color,
+                };
+                ("color of a page".into(), Some(panel), None)
+            }
+            _ => continue,
+        });
+    }
+    if let Some(request) = sign_in {
+        let panel = Panel::SignIn {
+            request,
+            user: String::new(),
+            password: String::new(),
+            signs: vec![sign()],
+        };
+        lent.push(("sign-in".into(), Some(panel), None));
+    }
+    for (name, panel, menu) in lent {
+        let own = (panel.is_some(), menu.is_some());
+        let kept = RefCell::new((panel, menu));
+        scenes.push(Scene {
+            name,
+            set: Box::new(move |stage| {
+                let mut kept = kept.borrow_mut();
+                let (panel, menu) = &mut *kept;
+                let (panel, menu) = (
+                    panel
+                        .take()
+                        .or_else(|| stage.panel.take().filter(|_| own.0)),
+                    menu.take().or_else(|| stage.menu.take().filter(|_| own.1)),
+                );
+                clean(stage);
+                (stage.panel, stage.menu) = (panel, menu);
+            }),
+        });
+    }
+    let mut report = Report::default();
+    // The bars around the page are the same everywhere, so they are used once.
+    let mut bars = HashSet::new();
+    for scene in scenes {
+        let mut known = bars.clone();
+        scene.run(&mut stage, &[], &mut known, &mut report);
+        if scene.name == "window" {
+            bars = known;
+        }
+    }
+    report
+}

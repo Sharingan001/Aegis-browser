@@ -10,7 +10,9 @@ use egui::{
 use url::Url;
 
 use super::dock::Dock;
-use super::view::{CELL_COLORS, View, bytes, icon_button, primary, tick, white};
+use super::view::{
+    CELL_COLORS, View, bytes, called, icon_button, option, pick, primary, tick, white,
+};
 use super::{Do, Page, Panel, ago, shorten};
 use crate::cell::{self, Cell, Kind};
 use crate::downloads::State;
@@ -28,7 +30,7 @@ use crate::update;
 /// What the pages remember while the window is open.
 #[derive(Default)]
 pub(super) struct Pages {
-    section: Section,
+    pub section: Section,
     search: String,
     /// Ctrl+F leads to the page's own search.
     pub focus_search: bool,
@@ -68,7 +70,7 @@ enum Row {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Section {
+pub(super) enum Section {
     #[default]
     General,
     Appearance,
@@ -83,7 +85,7 @@ enum Section {
     About,
 }
 
-const SECTIONS: [(Section, char, &str); 11] = [
+pub(super) const SECTIONS: [(Section, char, &str); 11] = [
     (Section::General, icon::SETTINGS, "General"),
     (Section::Appearance, icon::LOOK, "Appearance"),
     (Section::Privacy, icon::SHIELD, "Privacy and security"),
@@ -249,7 +251,7 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, all: &[(T, &str)]) 
     let backwards = ui.layout().prefer_right_to_left();
     ui.spacing_mut().item_spacing.x = 4.0;
     let mut add = |(choice, name): &(T, &str)| {
-        ui.selectable_value(value, *choice, *name);
+        pick(ui, value, *choice, name);
     };
     if backwards {
         all.iter().rev().for_each(&mut add);
@@ -261,19 +263,20 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, all: &[(T, &str)]) 
 /// A list to choose from. A value that is not in it is shown as it is.
 fn list<T: PartialEq + Clone>(
     ui: &mut Ui,
-    id: &str,
+    name: &str,
     value: &mut T,
     all: &[(T, String)],
     other: &str,
 ) {
     let shown = all.iter().find(|(choice, _)| choice == value);
-    ComboBox::from_id_salt(id)
+    let list = ComboBox::from_id_salt(name)
         .selected_text(shown.map_or(other, |(_, name)| name.as_str()))
         .show_ui(ui, |ui| {
             for (choice, name) in all {
-                ui.selectable_value(value, choice.clone(), name);
+                pick(ui, value, choice.clone(), name);
             }
         });
+    called(list.response, name);
 }
 
 fn numbers(all: &[u32], name: impl Fn(u32) -> String) -> Vec<(u32, String)> {
@@ -383,9 +386,10 @@ impl View<'_> {
             });
         } else {
             let now = SECTIONS.iter().find(|(s, ..)| *s == self.pages.section);
-            ComboBox::from_id_salt("section")
+            let list = ComboBox::from_id_salt("section")
                 .selected_text(now.map_or("", |(_, _, name)| name))
                 .show_ui(ui, |ui| self.sections(ui, searching));
+            called(list.response, "Section");
             ui.add_space(6.0);
             self.settings_rows(ui, searching);
         }
@@ -398,7 +402,7 @@ impl View<'_> {
             let row = Button::selectable(on, (theme::icon(sign, 14.0), name))
                 .right_text("")
                 .min_size(vec2(180.0, 0.0));
-            if ui.add(row).clicked() {
+            if option(ui, on, row).clicked() {
                 self.pages.section = section;
                 self.pages.search.clear();
                 self.pages.capturing = None;
@@ -489,6 +493,7 @@ impl View<'_> {
                 .margin(Margin::symmetric(8, 6))
                 .desired_width(ui.available_width().min(260.0)),
         );
+        let field = called(field, id);
         if field.changed() {
             self.pages.typed = Some((id, text.clone()));
             self.pages.typed_error = None;
@@ -522,11 +527,11 @@ impl View<'_> {
                     ];
                     // Without a home page there is nothing to open.
                     let count = if new.home.is_empty() { 2 } else { 3 };
-                    list(ui, "startup", value, &all[..count], "");
+                    list(ui, "When the window opens", value, &all[..count], "");
                 },
             );
             rows.item("Home page", "An address, such as example.com.", |ui| {
-                self.typed(ui, "home", &mut new.home, "None", |text| {
+                self.typed(ui, "Home page", &mut new.home, "None", |text| {
                     let known = crate::engine::parse_address(text, None);
                     match known {
                         _ if text.is_empty() => Ok(()),
@@ -559,17 +564,24 @@ impl View<'_> {
                     if known || value.is_empty() {
                         all.push((custom.into(), "Another one...".into()));
                     }
-                    list(ui, "search engine", value, &all, "Another one");
+                    list(ui, "Search engine", value, &all, "Another one");
                 },
             );
             if !known && !new.search.is_empty() {
                 let about = "An https address in which %s stands for your words.";
                 rows.item("Address of the search engine", about, |ui| {
-                    self.typed(ui, "search", &mut new.search, custom, |text| {
-                        crate::settings::search_url(text, "a").map(drop).ok_or(
-                            "It has to start with https:// and contain %s after the site.".into(),
-                        )
-                    });
+                    self.typed(
+                        ui,
+                        "Address of the search engine",
+                        &mut new.search,
+                        custom,
+                        |text| {
+                            crate::settings::search_url(text, "a").map(drop).ok_or(
+                                "It has to start with https:// and contain %s after the site."
+                                    .into(),
+                            )
+                        },
+                    );
                 });
             }
         }
@@ -597,7 +609,7 @@ impl View<'_> {
                 for (name, theme, accent, density) in LOOKS.into_iter().rev() {
                     let look = (theme, ACCENTS[accent].1, density);
                     let on = (new.theme, new.accent, new.density) == look;
-                    if ui.selectable_label(on, name).clicked() {
+                    if option(ui, on, Button::selectable(on, name)).clicked() {
                         (new.theme, new.accent, new.density) = look;
                     }
                 }
@@ -624,7 +636,7 @@ impl View<'_> {
             &usual.accent,
             |ui, value| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.color_edit_button_srgb(value)
+                called(ui.color_edit_button_srgb(value), "Another color")
                     .on_hover_text("Another color");
                 for (name, color) in ACCENTS.iter().rev() {
                     let [r, g, b] = *color;
@@ -655,7 +667,7 @@ impl View<'_> {
             |ui, value| {
                 let all = numbers(&[80, 90, 100, 110, 125, 150], |n| format!("{n}%"));
                 let other = format!("{value}%");
-                list(ui, "text size", value, &all, &other);
+                list(ui, "Text size", value, &all, &other);
             },
         );
         rows.choice(
@@ -716,7 +728,7 @@ impl View<'_> {
                     format!("{n}%")
                 });
                 let other = format!("{value}%");
-                list(ui, "page zoom", value, &all, &other);
+                list(ui, "Zoom of new tabs", value, &all, &other);
             },
         );
         rows.switch(
@@ -799,7 +811,7 @@ impl View<'_> {
                         n => format!("{n} days"),
                     });
                     let other = format!("{value} days");
-                    list(ui, "history days", value, &all, &other);
+                    list(ui, "Forget history after", value, &all, &other);
                 },
             );
             rows.switch(
@@ -816,7 +828,8 @@ impl View<'_> {
                 &mut new.sweep_after_days,
                 &usual.sweep_after_days,
                 |ui, value| {
-                    ui.add(egui::DragValue::new(value).range(1..=365).suffix(" days"));
+                    let days = egui::DragValue::new(value).range(1..=365).suffix(" days");
+                    called(ui.add(days), "A site is old after");
                 },
             );
             rows.item(
@@ -824,7 +837,13 @@ impl View<'_> {
                 "Separated by spaces, such as example.com example.org.",
                 |ui| {
                     let mut text = new.sweep_keep.join(" ");
-                    self.typed(ui, "sweep keep", &mut text, "None", |_| Ok(()));
+                    self.typed(
+                        ui,
+                        "Sites the Sweeper leaves alone",
+                        &mut text,
+                        "None",
+                        |_| Ok(()),
+                    );
                     new.sweep_keep = text.split_whitespace().map(str::to_lowercase).collect();
                 },
             );
@@ -846,7 +865,7 @@ impl View<'_> {
                         .iter()
                         .map(|(name, url)| ((*url).to_owned(), (*name).to_owned()))
                         .collect();
-                    list(ui, "dns", value, &all, "Another one");
+                    list(ui, "DNS server", value, &all, "Another one");
                 },
             );
             let about = if known {
@@ -855,9 +874,13 @@ impl View<'_> {
                 "It has to contain a number instead of a name."
             };
             rows.item("Address of the DNS server", about, |ui| {
-                self.typed(ui, "dns", &mut new.dns_resolver, "", |text| {
-                    relay::resolver(text).map(drop).map_err(|e| e.to_string())
-                });
+                self.typed(
+                    ui,
+                    "Address of the DNS server",
+                    &mut new.dns_resolver,
+                    "",
+                    |text| relay::resolver(text).map(drop).map_err(|e| e.to_string()),
+                );
             });
         }
         rows.item(
@@ -881,16 +904,22 @@ impl View<'_> {
             "Parameters Link Cleaner keeps",
             "Site and name, separated by spaces, such as example.com:ref.",
             |ui| {
-                self.typed(ui, "keep", &mut after, "None", |text| {
-                    let fine = |part: &str| {
-                        part.split_once(':')
-                            .is_some_and(|(site, name)| site.contains('.') && !name.is_empty())
-                    };
-                    match text.split_whitespace().all(fine) {
-                        true => Ok(()),
-                        false => Err("Write each one like example.com:ref.".into()),
-                    }
-                });
+                self.typed(
+                    ui,
+                    "Parameters Link Cleaner keeps",
+                    &mut after,
+                    "None",
+                    |text| {
+                        let fine = |part: &str| {
+                            part.split_once(':')
+                                .is_some_and(|(site, name)| site.contains('.') && !name.is_empty())
+                        };
+                        match text.split_whitespace().all(fine) {
+                            true => Ok(()),
+                            false => Err("Write each one like example.com:ref.".into()),
+                        }
+                    },
+                );
             },
         );
         if after != before {
@@ -1004,7 +1033,7 @@ impl View<'_> {
                         let button = Button::new(white(name))
                             .fill(*color)
                             .stroke(egui::Stroke::new(2.0_f32, edge));
-                        if ui.add(button).clicked() {
+                        if option(ui, on, button).clicked() {
                             new.cell_color = index;
                         }
                     }
@@ -1103,7 +1132,7 @@ impl View<'_> {
                     n => format!("{n} seconds"),
                 });
                 let other = format!("{value} seconds");
-                list(ui, "notices", value, &all, &other);
+                list(ui, "Hide a notice after", value, &all, &other);
             },
         );
         rows.item(
@@ -1292,15 +1321,19 @@ impl View<'_> {
                 (Span::Week, "Last 7 days".to_owned()),
                 (Span::Month, "Last 30 days".to_owned()),
             ];
+            // A list does not move to the next line by itself.
+            if ui.available_size_before_wrap().x < 280.0 {
+                ui.end_row();
+            }
             ui.spacing_mut().combo_width = 130.0;
-            list(ui, "span", &mut page.filter.span, &spans, "");
+            list(ui, "Time", &mut page.filter.span, &spans, "");
             let sorts = [
                 (Sort::Newest, "Newest first".to_owned()),
                 (Sort::Oldest, "Oldest first".to_owned()),
                 (Sort::Title, "By title".to_owned()),
                 (Sort::MostVisited, "Most visited".to_owned()),
             ];
-            list(ui, "sort", &mut page.filter.sort, &sorts, "");
+            list(ui, "Order", &mut page.filter.sort, &sorts, "");
             let some = !page.found.is_empty();
             if ui.add_enabled(some, Button::new("Export...")).clicked() {
                 actions.push(Do::ExportHistory(page.found.clone()));

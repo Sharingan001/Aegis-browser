@@ -44,6 +44,7 @@ use crate::update::Update;
 use crate::xray::Finding;
 
 mod act;
+mod controls;
 mod dock;
 mod input;
 mod pages;
@@ -51,6 +52,7 @@ mod panels;
 mod view;
 
 use act::{blank, start};
+pub use controls::{Report, check_controls};
 use pages::Pages;
 use view::View;
 
@@ -1381,7 +1383,7 @@ impl Browser {
             panel: &mut self.panel,
             pages: &mut self.pages,
             find: &mut self.find,
-            menu: &mut self.menu,
+            menu: &self.menu,
             tooltip: self.tooltip.as_ref().map(|(_, text)| text.as_str()),
             suggestions: &mut self.suggestions,
             notice: self.notice.as_ref().map(|(_, text)| text.as_str()),

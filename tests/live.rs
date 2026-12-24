@@ -27,6 +27,7 @@ use aegis::linkguard::Level;
 use aegis::profile::{Profile, now};
 use aegis::settings::Settings;
 use aegis::update::{Source, Update};
+use aegis::window::check_controls;
 use aegis::xray::Finding;
 use arti_client::config::{TorClientConfigBuilder, dir::FallbackDir};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -38,7 +39,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use servo::{
     AuthenticationRequest, ClipboardAction, DevicePoint, EmbedderControl, EventLoopWaker,
     InputEvent, JSValue, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent,
-    SoftwareRenderingContext, WebView,
+    MouseMoveEvent, SoftwareRenderingContext, WebView,
 };
 use url::Url;
 
@@ -170,6 +171,18 @@ const SCENARIOS: &[Scenario] = &[
     ("browsing_data_can_be_cleared", browsing_data_can_be_cleared),
     ("downloads_can_be_cancelled", downloads_can_be_cancelled),
     ("pages_have_menus_and_icons", pages_have_menus_and_icons),
+    ("no_dead_controls_in_standard", |dir| {
+        no_dead_controls("standard", 1000.0, dir)
+    }),
+    ("no_dead_controls_in_a_small_window", |dir| {
+        no_dead_controls("standard+Work", 480.0, dir)
+    }),
+    ("no_dead_controls_in_banking", |dir| {
+        no_dead_controls("banking", 1000.0, dir)
+    }),
+    ("no_dead_controls_in_disposable_cells", |dir| {
+        no_dead_controls("standard~", 1000.0, dir)
+    }),
 ];
 
 /// Uses the real Tor network, so it runs only when named:
@@ -587,6 +600,8 @@ impl Browser {
                 Event::SignIn(_, request) => self.sign_ins.push(request),
                 Event::Found(_, current, count) => self.found.push((current, count)),
                 Event::Inspected(_, found) => self.inspected.push(*found),
+                // The place where an input method would write is nothing to answer.
+                Event::Control(_, EmbedderControl::InputMethod(_)) => {}
                 Event::Control(_, control) => self.controls.push(control),
                 Event::Icon(_) => self.icons += 1,
                 _ => {}
@@ -2548,4 +2563,78 @@ fn pages_have_menus_and_icons(dir: &Path) {
     };
     let link = menu.element_info().link_url.clone();
     assert_eq!(link, Some(server.url("127.0.0.1", "/there")));
+}
+
+/// Draws the whole interface and uses every control in it, also those a page asks for.
+fn no_dead_controls(id: &str, width: f32, dir: &Path) {
+    let server = Server::listen(|mut stream: TcpStream, seen| {
+        let request = read_request(&mut stream);
+        let answer = if request.starts_with("GET /locked") {
+            b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+        } else {
+            page(
+                "Set-Cookie: sid=1\r\n",
+                "<title>ready</title><style>*{margin:0}input,select,a{display:block;width:400px;height:60px}</style>
+                <input type=color id=c><select id=s><option>One<option>Two</select><a href=/there><img src=/x.png width=300 height=60></a>",
+            )
+        };
+        seen.lock().unwrap().push(request);
+        let _ = stream.write_all(&answer);
+    });
+    let mut b = Browser::start(id, dir);
+    let mut asked = Vec::new();
+    // Each in a tab of its own, because a page asks for one thing at a time.
+    let mut tabs = Vec::new();
+    for (button, y) in [
+        (Some(MouseButton::Primary), 30.0),
+        (Some(MouseButton::Primary), 90.0),
+        (Some(MouseButton::Secondary), 150.0),
+        (None, 0.0),
+    ] {
+        let tab = b.engine.open(server.url("127.0.0.1", "/"), 1.0);
+        b.tab.hide();
+        tabs.push(std::mem::replace(&mut b.tab, tab));
+        b.tab.show();
+        b.tab.set_focused(true);
+        b.wait_title("ready");
+        if button.is_none() {
+            b.tab
+                .evaluate_javascript("setTimeout(() => prompt('Name?', 'x'))", |_| {});
+        }
+        // The engine finds what is under the pointer only once it has drawn it, and
+        // closes some lists when they get the focus. So the click is repeated.
+        let mut next = Instant::now();
+        b.wait(&format!("the control at {y}"), |b| {
+            if let Some(button) = button.filter(|_| next <= Instant::now()) {
+                next = Instant::now() + Duration::from_millis(400);
+                b.tab.paint();
+                let at = DevicePoint::new(100.0, y);
+                b.tab
+                    .notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(at.into())));
+                for action in [MouseButtonAction::Down, MouseButtonAction::Up] {
+                    let click = MouseButtonEvent::new(action, button, at.into());
+                    b.tab.notify_input_event(InputEvent::MouseButton(click));
+                }
+            }
+            !b.controls.is_empty()
+        });
+        asked.append(&mut b.controls);
+    }
+    let locked = server.url("127.0.0.1", "/locked");
+    tabs.push(b.engine.open(locked, 1.0));
+    b.wait("the sign-in", |b| !b.sign_ins.is_empty());
+    let sign_in = b.sign_ins.pop();
+    let shown = tabs.swap_remove(1);
+    let count = asked.len();
+    let report = check_controls(&b.engine, &shown, asked, sign_in, width);
+    drop((shown, tabs));
+    println!("{}", report.tested.join("\n"));
+    println!("{} controls used, {count} from pages", report.tested.len());
+    assert!(
+        report.mistakes.is_empty(),
+        "{} mistakes:\n{}",
+        report.mistakes.len(),
+        report.mistakes.join("\n")
+    );
+    assert!(report.tested.len() > 150);
 }

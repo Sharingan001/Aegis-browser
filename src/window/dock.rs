@@ -7,7 +7,7 @@ use egui::{Align, Button, Key as EguiKey, Layout, RichText, ScrollArea, TextEdit
 use servo::{ConsoleLogLevel, WebView};
 
 use super::pages::memory;
-use super::view::{View, icon_button, tick};
+use super::view::{View, icon_button, option, pick, tick};
 use super::{Do, shorten};
 use crate::diagnostics::{CookieInfo, Inspection, redacted_url};
 use crate::engine::site_of;
@@ -35,8 +35,14 @@ pub(super) struct Dock {
     pub profiler: bool,
 }
 
+impl Dock {
+    pub fn show(&mut self, part: Part) {
+        self.part = part;
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Part {
+pub(super) enum Part {
     #[default]
     Console,
     Requests,
@@ -45,7 +51,7 @@ enum Part {
     System,
 }
 
-const PARTS: [(Part, &str); 5] = [
+pub(super) const PARTS: [(Part, &str); 5] = [
     (Part::Console, "Console"),
     (Part::Requests, "Requests"),
     (Part::Storage, "Storage"),
@@ -72,7 +78,7 @@ impl View<'_> {
         ui.horizontal(|ui| {
             for (part, name) in PARTS {
                 let now = &mut self.pages.dock.part;
-                if ui.selectable_value(now, part, name).clicked() {
+                if pick(ui, now, part, name).clicked() {
                     self.actions.push(Do::Inspect);
                     self.pages.dock.cookies = None;
                 }
@@ -116,11 +122,46 @@ impl View<'_> {
                     .with_diagnostics(|d| d.messages.retain(|m| m.tab != id));
             }
         });
-        let input = 34.0;
+        // Laid out first, so that it stays in reach however high the list is.
+        let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 4));
+        egui::Panel::bottom("console input")
+            .frame(frame)
+            .show_separator_line(false)
+            .show_inside(ui, |ui| {
+                if !state.warned {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("A script you paste here can act as you on this site. Never paste one that somebody sent you.")
+                                .color(colors().warning),
+                        );
+                        if ui.button("I understand").clicked() {
+                            state.warned = true;
+                        }
+                    });
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let some = !state.script.trim().is_empty();
+                        let run = ui.add_enabled(some, Button::new("Run")).clicked();
+                        let field = ui.add(
+                            TextEdit::singleline(&mut state.script)
+                                .code_editor()
+                                .hint_text("A script to run in this page")
+                                .desired_width(f32::INFINITY),
+                        );
+                        let entered =
+                            field.lost_focus() && ui.input(|i| i.key_pressed(EguiKey::Enter));
+                        if (run || entered) && some {
+                            actions.push(Do::Script(std::mem::take(&mut state.script)));
+                            field.request_focus();
+                        }
+                    });
+                });
+            });
         let filter = state.filter.to_lowercase();
         ScrollArea::vertical()
             .id_salt("console")
-            .max_height((ui.available_height() - input).max(20.0))
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
@@ -151,34 +192,6 @@ impl View<'_> {
                     }
                 });
             });
-        if !state.warned {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("A script you paste here can act as you on this site. Never paste one that somebody sent you.")
-                        .color(colors().warning),
-                );
-                if ui.button("I understand").clicked() {
-                    state.warned = true;
-                }
-            });
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let run = ui.button("Run").clicked();
-                let field = ui.add(
-                    TextEdit::singleline(&mut state.script)
-                        .code_editor()
-                        .hint_text("A script to run in this page")
-                        .desired_width(f32::INFINITY),
-                );
-                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(EguiKey::Enter));
-                if (run || entered) && !state.script.trim().is_empty() {
-                    actions.push(Do::Script(std::mem::take(&mut state.script)));
-                    field.request_focus();
-                }
-            });
-        });
     }
 
     fn requests(&mut self, ui: &mut Ui, site: Option<&WebView>) {
@@ -239,7 +252,7 @@ impl View<'_> {
                             .right_text(RichText::new(about).small().color(color))
                             .truncate()
                             .min_size(vec2(ui.available_width(), 0.0));
-                        if ui.add(row).clicked() {
+                        if option(ui, on, row).clicked() {
                             state.open = (!on).then_some(index);
                         }
                         if on {

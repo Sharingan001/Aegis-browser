@@ -34,6 +34,9 @@ fn is_site(url: &Url) -> bool {
 impl Browser {
     pub(super) fn act(&mut self, action: Do) {
         self.window.request_redraw();
+        if !matches!(action, Do::Menu(_)) {
+            self.menu = None;
+        }
         match action {
             Do::Run(action) => self.run_command(action),
             Do::Go(text) => self.go(&text),

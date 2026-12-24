@@ -48,7 +48,7 @@ pub(super) struct View<'a> {
     pub panel: &'a mut Option<Panel>,
     pub pages: &'a mut Pages,
     pub find: &'a mut Option<Find>,
-    pub menu: &'a mut Option<Menu>,
+    pub menu: &'a Option<Menu>,
     pub tooltip: Option<&'a str>,
     pub suggestions: &'a mut Suggestions,
     pub notice: Option<&'a str>,
@@ -155,6 +155,37 @@ pub(super) fn tick(ui: &mut Ui, on: &mut bool, text: impl Into<String>) -> egui:
         ui.checkbox(on, RichText::new(text).color(c.text))
     })
     .inner
+}
+
+/// Tells a screen reader the name of a field whose label stands beside it.
+pub(super) fn called(field: egui::Response, name: &str) -> egui::Response {
+    field
+        .ctx
+        .accesskit_node_builder(field.id, |node| node.set_label(name));
+    field
+}
+
+/// A button that is one of several choices. Tells a screen reader whether it is chosen.
+pub(super) fn option(ui: &mut Ui, on: bool, button: Button) -> egui::Response {
+    let button = ui.add(button);
+    button
+        .ctx
+        .accesskit_node_builder(button.id, |node| node.set_toggled(on.into()));
+    button
+}
+
+pub(super) fn pick<T: PartialEq>(
+    ui: &mut Ui,
+    value: &mut T,
+    choice: T,
+    name: &str,
+) -> egui::Response {
+    let on = *value == choice;
+    let button = option(ui, on, Button::selectable(on, name));
+    if button.clicked() {
+        *value = choice;
+    }
+    button
 }
 
 /// A line in a menu, with its shortcut.
@@ -285,13 +316,15 @@ impl View<'_> {
                 .frame(row.inner_margin(Margin::symmetric(20, 14)))
                 .show_inside(ui, |ui| {
                     ui.multiply_opacity(shown.max(0.05));
+                    // Without the scroll bar, which would come and go as lines wrap around it.
+                    let width = (ui.available_width() - 12.0).min(860.0);
                     egui::ScrollArea::vertical()
                         .max_height(highest)
                         // Or it keeps the height of its first frame, without the buttons.
                         .min_scrolled_height(highest)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            ui.set_max_width(ui.available_width().min(860.0));
+                            ui.set_max_width(width);
                             self.panel(ui);
                         });
                 });
@@ -753,6 +786,7 @@ impl View<'_> {
                 .vertical_align(Align::Center)
                 .hint_text(hint),
         );
+        let field = called(field, "Address");
         self.suggestions.below = field.rect;
         if field.changed() {
             self.suggestions.look(
@@ -906,7 +940,7 @@ impl View<'_> {
 
     /// The menu of a right click on a page. It is drawn by Aegis, not by the page.
     fn page_menu(&mut self, ui: &mut Ui) {
-        let Some(menu) = &*self.menu else { return };
+        let Some(menu) = self.menu else { return };
         let info = menu.control.element_info();
         let (link, image) = (info.link_url.clone(), info.image_url.clone());
         let (back, forward) = self
@@ -989,12 +1023,7 @@ impl View<'_> {
                 }
             });
         });
-        if let Some(does) = chosen {
-            if !matches!(does, Do::Menu(_)) {
-                *self.menu = None;
-            }
-            self.actions.push(does);
-        }
+        self.actions.extend(chosen);
     }
 
     fn bookmarks_bar(&mut self, ui: &mut Ui) {
@@ -1219,6 +1248,7 @@ impl View<'_> {
         });
         egui::ScrollArea::vertical()
             .max_height(150.0)
+            .min_scrolled_height(150.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for record in &records {
@@ -1230,7 +1260,9 @@ impl View<'_> {
     /// One download with what can be done about it.
     pub fn download_line(&mut self, ui: &mut Ui, record: &Record, in_bar: bool) {
         ui.push_id(("download", record.id), |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // As high as its text, not as the space that is left.
+            let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Min), |ui| {
                 let running = record.state == State::Running;
                 if !running {
                     let (sign, name) = if in_bar {
