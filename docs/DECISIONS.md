@@ -1109,3 +1109,19 @@ a disposable Cell.
 **Cost:** it checks that a control does something, not that it does the right thing. Tests against
 the engine and a look at the real window cover that. File dialogs of Windows are not opened.
 **Tests:** `no_dead_controls_*`.
+
+## D-045 — 2026-12-24 — GitHub compiles changed libraries again
+
+**Problem:** GitHub keeps the built engine, and the workflow gave all files in `vendor/` an old date
+so that Cargo would use it. A change to a library there was therefore never compiled. The first build
+of 0.4.0 had patch 3 (D-043) in its source but not in its engine. `sites_can_ask_for_a_sign_in`
+stopped it, and nothing was published. Release 0.3.0 is not affected: until then, each library had
+stayed as it was when it was added.
+
+**Decision:** `.github/changed-libraries.ps1` notes the Git version of each library beside the build.
+Only a library with exactly that version gets the old date. The note is removed before a changed
+one is compiled and written after everything was, so a build that stops halfway cannot mislead.
+
+**Cost:** a change in `vendor/` makes the build longer, about 11 minutes when it was measured.
+**Alternative:** no kept build, which compiles the whole engine each time.
+**Test:** a small project with the same steps, by hand: old steps ran the old library, new ones did not.

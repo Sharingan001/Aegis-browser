@@ -28,10 +28,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo fmt --check
         working-directory: setup
-      # Cargo rebuilds the engine when these files look newer than the last build.
       - run: |
-          Get-ChildItem vendor -Recurse -File | ForEach-Object { $_.LastWriteTime = '2020-01-01' }
-          "CACHE=servo-2022-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**') }}" >> $env:GITHUB_ENV
+          "CACHE=servo-2022-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', '.github/changed-libraries.ps1') }}" >> $env:GITHUB_ENV
       - uses: actions/cache/restore@v4
         id: cache
         with:
@@ -42,11 +40,13 @@ jobs:
           restore-keys: |
             ${{ env.CACHE }}-
             servo-2022-
+      - run: .github\changed-libraries.ps1
       # GitHub's machines have no graphics driver the engine can use, so it is built
       # with ANGLE, which can draw in software. Releases use Windows' own OpenGL.
       - run: cargo build --release --locked --all-targets --features angle 2>&1 | Tee-Object log.txt
       - run: cargo clippy --release --locked --all-targets --features angle -- -D warnings 2>&1 | Tee-Object log.txt
         id: clippy
+      - run: .github\changed-libraries.ps1 -Built
       # Also after a failure, so that the next run continues where this one stopped.
       - uses: actions/cache/save@v4
         if: always() && steps.cache.outputs.cache-hit != 'true'
@@ -95,8 +95,7 @@ jobs:
           $released = git ls-remote --tags origin "refs/tags/v$version"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($released) { echo "$version is released" } else { "new=$version" >> $env:GITHUB_OUTPUT }
-          Get-ChildItem vendor -Recurse -File | ForEach-Object { $_.LastWriteTime = '2020-01-01' }
-          "CACHE=release-2022-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**') }}" >> $env:GITHUB_ENV
+          "CACHE=release-2022-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', '.github/changed-libraries.ps1') }}" >> $env:GITHUB_ENV
       - uses: actions/cache/restore@v4
         id: cache
         if: steps.version.outputs.new
@@ -109,8 +108,12 @@ jobs:
             ${{ env.CACHE }}-
             release-2022-
             servo-2022-
+      - run: .github\changed-libraries.ps1
+        if: steps.version.outputs.new
       - run: cargo build --release --locked
         id: build
+        if: steps.version.outputs.new
+      - run: .github\changed-libraries.ps1 -Built
         if: steps.version.outputs.new
       - uses: actions/cache/save@v4
         if: always() && steps.version.outputs.new && steps.cache.outputs.cache-hit != 'true'
