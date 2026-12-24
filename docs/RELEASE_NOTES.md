@@ -1,16 +1,12 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
-**New in 0.4.0:**
+**New in 0.5.0:**
 
-- History, bookmarks and a list of downloads, kept on your computer only.
-- One page for all settings: themes, text size, search engine, shortcuts, what is kept, and stricter
-  protection.
-- Right-click menus, finding text in a page, site icons, reopening closed tabs, and going on with the
-  tabs of the last time.
-- Developer tools, off until you turn them on.
-- A new look with the tabs in the title bar, a start page and smooth scrolling.
-
+- Cookies stay with their site. Trackers and other sites inside a page get no cookies and no storage.
+- Sites get fewer cookies when another site sends you there (`SameSite`).
+- Some sign-in and payment fields inside other sites may stop working. If so, add the site under
+  Settings, Privacy and security, "Sites where other sites may use cookies", and reload it.
 Aegis is made by Kavryn and was created by Ishan Munday.
 
 To install, download `aegis-setup.exe` and open it. You need 64-bit Windows 11. Windows 10 may
