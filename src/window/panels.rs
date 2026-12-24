@@ -8,7 +8,7 @@ use super::view::{CELL_COLORS, View, called, pick, primary, tick, white, write_i
 use super::{Do, Panel, ago, file_name, shorten};
 use crate::cell::{Cell, Kind};
 use crate::downloads;
-use crate::engine::site_of;
+use crate::engine::{site_of, sites_in};
 use crate::ledger::Change;
 use crate::linkguard::{FIRST_PASSWORD, Finding as Sign, Level};
 use crate::palette::{self, Action};
@@ -110,6 +110,50 @@ impl View<'_> {
                     actions.push(Do::Dismiss);
                     actions.push(Do::Run(Action::Settings));
                 }
+                buttons(ui, actions, None, "Close");
+            }
+            Panel::Site { url } => {
+                let site = site_of(url).unwrap_or_default();
+                ui.heading(site.as_str());
+                ui.label(match url.scheme() {
+                    "https" => {
+                        "The connection is encrypted: others on the network cannot read or change it. This says nothing about who runs the site."
+                    }
+                    _ if downloads::is_onion(url) => "Tor encrypts the way to this onion service.",
+                    _ if downloads::may_connect(url, true) => "This page comes from this computer.",
+                    _ => {
+                        "The connection is not encrypted: others on the network can read and change what you see and send."
+                    }
+                });
+                ui.add_space(6.0);
+                // Only names that the settings accept.
+                if sites_in(&site) == Ok(vec![site.clone()]) {
+                    let list = &self.settings.cross_site_cookies;
+                    let mut on = list.contains(&site);
+                    let text = format!(
+                        "Let other sites inside pages of {site} use cookies. Try this if a sign-in or payment field does not work, and reload the page."
+                    );
+                    if tick(ui, &mut on, text).changed() {
+                        actions.push(set(&|s| {
+                            s.cross_site_cookies.retain(|s| *s != site);
+                            if on {
+                                s.cross_site_cookies.push(site.clone());
+                            }
+                        }));
+                    }
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let clear = ui.button("Clear cookies and storage");
+                    let clear = clear.on_hover_text("You will be signed out of this site.");
+                    if clear.clicked() {
+                        actions.push(Do::Sweep(vec![site.clone()]));
+                    }
+                    if ui.button("Warning signs").clicked() {
+                        actions.push(Do::Dismiss);
+                        actions.push(Do::Run(Action::Trust));
+                    }
+                });
                 buttons(ui, actions, None, "Close");
             }
             Panel::About => {

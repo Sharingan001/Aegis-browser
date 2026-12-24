@@ -29,6 +29,9 @@ pub type Visits = BTreeMap<String, u64>;
 pub struct LastTab {
     pub url: String,
     pub title: String,
+    /// Opens again after every start, whatever the settings say.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]

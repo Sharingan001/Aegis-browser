@@ -137,6 +137,8 @@ struct Tab {
     /// A tab of the last time, which loads when the user looks at it.
     sleeping: Option<LastTab>,
     icon: Option<egui::TextureHandle>,
+    /// Pinned tabs come before all others.
+    pinned: bool,
 }
 
 impl Tab {
@@ -146,6 +148,7 @@ impl Tab {
             own,
             sleeping: None,
             icon: None,
+            pinned: false,
         }
     }
 
@@ -210,10 +213,10 @@ struct Suggestions {
 }
 
 impl Suggestions {
-    fn look(&mut self, text: &str, engine: &Engine, on: bool) {
+    fn look(&mut self, text: &str, open: &[(String, String)], engine: &Engine, on: bool) {
         self.picked = None;
         self.found = if on {
-            engine.with_profile(|p| suggest(text, &p.history, &p.bookmarks, 6))
+            engine.with_profile(|p| suggest(text, open, &p.history, &p.bookmarks, 6))
         } else {
             Vec::new()
         };
@@ -257,6 +260,10 @@ enum Panel {
         query: String,
     },
     Posture,
+    /// What Aegis knows about the site in front.
+    Site {
+        url: Url,
+    },
     Xray {
         url: Url,
         result: Option<Result<Vec<Finding>, String>>,
@@ -347,6 +354,7 @@ impl Panel {
             self,
             Self::Palette { .. }
                 | Self::Posture
+                | Self::Site { .. }
                 | Self::Xray { .. }
                 | Self::Sweep { .. }
                 | Self::Trust { .. }
@@ -373,6 +381,10 @@ enum Do {
     CloseOthers(usize, usize),
     Duplicate(usize),
     MoveTab(usize, usize),
+    /// Pins a tab, or no longer.
+    Pin(usize),
+    /// Shows the other tab with this address, or opens it here.
+    Switch(String),
     /// Asks whether to download.
     Offer(Url),
     Download(Url),
@@ -628,8 +640,11 @@ impl App {
         let asked = self.first.as_str() != "about:blank";
         let restore = last.restarting || settings.startup == Startup::LastTabs;
         if !asked && restore && !last.tabs.is_empty() {
-            browser.restore_tabs(last.tabs, last.active);
+            browser.restore_tabs(last.tabs);
+            browser.show_tab(last.active);
         } else {
+            let pinned = last.tabs.into_iter().filter(|t| t.pinned);
+            browser.restore_tabs(pinned.collect());
             let at_home = !asked && settings.startup == Startup::Home;
             let home = parse_address(&settings.home, None).filter(|_| at_home);
             let first = home.unwrap_or(self.first.clone());
@@ -857,17 +872,17 @@ impl Browser {
         }
     }
 
-    /// Opens the tabs of the last time. Only the one in front loads now.
-    fn restore_tabs(&mut self, tabs: Vec<LastTab>, active: usize) {
+    /// Adds the tabs of the last time. Each loads when it is shown.
+    fn restore_tabs(&mut self, tabs: Vec<LastTab>) {
         for last in tabs.into_iter().take(MAX_TABS) {
             let view = self
                 .engine()
                 .open(blank(), self.window.scale_factor() as f32);
             let mut tab = Tab::new(view, Some(Page::Start));
+            tab.pinned = last.pinned;
             tab.sleeping = Some(last);
             self.add_tab(tab, true);
         }
-        self.show_tab(active);
     }
 
     /// Adds a page from another window. It takes the place of an unused tab.
@@ -927,7 +942,11 @@ impl Browser {
             let tab = self.tabs.remove(index);
             if let Some(url) = tab.address() {
                 let title = tab.title().unwrap_or_default();
-                self.closed.push(LastTab { url, title });
+                self.closed.push(LastTab {
+                    url,
+                    title,
+                    pinned: false,
+                });
                 if self.closed.len() > MAX_KEPT {
                     self.closed.remove(0);
                 }

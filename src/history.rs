@@ -272,11 +272,15 @@ pub struct Suggestion {
     pub url: String,
     pub title: String,
     pub bookmark: bool,
+    /// It is open in another tab.
+    pub open: bool,
 }
 
-/// Known pages for what was typed, the likeliest first.
+/// Known pages for what was typed, the likeliest first. `open` has the address and title of
+/// the other tabs.
 pub fn suggest(
     text: &str,
+    open: &[(String, String)],
     history: &History,
     bookmarks: &[Bookmark],
     count: usize,
@@ -299,6 +303,7 @@ pub fn suggest(
                     url: visit.url.clone(),
                     title: String::new(),
                     bookmark: false,
+                    open: false,
                 };
                 (begins(&visit.url), known)
             });
@@ -313,12 +318,28 @@ pub fn suggest(
                 url: mark.url.clone(),
                 title: mark.title.clone(),
                 bookmark: true,
+                open: false,
             };
             let entry = points
                 .entry(&mark.url)
                 .or_insert_with(|| (begins(&mark.url), known.clone()));
             entry.0 += 300;
             entry.1 = known;
+        }
+    }
+    for (url, title) in open {
+        if matches(&words, title, url) {
+            let entry = points.entry(url).or_insert_with(|| {
+                let known = Suggestion {
+                    url: url.clone(),
+                    title: title.clone(),
+                    bookmark: false,
+                    open: true,
+                };
+                (begins(url), known)
+            });
+            entry.0 += 300;
+            entry.1.open = true;
         }
     }
     let mut ranked: Vec<_> = points.into_values().collect();
@@ -426,7 +447,10 @@ mod tests {
             title: "Kept".into(),
             time: 0,
         }];
-        let offer = |text: &str| suggest(text, &history, &marks, 5);
+        let tabs = [("https://z.example/".into(), "Zeta tab".into())];
+        let offer = |text: &str| suggest(text, &tabs, &history, &marks, 5);
+        let tab = &offer("zeta")[0];
+        assert!(tab.open && tab.url == "https://z.example/");
         assert_eq!(offer("b.ex")[0].url, "https://b.example/x");
         assert_eq!(offer("beta")[0].url, "https://beta.example/");
         assert!(offer("beta")[0].bookmark && offer("beta").len() == 2);

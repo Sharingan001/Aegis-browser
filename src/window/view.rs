@@ -16,6 +16,7 @@ use super::{Do, Find, Menu, Page, Panel, Suggestions, Tab, shorten};
 use crate::cell::{Cell, Kind};
 use crate::downloads::{self, Record, State};
 use crate::engine::{Engine, site_of};
+use crate::history::Suggestion;
 use crate::palette::{Action, COMMANDS, Scope};
 use crate::preset::{PRESETS, Preset};
 use crate::settings::{SEARCH, Settings};
@@ -226,6 +227,15 @@ pub(super) fn pick<T: PartialEq>(
     button
 }
 
+fn go_to(known: &Suggestion) -> Do {
+    let url = known.url.clone();
+    if known.open {
+        Do::Switch(url)
+    } else {
+        Do::Go(url)
+    }
+}
+
 /// A line in a menu, with its shortcut.
 fn menu_row(ui: &mut Ui, on: bool, text: &str, keys: &str) -> bool {
     let keys = RichText::new(keys).small().color(colors().quiet);
@@ -234,6 +244,9 @@ fn menu_row(ui: &mut Ui, on: bool, text: &str, keys: &str) -> bool {
         .min_size(vec2(ui.available_width(), 0.0));
     ui.add_enabled(on, row).clicked()
 }
+
+/// How wide a pinned tab is.
+const PINNED: f32 = 44.0;
 
 fn tab_id(tab: &Tab) -> Id {
     Id::new(("tab", tab.view.id()))
@@ -480,7 +493,10 @@ impl View<'_> {
                     ui.add_space(10.0);
                 }
                 let space = (ui.available_width() - 40.0).max(0.0);
-                let width = (space / self.tabs.len().max(1) as f32).clamp(88.0, 220.0);
+                let pins = self.tabs.iter().filter(|t| t.pinned).count();
+                let others = (self.tabs.len() - pins).max(1) as f32;
+                let width = (space - PINNED * pins as f32) / others;
+                let width = width.clamp(88.0, 220.0);
                 egui::ScrollArea::horizontal()
                     .max_width(space)
                     .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
@@ -498,7 +514,8 @@ impl View<'_> {
     fn tab_row(&mut self, ui: &mut Ui, width: f32) {
         let ctx = ui.ctx().clone();
         let count = self.tabs.len();
-        let whole = width * count as f32;
+        let pins = self.tabs.iter().filter(|t| t.pinned).count();
+        let whole = PINNED * pins as f32 + width * (count - pins) as f32;
         let id = Id::new("tab row");
         // Right after the start, everything is in its place at once.
         let first = ctx.data(|d| d.get_temp::<f32>(id)).is_none();
@@ -509,7 +526,13 @@ impl View<'_> {
         let mut places = Vec::new();
         for index in 0..count {
             let id = tab_id(&self.tabs[index]);
-            let goal = width * index as f32;
+            // The tabs among which this one can be moved: the first, how many, where, how wide.
+            let (from, among, start, width) = if index < pins {
+                (0, pins, 0.0, PINNED)
+            } else {
+                (pins, count - pins, PINNED * pins as f32, width)
+            };
+            let goal = start + width * (index - from) as f32;
             let (at, wide) = if first { (goal, width) } else { (edge, 0.0) };
             let wide = glide(&ctx, id.with("width"), wide, width);
             let mut x = glide(&ctx, id.with("x"), at, goal);
@@ -519,10 +542,11 @@ impl View<'_> {
                 (ctx.is_being_dragged(id), grab, ctx.pointer_interact_pos())
             {
                 dragged = Some(index);
-                x = (pointer.x - grab - row.min.x).clamp(0.0, (whole - width).max(0.0));
+                let last = start + width * (among - 1) as f32;
+                x = (pointer.x - grab - row.min.x).clamp(start, last);
                 ctx.data_mut(|d| d.insert_temp(id.with("x"), x));
-                let to = ((x + width / 2.0) / width) as usize;
-                if to != index && to < count {
+                let to = from + ((x - start + width / 2.0) / width) as usize;
+                if to != index {
                     self.actions.push(Do::MoveTab(index, to));
                 }
             }
@@ -531,6 +555,7 @@ impl View<'_> {
         }
         // The dragged one comes last, so that it lies above the others.
         for index in (0..count).filter(|i| Some(*i) != dragged).chain(dragged) {
+            let width = if index < pins { PINNED } else { width };
             self.one_tab(ui, index, places[index], width);
         }
     }
@@ -540,7 +565,12 @@ impl View<'_> {
         let c = colors();
         let tab = &self.tabs[index];
         let active = index == self.active;
-        let label = tab_label(tab);
+        let pinned = tab.pinned;
+        let label = if pinned {
+            format!("{}, pinned", tab_label(tab))
+        } else {
+            tab_label(tab)
+        };
         let left = area.min.x;
         let settled = area.width() == width;
         area.min.y += 6.0;
@@ -571,15 +601,20 @@ impl View<'_> {
             ui.painter()
                 .rect_stroke(area, round, edge, StrokeKind::Inside);
         }
-        area.max.x = area.max.x.max(left + width - 2.0);
+        if !pinned {
+            area.max.x = area.max.x.max(left + width - 2.0);
+        }
         let mut inside = area.shrink2(vec2(10.0, 0.0));
         inside.max.x -= 20.0;
-        let mark = egui::Rect::from_center_size(
-            egui::pos2(inside.min.x + 8.0, inside.center().y),
-            vec2(16.0, 16.0),
-        );
+        let middle = if pinned {
+            left + width / 2.0 - 1.0
+        } else {
+            inside.min.x + 8.0
+        };
+        let mark =
+            egui::Rect::from_center_size(egui::pos2(middle, inside.center().y), vec2(16.0, 16.0));
         let color = if active { c.text } else { c.quiet };
-        let middle = Layout::centered_and_justified(Direction::TopDown);
+        let centered = Layout::centered_and_justified(Direction::TopDown);
         let moving = ui.style().animation_time > 0.0;
         if moving && tab.page().is_none() && self.engine.is_loading(&tab.view) {
             let spinner = egui::Spinner::new().color(c.accent);
@@ -590,23 +625,31 @@ impl View<'_> {
                 .image(picture.id(), mark, whole, Color32::WHITE);
         } else {
             let sign = tab.page().map_or(icon::GLOBE, Page::icon);
-            write_in(ui, mark, middle, theme::icon(sign, 12.0).color(color));
+            write_in(ui, mark, centered, theme::icon(sign, 12.0).color(color));
         }
-        inside.min.x += 24.0;
-        let text = RichText::new(shorten(&label, 80)).size(13.0).color(color);
-        write_in(ui, inside, Layout::left_to_right(Align::Center), text);
-        let end = egui::pos2(area.max.x - 16.0, area.center().y);
-        let close = ui.interact(
-            egui::Rect::from_center_size(end, vec2(20.0, 20.0)),
-            id.with("close"),
-            Sense::click(),
-        );
-        name_it(&close, WidgetType::Button, true, &format!("Close {label}"));
-        if close.hovered() || close.has_focus() {
-            ui.painter().rect_filled(close.rect, 5.0, c.overlay);
+        let mut closed = button.middle_clicked();
+        // A pinned tab is closed with the keys or its menu, so not by mistake.
+        if !pinned {
+            inside.min.x += 24.0;
+            let text = RichText::new(shorten(&label, 80)).size(13.0).color(color);
+            write_in(ui, inside, Layout::left_to_right(Align::Center), text);
+            let end = egui::pos2(area.max.x - 16.0, area.center().y);
+            let close = ui.interact(
+                egui::Rect::from_center_size(end, vec2(20.0, 20.0)),
+                id.with("close"),
+                Sense::click(),
+            );
+            name_it(&close, WidgetType::Button, true, &format!("Close {label}"));
+            let over = close.hovered() || close.has_focus();
+            let over = ui.ctx().animate_bool(close.id, over);
+            let fill = c.overlay.gamma_multiply(over);
+            ui.painter().rect_filled(close.rect, 5.0, fill);
+            let cross = theme::icon(icon::CLOSE, 9.0).color(color);
+            write_in(ui, close.rect, centered, cross);
+            closed |= close
+                .on_hover_text(self.named("Close tab", Action::CloseTab))
+                .clicked();
         }
-        let cross = theme::icon(icon::CLOSE, 9.0).color(color);
-        write_in(ui, close.rect, middle, cross);
         // Only when it comes to the front, so that the user can still scroll away from it.
         if active {
             let shown = Id::new("tab in front");
@@ -622,8 +665,7 @@ impl View<'_> {
         {
             ui.data_mut(|d| d.insert_temp(id.with("grab"), at.x - left));
         }
-        let close = close.on_hover_text(self.named("Close tab", Action::CloseTab));
-        if close.clicked() || button.middle_clicked() {
+        if closed {
             self.actions.push(Do::Close(index));
         } else if button.clicked() || (button.drag_started() && !active) {
             self.actions.push(Do::Show(index));
@@ -643,6 +685,9 @@ impl View<'_> {
             offer(ui, true, "New tab", keys(new), Do::Run(new));
             let twin = keys(Action::DuplicateTab);
             offer(ui, !bare, "Duplicate", twin, Do::Duplicate(index));
+            let pin = if pinned { "Unpin tab" } else { "Pin tab" };
+            let keys_of_pin = keys(Action::PinTab);
+            offer(ui, !bare || pinned, pin, keys_of_pin, Do::Pin(index));
             ui.separator();
             let close = keys(Action::CloseTab);
             offer(ui, true, "Close", close, Do::Close(index));
@@ -816,7 +861,12 @@ impl View<'_> {
             } else {
                 colors().quiet
             };
-            ui.label(RichText::new(transport).small().color(color));
+            let text = RichText::new(transport).small().color(color);
+            let label = Button::new(text).frame_when_inactive(false);
+            let label = ui.add(label.stroke(egui::Stroke::NONE));
+            if label.on_hover_text("About this site").clicked() {
+                self.actions.push(Do::Run(Action::SiteInfo));
+            }
         }
         let mark = match (self.has_signs, self.raised) {
             (true, _) => "Warning signs",
@@ -888,8 +938,14 @@ impl View<'_> {
         let field = called(field, "Address");
         self.suggestions.below = field.rect;
         if field.changed() {
+            let others = self.tabs.iter().enumerate();
+            let others = others.filter(|(index, _)| *index != self.active);
+            let open: Vec<_> = others
+                .filter_map(|(_, tab)| Some((tab.address()?, tab.title().unwrap_or_default())))
+                .collect();
             self.suggestions.look(
                 self.address,
+                &open,
                 self.engine,
                 self.settings.suggestions && self.cell.keeps_data(),
             );
@@ -912,8 +968,10 @@ impl View<'_> {
             if ui.input(|i| i.key_pressed(EguiKey::Enter)) {
                 let picked = self.suggestions.picked.take();
                 let known = picked.and_then(|p| self.suggestions.found.get(p));
-                let text = known.map_or_else(|| self.address.clone(), |k| k.url.clone());
-                self.actions.push(Do::Go(text));
+                self.actions.push(match known {
+                    Some(known) => go_to(known),
+                    None => Do::Go(self.address.clone()),
+                });
                 self.suggestions.found.clear();
             }
         }
@@ -942,7 +1000,9 @@ impl View<'_> {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (index, known) in self.suggestions.found.iter().enumerate() {
                         let on = self.suggestions.picked == Some(index);
-                        let sign = if known.bookmark {
+                        let sign = if known.open {
+                            icon::WINDOWS
+                        } else if known.bookmark {
                             icon::STARRED
                         } else {
                             icon::HISTORY
@@ -953,7 +1013,13 @@ impl View<'_> {
                             &known.title
                         };
                         let quiet = if on { Color32::WHITE } else { colors().quiet };
-                        let url = RichText::new(shorten(&known.url, 200)).small().color(quiet);
+                        let url = shorten(&known.url, 200);
+                        let url = if known.open {
+                            format!("Switch to this tab \u{2022} {url}")
+                        } else {
+                            url
+                        };
+                        let url = RichText::new(url).small().color(quiet);
                         let row = Button::selectable(
                             on,
                             (
@@ -965,13 +1031,13 @@ impl View<'_> {
                         .truncate()
                         .min_size(vec2(width, 0.0));
                         if ui.add(row).clicked() {
-                            chosen = Some(known.url.clone());
+                            chosen = Some(go_to(known));
                         }
                     }
                 });
             });
-        if let Some(url) = chosen {
-            self.actions.push(Do::Go(url));
+        if let Some(does) = chosen {
+            self.actions.push(does);
             self.suggestions.found.clear();
         } else if !*self.editing && !ui.input(|i| i.pointer.any_down()) {
             // The field lost the keyboard to something else than a row here.

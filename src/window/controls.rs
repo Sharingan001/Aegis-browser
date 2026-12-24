@@ -30,6 +30,8 @@ struct Stage<'a> {
     engine: &'a Engine,
     ctx: egui::Context,
     time: f64,
+    /// Seconds between two frames.
+    step: f64,
     size: egui::Vec2,
     applied: Settings,
     tabs: Vec<Tab>,
@@ -53,7 +55,7 @@ type Tree = Vec<(NodeId, Node)>;
 impl Stage<'_> {
     /// Draws once. Returns what the user did, and what is on screen.
     fn frame(&mut self, events: Vec<Event>) -> (Vec<Do>, Tree) {
-        self.time += 0.4;
+        self.time += self.step;
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
@@ -378,7 +380,7 @@ fn panels<'a>(engine: &'a Engine, webview: &'a WebView) -> Vec<(&'static str, Pa
         }
     };
     let (warning_2, warning_3) = (warning.clone(), warning.clone());
-    let (offer, xray, hand) = (url.clone(), url.clone(), url);
+    let (offer, xray, about, hand) = (url.clone(), url.clone(), url.clone(), url);
     let targets = vec![another.clone(), cell];
     let entries: Vec<_> = engine.with_profile(|p| p.audit.entries().to_vec());
     vec![
@@ -389,6 +391,7 @@ fn panels<'a>(engine: &'a Engine, webview: &'a WebView) -> Vec<(&'static str, Pa
             }),
         ),
         ("posture", Box::new(|| Panel::Posture)),
+        ("site", Box::new(move || Panel::Site { url: about.clone() })),
         ("about", Box::new(|| Panel::About)),
         ("clearing", Box::new(|| Panel::Clear(Clear::default()))),
         (
@@ -517,6 +520,100 @@ fn panels<'a>(engine: &'a Engine, webview: &'a WebView) -> Vec<(&'static str, Pa
 
 type PanelMaker<'a> = Box<dyn Fn() -> Panel + 'a>;
 
+/// Opens, closes and drags tabs with animations on, and measures each frame.
+fn check_motion(stage: &mut Stage) -> Result<(), String> {
+    stage.fresh();
+    let settings = stage.engine.with_profile(|p| p.settings.clone());
+    theme::apply(&stage.ctx, &settings, true, true);
+    stage.step = 1.0 / 60.0;
+    let places = |tree: &Tree| -> Vec<Rect> {
+        let tabs = tree.iter().filter(|(_, n)| {
+            n.role() == Role::Button
+                && n.toggled().is_some()
+                && n.bounds().is_some_and(|b| b.y1 <= 60.0)
+        });
+        let mut found: Vec<_> = tabs
+            .filter_map(|(_, n)| n.bounds())
+            .map(|b| {
+                Rect::from_min_max(
+                    Pos2::new(b.x0 as f32, b.y0 as f32),
+                    Pos2::new(b.x1 as f32, b.y1 as f32),
+                )
+            })
+            .collect();
+        found.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        found
+    };
+    let settle = |stage: &mut Stage| {
+        let mut tree = Vec::new();
+        for _ in 0..60 {
+            tree = stage.frame(Vec::new()).1;
+        }
+        places(&tree)
+    };
+    let two = settle(stage);
+    if two.len() != 2 {
+        return Err(format!("motion: found {two:?} instead of two tabs"));
+    }
+    // A new tab grows, frame by frame, and nothing jumps.
+    let view = stage.engine.open(super::blank(), 1.0);
+    stage.tabs.push(Tab::new(view, Some(Page::Start)));
+    let mut widths = Vec::new();
+    for _ in 0..60 {
+        let now = places(&stage.frame(Vec::new()).1);
+        widths.push(now.get(2).map_or(0.0, |r| r.width()));
+    }
+    let steps: Vec<_> = widths.windows(2).map(|w| w[1] - w[0]).collect();
+    let whole = widths[59];
+    let grows = steps.iter().all(|s| (-0.01..whole * 0.5).contains(s));
+    let moved = steps.iter().filter(|s| **s > 0.0).count();
+    if !grows || moved < 5 || whole < 80.0 {
+        return Err(format!("motion: a new tab does not grow: {widths:?}"));
+    }
+    // The first tab is dragged over the second, and asks to change places once.
+    let three = settle(stage);
+    let from = three[0].left_center() + vec2(60.0, 0.0);
+    let press = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    stage.frame(vec![Event::PointerMoved(from)]);
+    stage.frame(vec![press(from, true)]);
+    let mut moves = Vec::new();
+    let way = three[1].center().x - three[0].center().x;
+    for part in 1..=20 {
+        let at = from + vec2(way * part as f32 / 20.0, 0.0);
+        for does in stage.frame(vec![Event::PointerMoved(at)]).0 {
+            if let Do::MoveTab(a, b) = does {
+                moves.push((a, b));
+                let tab = stage.tabs.remove(a);
+                stage.tabs.insert(b, tab);
+            }
+        }
+    }
+    let end = from + vec2(way, 0.0);
+    stage.frame(vec![press(end, false)]);
+    let after = settle(stage);
+    let same = |(a, b): (&Rect, &Rect)| a.min.distance(b.min) < 1.0;
+    if moves != [(0, 1)] || !after.iter().zip(&three).all(same) {
+        return Err(format!("motion: dragging gave {moves:?} and {after:?}"));
+    }
+    stage.tabs.swap(0, 1);
+    // The others close the gap of a tab that is gone.
+    stage.tabs.remove(1);
+    let gap = places(&stage.frame(Vec::new()).1);
+    let closed = settle(stage);
+    let jumped = gap.len() != 2 || gap[1].min.x < three[1].min.x + 1.0;
+    if jumped || !closed.iter().zip(&two).all(same) {
+        return Err(format!("motion: the gap closed from {gap:?} to {closed:?}"));
+    }
+    let view = stage.engine.open(super::blank(), 1.0);
+    stage.tabs[1] = Tab::new(view, Some(Page::Start));
+    Ok(())
+}
+
 /// Uses every control in a window of this width. `webview` shows a site. The controls
 /// that the site asked for, and its request to sign in, are answered along the way.
 pub fn check_controls(
@@ -539,6 +636,7 @@ pub fn check_controls(
         engine,
         ctx,
         time: 1.0,
+        step: 0.4,
         // High enough that nothing has to be scrolled into view.
         size: vec2(width, 6000.0),
         applied,
@@ -565,6 +663,7 @@ pub fn check_controls(
     };
     let clean = |stage: &mut Stage| {
         talk(engine, webview);
+        stage.tabs[0].pinned = false;
         stage.active = 0;
         stage.address = "https://example.com/".into();
         stage.editing = false;
@@ -620,6 +719,13 @@ pub fn check_controls(
         }
     }
     scenes.push(Scene {
+        name: "pinned tab".into(),
+        set: Box::new(move |stage| {
+            clean(stage);
+            stage.tabs[0].pinned = true;
+        }),
+    });
+    scenes.push(Scene {
         name: "find".into(),
         set: Box::new(move |stage| {
             clean(stage);
@@ -637,8 +743,9 @@ pub fn check_controls(
             set: Box::new(move |stage| {
                 clean(stage);
                 stage.editing = true;
+                let open = [("https://example.com/tab".into(), "Tab".into())];
                 stage.suggestions.found =
-                    engine.with_profile(|p| suggest("exam", &p.history, &p.bookmarks, 6));
+                    engine.with_profile(|p| suggest("exam", &open, &p.history, &p.bookmarks, 6));
             }),
         });
     }
@@ -711,6 +818,12 @@ pub fn check_controls(
         });
     }
     let mut report = Report::default();
+    clean(&mut stage);
+    if let Err(e) = check_motion(&mut stage) {
+        report.mistakes.push(e);
+    }
+    (stage.step, stage.active) = (0.4, 0);
+    stage.tabs.truncate(2);
     // The bars around the page are the same everywhere, so they are used once.
     let mut bars = HashSet::new();
     for scene in scenes {

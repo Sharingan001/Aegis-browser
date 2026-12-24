@@ -53,7 +53,9 @@ impl Browser {
             Do::Close(index) => self.close(index),
             Do::CloseOthers(index, from) => {
                 for other in (from..self.tabs.len()).rev().filter(|i| *i != index) {
-                    self.close_tab(other);
+                    if !self.tabs[other].pinned {
+                        self.close_tab(other);
+                    }
                 }
             }
             Do::Duplicate(index) => {
@@ -65,10 +67,34 @@ impl Browser {
             Do::MoveTab(from, to) => {
                 if from < self.tabs.len() && to < self.tabs.len() {
                     let active = self.tabs[self.active].view.id();
+                    let pins = self.tabs.iter().filter(|t| t.pinned).count();
                     let tab = self.tabs.remove(from);
+                    // Pinned tabs stay before the others.
+                    let to = if tab.pinned {
+                        to.min(pins - 1)
+                    } else {
+                        to.max(pins)
+                    };
                     self.tabs.insert(to, tab);
                     let place = self.tabs.iter().position(|t| t.view.id() == active);
                     self.active = place.unwrap_or(0);
+                }
+            }
+            Do::Pin(index) => {
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.pinned = !tab.pinned;
+                    let pinned = tab.pinned;
+                    let pins = self.tabs.iter().filter(|t| t.pinned).count();
+                    self.act(Do::MoveTab(index, pins - usize::from(pinned)));
+                }
+            }
+            Do::Switch(url) => {
+                let mut others = self.tabs.iter().enumerate();
+                let there =
+                    others.find(|(i, t)| *i != self.active && t.address().as_ref() == Some(&url));
+                match there.map(|(index, _)| index) {
+                    Some(index) => self.show_tab(index),
+                    None => self.go(&url),
                 }
             }
             Do::Offer(url) => {
@@ -663,7 +689,8 @@ impl Browser {
             }
             if let Some(url) = tab.address() {
                 let title = tab.title().unwrap_or_default();
-                tabs.push(LastTab { url, title });
+                let pinned = tab.pinned;
+                tabs.push(LastTab { url, title, pinned });
             }
         }
         (tabs, active)
@@ -675,11 +702,11 @@ impl Browser {
         if !self.engine().cell().keeps_data() {
             return;
         }
-        let (tabs, active) = self.open_tabs();
+        let (mut tabs, active) = self.open_tabs();
         let restart = self.restart;
         let changed = self.engine().with_profile(|p| {
             let keep = restart || p.settings.startup == Startup::LastTabs;
-            let tabs = if keep { tabs } else { Vec::new() };
+            tabs.retain(|t| keep || t.pinned);
             let last = &mut p.last_tabs;
             let changed = last.tabs != tabs || last.active != active || last.restarting != restart;
             (last.tabs, last.active, last.restarting) = (tabs, active, restart);
@@ -716,6 +743,10 @@ impl Browser {
                 }
             }
             (Action::DuplicateTab, _) => self.act(Do::Duplicate(self.active)),
+            // An empty tab would not be there after a restart.
+            (Action::PinTab, url) if url.is_some() || self.tab().is_some_and(|t| t.pinned) => {
+                self.act(Do::Pin(self.active));
+            }
             (Action::NextTab, _) if count > 0 => self.show_tab((self.active + 1) % count),
             (Action::PreviousTab, _) if count > 0 => {
                 self.show_tab((self.active + count - 1) % count);
@@ -807,7 +838,8 @@ impl Browser {
                 let sites = self.engine().sweep_preview();
                 self.show_panel(Panel::Sweep { sites });
             }
-            (_, None) => self.tell("Open a web page first."),
+            (Action::PinTab, _) | (_, None) => self.tell("Open a web page first."),
+            (Action::SiteInfo, Some(url)) => self.show_panel(Panel::Site { url }),
             (Action::Bookmark, Some(url)) => {
                 let title = self.tab().and_then(Tab::title).unwrap_or_default();
                 let there = self.engine().toggle_bookmark(&url, &title);
