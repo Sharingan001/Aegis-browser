@@ -93,6 +93,12 @@ const SCENARIOS: &[Scenario] = &[
         "links_from_other_sites_carry_fewer_cookies",
         links_from_other_sites_carry_fewer_cookies,
     ),
+    ("ads_are_blocked_in_standard", |dir| {
+        ads_are_blocked("standard", dir)
+    }),
+    ("ads_are_blocked_in_a_cell", |dir| {
+        ads_are_blocked("standard+Work", dir)
+    }),
     ("nothing_crosses_cells", nothing_crosses_cells),
     (
         "disposable_cells_leave_nothing",
@@ -395,6 +401,9 @@ impl Server {
 
 // ---- An encrypted DNS server that knows the names ending in .test ----
 
+/// Names that the lists of the ad blocker hold. Here they lead to this computer.
+const TRACKERS: [&str; 2] = ["static.hotjar.com", "bat.bing.com"];
+
 struct Dns {
     url: String,
     roots: rustls::RootCertStore,
@@ -473,7 +482,7 @@ async fn answer_dns(
     let name = labels.join(".");
     let wants_ipv4 = message[at + 2] == 1;
     message[2] = 0x81;
-    if !name.ends_with(".test") || name == "leak.test" {
+    if !(name.ends_with(".test") || TRACKERS.contains(&name.as_str())) || name == "leak.test" {
         message[3] = 3; // no such name
     } else if wants_ipv4 {
         message[7] = 1;
@@ -1388,6 +1397,118 @@ fn other_sites_get_no_cookies(dir: &Path) {
         let sent = cookies_sent(&server, "other.test", path);
         assert_eq!(sent.as_deref(), Some(""), "{path}");
     }
+}
+
+/// Every kind of request that a page can make to a tracker, and one that is redirected there.
+fn ads_are_blocked(id: &str, dir: &Path) {
+    let port = Arc::new(Mutex::new(0));
+    let own = port.clone();
+    let server = Server::start(move |path| {
+        let port = *own.lock().unwrap();
+        let tracker = format!("http://static.hotjar.com:{port}");
+        match path {
+            "/page" | "/again" => page(
+                "",
+                &format!(
+                    "<title>ready</title><link rel=stylesheet href='{tracker}/style'>
+                    <script>var ran = 0, failed = 0;</script>
+                    <script src='{tracker}/script' onerror='failed++'></script>
+                    <script src='/hop' onerror='failed++'></script>
+                    <script src='http://other.test:{port}/fine'></script>
+                    <img src='{tracker}/image' onerror='failed++'>
+                    <iframe id=ad src='{tracker}/frame'></iframe>
+                    <iframe src='http://other.test:{port}/inside'></iframe>
+                    <script>fetch('{tracker}/fetch', {{mode: 'no-cors'}}).catch(() => failed++);
+                    new Worker('/worker');</script>"
+                ),
+            ),
+            "/inside" => page("", &format!("<img src='{tracker}/nested'>")),
+            "/worker" => format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nConnection: close\r\n\r\nfetch('{tracker}/work', {{mode: 'no-cors'}}).catch(() => fetch('/worked'))"
+            )
+            .into_bytes(),
+            "/hop" => format!(
+                "HTTP/1.1 302 Found\r\nLocation: {tracker}/hopped\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes(),
+            "/fine" | "/script" | "/hopped" => {
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nConnection: close\r\n\r\nran++".to_vec()
+            }
+            // A page of the tracker itself, which the user opened.
+            "/itself" => page(
+                "",
+                &format!("<title>itself</title><script>var ran = 0</script><script src='{tracker}/script'></script>"),
+            ),
+            path => page("", &format!("<title>{path}</title>")),
+        }
+    });
+    *port.lock().unwrap() = server.port;
+    const PARTS: [&str; 8] = [
+        "/style", "/script", "/hopped", "/image", "/frame", "/fetch", "/nested", "/work",
+    ];
+    let mut b = Browser::start(id, dir);
+    b.engine.navigate(&b.tab, server.url("top.test", "/page"));
+    b.wait("the parts that are fine", |_| {
+        ["/fine", "/inside", "/hop", "/worked"]
+            .iter()
+            .all(|path| server.asked_for(path).is_some())
+    });
+    b.wait("the errors", |b| b.js("String(window.failed)") == text("4"));
+    b.settle();
+    for path in PARTS {
+        assert_eq!(server.asked_for(path), None, "{path}");
+    }
+    assert_eq!(b.js("String(window.ran)"), text("1"));
+    // Its name was not even looked up.
+    let asked = b.dns.asked.lock().unwrap().clone();
+    assert!(!asked.iter().any(|n| n.contains("hotjar")), "{asked:?}");
+    let blocked = b.engine.blocked(&b.tab);
+    assert_eq!(blocked.keys().collect::<Vec<_>>(), ["static.hotjar.com"]);
+    assert_eq!(blocked["static.hotjar.com"], PARTS.len());
+
+    // A tracker's own site works when the user goes there, and nothing is counted.
+    b.engine
+        .navigate(&b.tab, server.url("static.hotjar.com", "/itself"));
+    b.wait_title("itself");
+    b.wait("its own script", |b| {
+        b.js("String(window.ran)") == text("1")
+    });
+    assert!(b.engine.blocked(&b.tab).is_empty());
+
+    // The user allows them on one site, at once and on record.
+    let allow = |b: &Browser, change: &dyn Fn(&mut Settings)| {
+        let mut settings = b.engine.with_profile(|p| p.settings.clone());
+        change(&mut settings);
+        b.engine.set_settings(settings).unwrap();
+    };
+    allow(&b, &|s| s.ads_allowed = vec!["top.test".into()]);
+    assert!(
+        b.log()
+            .contains(&"setting-changed  Ads and trackers allowed on top.test".into())
+    );
+    server.seen.lock().unwrap().clear();
+    b.engine.navigate(&b.tab, server.url("third.test", "/page"));
+    b.wait("the errors", |b| {
+        b.tab
+            .url()
+            .is_some_and(|u| u.host_str() == Some("third.test"))
+            && b.js("String(window.failed)") == text("4")
+    });
+    for path in PARTS {
+        assert_eq!(server.asked_for(path), None, "{path}");
+    }
+    let all_asked = |server: &Server| PARTS.iter().all(|p| server.asked_for(p).is_some());
+    b.engine.navigate(&b.tab, server.url("top.test", "/again"));
+    b.wait("every part", |_| all_asked(&server));
+    assert!(b.engine.blocked(&b.tab).is_empty());
+
+    // Or everywhere.
+    allow(&b, &|s| s.block_ads = false);
+    assert!(b.log().contains(&"setting-changed  Ad blocker off".into()));
+    server.seen.lock().unwrap().clear();
+    b.engine
+        .navigate(&b.tab, server.url("third.test", "/again"));
+    b.wait("every part", |_| all_asked(&server));
 }
 
 /// `SameSite`: what a site gets when another one sends the user there.

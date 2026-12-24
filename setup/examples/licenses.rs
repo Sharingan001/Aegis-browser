@@ -156,13 +156,17 @@ fn main() {
         "Aegis and the software inside it
 
 Aegis is under the Mozilla Public License 2.0. Its source, with the changed copies of
-three libraries (folder vendor/), is at https://github.com/Sharingan001/Aegis-browser
+five libraries (folder vendor/), is at https://github.com/Sharingan001/Aegis-browser
 
 Aegis is not made or endorsed by Mozilla, the Servo project or the Tor Project.
 
 The source of each package below is at the address given with it, and at
 https://crates.io/crates/NAME/VERSION. SpiderMonkey, Mozilla's JavaScript engine, is in
-mozjs_sys. Only derive_more, ipc-channel and servo-net are changed.
+mozjs_sys. Only adblock, derive_more, ipc-channel, servo-net and servo-script are changed.
+
+The ad blocker uses the lists EasyList and EasyPrivacy by the EasyList authors
+(https://easylist.to/), unchanged, under the Creative Commons Attribution-ShareAlike 3.0
+Unported license: https://creativecommons.org/licenses/by-sa/3.0/
 
 msvcp140.dll, vcruntime140.dll and vcruntime140_1.dll are Microsoft's Visual C++ runtime,
 included under the license terms of Visual Studio.

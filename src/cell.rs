@@ -108,6 +108,7 @@ impl Cell {
                 link_cleaner_keep: Default::default(),
                 sweep_keep: Vec::new(),
                 cross_site_cookies: Vec::new(),
+                ads_allowed: Vec::new(),
                 cell_color: named(base).len().saturating_sub(1),
                 // The user agreed to these for the other window only.
                 check_updates: false,
@@ -286,6 +287,7 @@ mod tests {
         main.settings.dns_resolver = "https://9.9.9.10/dns-query".into();
         main.settings.sweep_keep = vec!["kept.example".into()];
         main.settings.cross_site_cookies = vec!["kept.example".into()];
+        main.settings.ads_allowed = vec!["kept.example".into()];
         main.settings.check_updates = true;
         main.settings
             .link_cleaner_keep
@@ -297,6 +299,7 @@ mod tests {
         assert_eq!(work.settings.dns_resolver, "https://9.9.9.10/dns-query");
         assert!(work.settings.sweep_keep.is_empty());
         assert!(work.settings.cross_site_cookies.is_empty());
+        assert!(work.settings.ads_allowed.is_empty());
         assert!(!work.settings.check_updates);
         assert!(work.settings.link_cleaner_keep.is_empty());
         assert!(work.visits.is_empty());

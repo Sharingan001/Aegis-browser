@@ -1,12 +1,13 @@
 [package]
 name = "aegis"
-version = "0.6.0"
+version = "0.7.0"
 authors = ["Ishan Munday"]
 edition = "2024"
 license = "MPL-2.0"
 publish = false
 
 [dependencies]
+adblock = { version = "=0.14.0", default-features = false, features = ["full-regex-handling"] }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 arti-client = { version = "=0.49.0", default-features = false, features = ["onion-service-client", "rustls", "static-sqlite", "tokio", "vanguards"] }
 base64 = "0.22"
@@ -77,6 +78,9 @@ debug = false
 strip = true
 
 [patch.crates-io]
+# The one change: it no longer turns on a feature of `idna` that nothing needs. The engine is
+# built on that package and would be compiled again (D-050).
+adblock = { path = "vendor/adblock" }
 # The one change: `full` no longer turns on `eq`. Arti asks for `full`, and with `eq` the
 # engine picks up this package's `PartialEq` instead of Rust's and does not compile (D-031).
 derive_more = { path = "vendor/derive_more" }

@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 pub mod audit;
+pub mod blocker;
 pub mod bookmarks;
 pub mod cell;
 pub mod diagnostics;

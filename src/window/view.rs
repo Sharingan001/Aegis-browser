@@ -855,12 +855,18 @@ impl View<'_> {
             "http" => Some("Not encrypted".into()),
             _ => None,
         });
-        if let Some(transport) = transport {
+        if let Some(mut transport) = transport {
             let color = if transport == "Not encrypted" {
                 ui.visuals().warn_fg_color
             } else {
                 colors().quiet
             };
+            let blocked: usize = self
+                .view()
+                .map_or(0, |v| self.engine.blocked(v).values().sum());
+            if blocked > 0 && !narrow {
+                transport += &format!(" • {blocked} blocked");
+            }
             let text = RichText::new(transport).small().color(color);
             let label = Button::new(text).frame_when_inactive(false);
             let label = ui.add(label.stroke(egui::Stroke::NONE));

@@ -865,22 +865,25 @@ impl View<'_> {
             );
             self.kept_parameters(rows, new);
         }
-        rows.item(
+        rows.switch(
+            "Block ads and trackers",
+            "Stops requests that EasyList and EasyPrivacy name. The lists, by the EasyList authors, are part of Aegis and as old as this version. Some ads and trackers still get through.",
+            &mut new.block_ads,
+            usual.block_ads,
+        );
+        if new.block_ads {
+            self.site_list(
+                rows,
+                "Sites where ads and trackers are allowed",
+                "If something is missing on a site, add it here and reload it. Separated by spaces.",
+                &mut new.ads_allowed,
+            );
+        }
+        self.site_list(
+            rows,
             "Sites where other sites may use cookies",
             "Sites inside a page of another site get no cookies and no storage. If a sign-in or payment field on a site does not work, add that site here and reload it. Separated by spaces.",
-            |ui| {
-                let mut text = new.cross_site_cookies.join(" ");
-                self.typed(
-                    ui,
-                    "Sites where other sites may use cookies",
-                    &mut text,
-                    "None",
-                    |text| sites_in(text).map(drop),
-                );
-                if let Ok(sites) = sites_in(&text) {
-                    new.cross_site_cookies = sites;
-                }
-            },
+            &mut new.cross_site_cookies,
         );
         let encrypted = "Refuses pages and parts of pages that are not encrypted.";
         if self.preset.https_only() {
@@ -1002,6 +1005,22 @@ impl View<'_> {
             "What Aegis blocked, handed over or changed.",
             |ui| self.command(ui, "Show", Action::AuditLog),
         );
+    }
+
+    fn site_list(
+        &mut self,
+        rows: &mut Rows,
+        name: &'static str,
+        about: &str,
+        sites: &mut Vec<String>,
+    ) {
+        rows.item(name, about, |ui| {
+            let mut text = sites.join(" ");
+            self.typed(ui, name, &mut text, "None", |text| sites_in(text).map(drop));
+            if let Ok(new) = sites_in(&text) {
+                *sites = new;
+            }
+        });
     }
 
     /// Parameters that Link Cleaner leaves alone, each for one site.

@@ -103,6 +103,10 @@ pub struct Settings {
     pub sweep_keep: Vec<String>,
     /// Sites on which other sites may use cookies and storage.
     pub cross_site_cookies: Vec<String>,
+    /// Stops requests for ads and tracking.
+    pub block_ads: bool,
+    /// Sites on which they are not stopped.
+    pub ads_allowed: Vec<String>,
     /// The encrypted DNS server. Its address must be a number.
     pub dns_resolver: String,
     /// Which of the window's colors marks this Cell.
@@ -159,6 +163,8 @@ impl Default for Settings {
             sweep_after_days: 14,
             sweep_keep: Vec::new(),
             cross_site_cookies: Vec::new(),
+            block_ads: true,
+            ads_allowed: Vec::new(),
             dns_resolver: DEFAULT_RESOLVER.into(),
             cell_color: 0,
             check_updates: false,
@@ -221,8 +227,9 @@ impl Settings {
         if crate::engine::parse_address(&self.home, None).is_none() {
             self.home.clear();
         }
-        self.cross_site_cookies
-            .retain(|site| crate::engine::sites_in(site) == Ok(vec![site.clone()]));
+        for sites in [&mut self.cross_site_cookies, &mut self.ads_allowed] {
+            sites.retain(|site| crate::engine::sites_in(site) == Ok(vec![site.clone()]));
+        }
         if self.startup == Startup::Home && self.home.is_empty() {
             self.startup = usual.startup;
         }
@@ -253,6 +260,7 @@ impl Settings {
             }
         };
         switch("Link Cleaner", self.link_cleaner, old.link_cleaner);
+        switch("Ad blocker", self.block_ads, old.block_ads);
         switch("HTTPS only", self.https_only, old.https_only);
         switch("Plain script engine", self.plain_scripts, old.plain_scripts);
         switch(
@@ -265,13 +273,18 @@ impl Settings {
         if self.keep_history != old.keep_history {
             changes.push("History setting changed".into());
         }
-        let lists = [&self.cross_site_cookies, &old.cross_site_cookies];
-        for (from, other, word) in [
-            (lists[0], lists[1], "allowed"),
-            (lists[1], lists[0], "blocked"),
+        for (what, new, old) in [
+            (
+                "Cookies of other sites",
+                &self.cross_site_cookies,
+                &old.cross_site_cookies,
+            ),
+            ("Ads and trackers", &self.ads_allowed, &old.ads_allowed),
         ] {
-            for site in from.iter().filter(|site| !other.contains(site)) {
-                changes.push(format!("Cookies of other sites {word} on {site}"));
+            for (from, other, word) in [(new, old, "allowed"), (old, new, "blocked")] {
+                for site in from.iter().filter(|site| !other.contains(site)) {
+                    changes.push(format!("{what} {word} on {site}"));
+                }
             }
         }
         if self.dns_resolver != old.dns_resolver {
@@ -317,6 +330,7 @@ mod tests {
             text_size: 5000,
             home: "javascript:alert(1)".into(),
             cross_site_cookies: vec!["a.example".into(), "x y".into(), "www.b.example".into()],
+            ads_allowed: vec!["https://a.example".into(), "b.example".into()],
             startup: Startup::Home,
             search: "http://a.example/%s".into(),
             ..Settings::default()
@@ -327,13 +341,15 @@ mod tests {
         assert_eq!((read.home.as_str(), read.startup), ("", Startup::StartPage));
         assert_eq!(read.search, SEARCH[0].1);
         assert_eq!(read.cross_site_cookies, ["a.example"]);
+        assert_eq!(read.ads_allowed, ["b.example"]);
         settings.dns_resolver = "https://dns.example/dns-query".into();
         assert!(Settings::import(&text(&settings)).is_err());
         assert!(Settings::import(b"{}").is_err());
         assert!(Settings::import(b"[1]").is_err());
         // Files of older versions lack most settings.
         let old = br#"{"link_cleaner": false, "dns_resolver": "https://9.9.9.9/dns-query"}"#;
-        assert!(!Settings::import(old).unwrap().link_cleaner);
+        let old = Settings::import(old).unwrap();
+        assert!(!old.link_cleaner && old.block_ads);
     }
 
     #[test]

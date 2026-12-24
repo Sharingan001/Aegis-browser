@@ -2,7 +2,9 @@
 //! tabs and reacts to [`Event`]s; every rule is applied here, below the window.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -23,6 +25,7 @@ use servo::{
 };
 use url::Url;
 
+use crate::blocker;
 use crate::bookmarks;
 use crate::cell::{self, Cell as Compartment, Kind};
 use crate::diagnostics::{self, CookieInfo, Diagnostics, Inspection};
@@ -108,6 +111,11 @@ struct Watch {
     links: Vec<(Url, Sign)>,
     /// The sign of a link that Link Cleaner is just forwarding.
     forwarded: Option<(Url, Sign)>,
+    /// The page on its way. Its first requests can come before the engine says it is there.
+    next: Option<Url>,
+    /// Hosts of ads and trackers, and a number for each address stopped there. The engine can
+    /// ask for one twice, first in advance.
+    blocked: BTreeMap<String, HashSet<u64>>,
 }
 
 impl Watch {
@@ -176,6 +184,9 @@ enum Finished {
 }
 
 const MAX_DOWNLOADS: usize = 1_000;
+/// For each page, and for each of its hosts.
+const MAX_BLOCKED_HOSTS: usize = 200;
+const MAX_BLOCKED: usize = 5_000;
 
 /// How many entries pages may cause in the audit log each minute, so that no
 /// page can fill the disk or bury an entry the user looks for.
@@ -514,14 +525,19 @@ impl Rules {
         let mut watches = self.watches.borrow_mut();
         let watch = watches.entry(webview.id()).or_default();
         let coming = watch.coming.take();
+        // Going back asks for nothing, so what is counted then belongs to the page before.
+        let blocked = watch.next.take().map(|_| mem::take(&mut watch.blocked));
         // Otherwise only the part of the address that the page may change did.
         if coming.is_some() || watch.site != site {
             *watch = Watch {
                 signs: coming.unwrap_or_else(|| self.check(url)),
                 site,
                 forwarded: watch.forwarded.take(),
+                blocked: blocked.unwrap_or_default(),
                 ..Watch::default()
             };
+        } else if let Some(blocked) = blocked {
+            watch.blocked = blocked;
         }
     }
 
@@ -637,10 +653,8 @@ impl Rules {
     /// Tor. Without Tor, those that need no name looked up are let through.
     fn is_leaking_websocket(&self, load: &WebResourceLoad) -> bool {
         let request = load.request();
-        let upgrade = request.headers.get("upgrade");
         let name = request.url.as_url().domain();
-        upgrade.is_some_and(|u| u.as_bytes().eq_ignore_ascii_case(b"websocket"))
-            && (self.preset.uses_tor() || name.is_some_and(|n| n != "localhost"))
+        is_websocket(request) && (self.preset.uses_tor() || name.is_some_and(|n| n != "localhost"))
     }
 
     /// Returns `None` after refusing a request that no page may make.
@@ -661,11 +675,80 @@ impl Rules {
     }
 }
 
+/// Whether a request opens a WebSocket.
+fn is_websocket(request: &WebResourceRequest) -> bool {
+    let upgrade = request.headers.get("upgrade");
+    upgrade.is_some_and(|u| u.as_bytes().eq_ignore_ascii_case(b"websocket"))
+}
+
+impl Rules {
+    /// Returns `None` after stopping a request for ads or tracking. Pages themselves are
+    /// never asked about: the user chose them.
+    fn wanted_part(
+        &self,
+        webview: Option<&WebView>,
+        load: WebResourceLoad,
+    ) -> Option<WebResourceLoad> {
+        let request = load.request();
+        let url = request.url.as_url().clone();
+        let kind = blocker::kind(request.destination, is_websocket(request));
+        // The pages it can belong to. It is stopped only if that is right for each.
+        let mut pages = match webview {
+            Some(webview) => {
+                let watches = self.watches.borrow();
+                let next = watches.get(&webview.id()).and_then(|w| w.next.clone());
+                vec![next, webview.url()]
+            }
+            None => vec![request.referrer_url.as_ref().map(|r| r.as_url().clone())],
+        };
+        pages.retain(|page| page.as_ref().is_some_and(Url::has_host));
+        if pages.is_empty() {
+            pages.push(None);
+        }
+        let profile = self.profile.borrow();
+        let allowed = &profile.settings.ads_allowed;
+        if !profile.settings.block_ads
+            || !pages.iter().all(|page| {
+                let site = page.as_ref().and_then(site_of);
+                !site.is_some_and(|s| allowed.contains(&s))
+                    && blocker::blocks(&url, kind, page.as_ref())
+            })
+        {
+            return Some(load);
+        }
+        drop(profile);
+        self.diagnose(|d| d.note("Blocked: ads or tracking"));
+        if let Some(webview) = webview {
+            let host = url.host_str().unwrap_or_default().to_owned();
+            let mut watches = self.watches.borrow_mut();
+            let blocked = &mut watches.entry(webview.id()).or_default().blocked;
+            // A page can make up any number of names.
+            if blocked.len() < MAX_BLOCKED_HOSTS || blocked.contains_key(&host) {
+                let seen = blocked.entry(host).or_default();
+                if seen.len() < MAX_BLOCKED {
+                    seen.insert(BuildHasherDefault::<DefaultHasher>::default().hash_one(&url));
+                }
+            }
+            self.push(Event::Changed);
+        }
+        let load = load.intercept(WebResourceResponse::new(url));
+        if kind == "subdocument" {
+            // An empty page. The engine would show an error in the place of the ad.
+            load.finish();
+        } else {
+            load.cancel();
+        }
+        None
+    }
+}
+
 /// Requests that belong to no tab, such as those of shared workers.
 impl ServoDelegate for Rules {
     fn load_web_resource(&self, load: WebResourceLoad) {
         self.diagnose(|d| d.request(None, load.request()));
-        self.permitted(load);
+        if let Some(load) = self.permitted(load) {
+            self.wanted_part(None, load);
+        }
     }
 }
 
@@ -846,6 +929,11 @@ impl WebViewDelegate for Rules {
             } else if let Some(warning) = self.judge_address(&webview, request) {
                 Event::Warning(warning)
             } else {
+                let mut watches = self.watches.borrow_mut();
+                let watch = watches.entry(webview.id()).or_default();
+                watch.next = Some(url);
+                watch.blocked.clear();
+                drop(watches);
                 return self.load_checked(webview, load);
             };
             let mut watches = self.watches.borrow_mut();
@@ -858,7 +946,9 @@ impl WebViewDelegate for Rules {
             self.push(warning);
             return;
         }
-        self.load_checked(webview, load);
+        if let Some(load) = self.wanted_part(Some(&webview), load) {
+            self.load_checked(webview, load);
+        }
     }
 
     fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
@@ -916,6 +1006,7 @@ impl Engine {
         config.profile.forgets = !config.cell.keeps_data();
         // An error means a provider is already installed, which is just as good.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        blocker::prepare();
         let (sender, receiver) = channel();
         let told = (Mutex::new(config.waker.clone_box()), sender.clone());
         let preset = config.cell.preset;
@@ -1091,6 +1182,19 @@ impl Engine {
     /// Warning signs of an address, before anything is requested.
     pub fn check(&self, url: &Url) -> Vec<Sign> {
         self.rules.check(url)
+    }
+
+    /// Hosts of ads and trackers that the page in a tab did not reach, and how many
+    /// addresses there were blocked.
+    pub fn blocked(&self, webview: &WebView) -> BTreeMap<String, usize> {
+        let watches = self.rules.watches.borrow();
+        let Some(watch) = watches.get(&webview.id()) else {
+            return BTreeMap::new();
+        };
+        let counted = watch.blocked.iter();
+        counted
+            .map(|(host, seen)| (host.clone(), seen.len()))
+            .collect()
     }
 
     /// Warning signs of the page in a tab.

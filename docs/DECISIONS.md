@@ -1198,3 +1198,32 @@ recognisable. A test measures the contrast of every palette with every accent.
 **Alternative:** a disposable Cell for such links. Safer, but sign-ins from e-mails would never last.
 **Tests:** `links_of_other_programs_reach_only_the_standard_window`, `a_link_reaches_an_open_window`,
 `installs_refuses_while_running_and_removes`.
+
+## D-050 — 2026-12-25 — An ad and tracker blocker with EasyList and EasyPrivacy
+
+**Decision:** Aegis stops requests that these two lists name, before their name is looked up. It is on in
+every preset, as Part 5 asks for on each identity level. The owner agreed to the download of the lists.
+
+- **Lists:** `src/lists/` holds both files as published on 2026-12-24 (about 117,000 rules for requests).
+  They are part of the program, so no server learns that somebody uses them. They are only as new as the
+  release: **replace both files before each one**, from `https://easylist.to/easylist/`.
+- **License:** the lists can be used under CC BY-SA 3.0 or later, with the EasyList authors named. The
+  lists of Disconnect and DuckDuckGo forbid commercial use, so they were left out.
+- **Matching:** `adblock` 0.14.0, the library of the Brave browser, in Rust. About 95,000 rules only name a
+  host, but those for Google's and Facebook's scripts need paths, kinds of request and exceptions.
+- `vendor/adblock` is a copy with one change in `Cargo.toml`: a feature of `idna` stays off. With it, Cargo
+  would compile the whole engine again, here and on GitHub.
+- **The page counts, not the frame:** a request belongs to the site in the address bar, as in D-046. While
+  a page is on its way, a request is stopped only if that is right for the old and for the new page.
+- Pages in the address bar are never stopped by the lists. Link Guard judges those.
+- The user can turn it off for a site (About This Site) or everywhere. Both are in the audit log. Single
+  blocked requests are not, because they would bury the rest; the address bar and About This Site show them.
+- A blocked frame becomes an empty page. Anything else fails, as if the server could not be reached.
+
+**Cost:** 3.7 MB in the program. Reading the lists took 0.06 s, in the background, and one request 3.5 µs.
+**Not done:** hiding the empty places of ads; lists for cookie notices or single languages; trackers that hide
+behind a name of the site itself.
+**Alternatives:** a set of host names only, without a library: it misses the scripts named above. Fetching
+newer lists: a server would learn who uses Aegis and when.
+**Tests:** `ads_are_blocked_in_standard`, `ads_are_blocked_in_a_cell`, `the_lists_know_ads_and_trackers`,
+`rules_for_other_sites_and_exceptions_hold`.

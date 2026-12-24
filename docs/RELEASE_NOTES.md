@@ -1,16 +1,13 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
-**New in 0.6.0:**
+**New in 0.7.0:**
 
-- Smooth motion: tabs grow, glide and follow the pointer, and menus and boxes fade in. You can turn
-  it off under Settings, Appearance, Animations.
-- Five color themes, each dark and light, under Settings, Appearance, Colors.
-- Pinned tabs that come back after every start: right-click a tab.
-- The address bar finds tabs that are already open and switches to them.
-- Click "Encrypted to ..." to see the connection, allow cookies of other sites, or clear the site's data.
-- Aegis can be your default browser: Settings, General, "Choose in Windows". Links of other programs
-  then open in Standard.
+- Aegis blocks ads and trackers, in every window. It uses EasyList and EasyPrivacy, by the
+  [EasyList authors](https://easylist.to/), which are part of the program.
+- The address bar shows how many were blocked. Click there to see which, or to allow them on a site
+  where something is missing.
+- Some ads still get through, and places of blocked ads can stay empty.
 
 Aegis is made by Kavryn and was created by Ishan Munday.
 

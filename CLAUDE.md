@@ -55,10 +55,10 @@ are checked against this version. Re-run every check before changing it.
 - A new control needs a scene in `src/window/controls.rs` if it is on a new page or panel (D-044).
 - Installer: `setup\make.ps1 -Browser <aegis.exe> -Target <short folder>` builds and tests it. `setup/` is a
   crate of its own: run fmt and clippy there too.
-- Release: raise the version in Cargo.toml (and `Cargo.lock`) on `main`. GitHub then builds, signs and
+- Release: replace both files in `src/lists/` with new ones (D-050), then raise the version in Cargo.toml (and `Cargo.lock`) on `main`. GitHub then builds, signs and
   publishes it (D-039). Never commit, print or read the private update key.
 - Tests use servers on this computer only, except `real_tor`, which runs only when named.
-- `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032), `vendor/servo-net` (D-035, D-043, D-046)
+- `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032), `vendor/adblock` (D-050), `vendor/servo-net` (D-035, D-043, D-046)
   and `vendor/servo-script` (D-046) are changed copies. Check them when updating Servo or Arti. GitHub compiles them again only through `.github/changed-libraries.ps1` (D-045). Test the second with `cargo test -p ipc-channel --lib`.
 - `main` is the main branch and must stay green in `.github/workflows/windows.yml`.
 

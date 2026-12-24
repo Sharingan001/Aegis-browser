@@ -136,6 +136,14 @@ impl Preset {
                     "Sites inside other sites get no cookies and no storage, except where you allowed it"
                 },
             ),
+            (
+                settings.block_ads,
+                if settings.ads_allowed.is_empty() {
+                    "Requests for known ads and trackers are blocked"
+                } else {
+                    "Requests for known ads and trackers are blocked, except where you allowed them"
+                },
+            ),
             (!self.takes_pages(), "No other window can send a page here"),
             (
                 true,

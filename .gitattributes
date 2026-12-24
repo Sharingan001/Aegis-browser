@@ -4,3 +4,5 @@
 *.pub text eol=lf
 *.png binary
 *.ico binary
+# As their authors publish them.
+src/lists/*.txt -text

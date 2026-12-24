@@ -126,8 +126,42 @@ impl View<'_> {
                     }
                 });
                 ui.add_space(6.0);
+                let tab = self.tabs.get(self.active);
+                let blocked = tab.map_or_else(Default::default, |t| self.engine.blocked(&t.view));
+                if !blocked.is_empty() {
+                    let count: usize = blocked.values().sum();
+                    let mut hosts: Vec<_> = blocked.iter().collect();
+                    hosts.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+                    let hosts: Vec<_> = hosts.iter().map(|(h, n)| format!("{h} ({n})")).collect();
+                    let (first, more) = hosts.split_at(hosts.len().min(8));
+                    let more = match more.len() {
+                        0 => String::new(),
+                        n => format!(" and {n} more"),
+                    };
+                    ui.label(format!(
+                        "Ads and trackers blocked on this page: {count}, from {}{more}.",
+                        first.join(", ")
+                    ));
+                    ui.add_space(6.0);
+                }
                 // Only names that the settings accept.
                 if sites_in(&site) == Ok(vec![site.clone()]) {
+                    if self.settings.block_ads {
+                        let mut on = !self.settings.ads_allowed.contains(&site);
+                        let text = format!(
+                            "Block ads and trackers on {site}. If something is missing on its pages, turn this off and reload the page."
+                        );
+                        if tick(ui, &mut on, text).changed() {
+                            actions.push(set(&|s| {
+                                s.ads_allowed.retain(|s| *s != site);
+                                if !on {
+                                    s.ads_allowed.push(site.clone());
+                                }
+                            }));
+                        }
+                    } else {
+                        ui.label("The ad blocker is off in the settings.");
+                    }
                     let list = &self.settings.cross_site_cookies;
                     let mut on = list.contains(&site);
                     let text = format!(

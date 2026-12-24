@@ -302,6 +302,13 @@ The review from outside the project is still missing, so releases are marked as 
   cookies there, and clears what the site stored.
 - **Default browser.** Links of other programs open in Standard, if you choose Aegis in Windows (D-049).
 
+## Version 0.7.0: ads and trackers
+
+- **Requests for known ads and trackers are blocked** in every preset, by EasyList and EasyPrivacy (D-050).
+  Their names are not even looked up. This also covers redirects, workers and frames inside frames.
+- **The address bar shows how many** were blocked on the page. About This Site says where they would have gone.
+- **You can allow them** for one site in About This Site, or turn the blocker off in the settings.
+
 ## Compared with the design
 
 Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13; Part 7 again in phase 6). The phases here are the
@@ -312,7 +319,8 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 | Presets and their order of strictness | Four of eight run; the others refuse to start |
 | S1 and S2 | Done for cookies in 0.5.0. Autoplay does not matter while video does not play |
 | S3 and S4 | Not offered. Script engine speed-ups and WebAssembly can be turned off; the rest is not built |
-| Fingerprint levels I2 to I4, tracker blocking | Not built |
+| Tracker blocking, level "standard" | Done in 0.7.0, with lists as old as the release |
+| Fingerprint levels I2 to I4 | Not built |
 | N1 encrypted DNS, N2 Tor | Done, except WebSockets |
 | N3 bridges, a check of the real route | Not built |
 | Tier 1 modules | Done |
@@ -331,6 +339,9 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 
 - **Not ready for real banking or for hostile pages.** The sandbox is new and nobody outside
   the project has reviewed it.
+- **Some ads and trackers get through.** The lists are only as new as the installed version, and miss trackers
+  behind a name of the site itself. Places of blocked ads can stay empty. Some sites refuse to work
+  with a blocker, or need one of the blocked parts.
 - **Trackers have other ways than cookies.** The engine's cache is shared by all sites of a window, and a
   sign-in that the browser itself asked for goes along with requests from other sites. In Banking, open
   only the bank.
