@@ -7,6 +7,7 @@ has reviewed its security.
 - Sites get fewer cookies when another site sends you there (`SameSite`).
 - Some sign-in and payment fields inside other sites may stop working. If so, add the site under
   Settings, Privacy and security, "Sites where other sites may use cookies", and reload it.
+
 Aegis is made by Kavryn and was created by Ishan Munday.
 
 To install, download `aegis-setup.exe` and open it. You need 64-bit Windows 11. Windows 10 may
