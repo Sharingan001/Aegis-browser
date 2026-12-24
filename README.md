@@ -36,6 +36,9 @@ in a Windows sandbox, but nobody outside the project has reviewed it.
   reasons, and only you can lower it.
 - **Audit log:** what Aegis blocked, handed over or changed, sealed so that edits show.
   It holds site names, never full addresses, and one click clears it.
+- **History, bookmarks and settings** stay on your computer, locked to your Windows account. Each
+  Cell has its own, and one switch forgets everything when the window closes.
+- Themes, shortcuts you can change, finding text, right-click menus and developer tools.
 - Strict, Research strict and Detonation refuse to start until the browser can keep
   their promises.
 
@@ -46,7 +49,7 @@ in a Windows sandbox, but nobody outside the project has reviewed it.
 - No setting makes you anonymous, and there is no fingerprinting protection yet.
 - Research (Tor) hides your IP address, but it is not Tor Browser: sites may recognise this
   browser, and a site you sign in to knows who you are.
-- Outside Tor, names are looked up over encrypted DNS only. Quad9 sees them instead of your network,
+- Outside Tor, names are looked up over encrypted DNS only. Quad9, or the server you choose, sees them instead of your network,
   which can still see the sites you connect to.
 - Cells keep data apart, but outside Tor sites still see the same IP address in all of them.
 - An encrypted page is not a trustworthy page. No warning does not mean safe: Link Guard knows
@@ -93,8 +96,8 @@ when named: `cargo test --release --test live -- real_tor`.
 | `src/` | The browser |
 | `tests/live.rs` | Tests against the running engine |
 | `setup/` | The installer, the license collector and the release scripts |
-| `vendor/` | Three changed libraries (decisions D-031, D-032 and D-035) |
-| `docs/` | Phases, decisions, open checks, protocols and the full design (`docs/spec/`) |
+| `vendor/` | Three changed libraries (decisions D-031, D-032, D-035 and D-043) |
+| `docs/` | Phases, the [audit](docs/AUDIT.md) of features, decisions, open checks, protocols and the full design (`docs/spec/`) |
 | `branding/` | Logo, icons and colors |
 
 The earlier Linux version, which configured Firefox, was removed (decisions D-026

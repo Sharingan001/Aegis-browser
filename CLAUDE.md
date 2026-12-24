@@ -15,8 +15,8 @@ Parts the current phase needs. Full text: Aegis_Browser_MASTER_Blueprint_A-to-Z.
 1. No Chromium, Blink, Electron, CEF, or Chromium WebView.
 2. No custom browser engine, TLS, cryptography, or password vault.
 3. Order of preference: Servo preferences -> Servo's embedding API -> built-in Rust
-   modules and Aegis UI -> engine patches (numbered, each with reason + test). Patch 1
-   is the only one: a line in `vendor/servo-net` (D-035).
+   modules and Aegis UI -> engine patches (numbered, each with reason + test). All three
+   are in `vendor/servo-net` (D-035, D-043). Search for `Aegis patch`.
 4. Web content is untrusted; never expose privileged APIs to it. Services consume
    structured events only.
 5. Fail closed. Never silently fall back (especially in Tor mode).
@@ -46,18 +46,19 @@ Servo **0.9.0** (exact version in Cargo.toml). All VERIFY items for the Windows 
 are checked against this version. Re-run every check before changing it.
 
 ## Build and test (Windows)
-- Code: `src/`. Colors, fonts and icons of the window are in `src/theme.rs` only. Tests against the running engine: `tests/live.rs`.
+- Code: `src/`; the window and Aegis's own pages are in `src/window/`. Colors, fonts and icons of the window are in `src/theme.rs` only. Tests against the running engine: `tests/live.rs`.
 - Set `CARGO_TARGET_DIR` to a short path first, or linking can fail with LNK1104.
 - Build: `cargo build --release`. Run: `aegis.exe [standard|guarded|banking|research_tor] [address]`.
   A Cell is `"standard+Name"`, a disposable one `standard~` (D-034).
 - Checks: `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`,
   `cargo test --release`.
+- A new control needs a scene in `src/window/controls.rs` if it is on a new page or panel (D-044).
 - Installer: `setup\make.ps1 -Browser <aegis.exe> -Target <short folder>` builds and tests it. `setup/` is a
   crate of its own: run fmt and clippy there too.
 - Release: raise the version in Cargo.toml (and `Cargo.lock`) on `main`. GitHub then builds, signs and
   publishes it (D-039). Never commit, print or read the private update key.
 - Tests use servers on this computer only, except `real_tor`, which runs only when named.
-- `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032) and `vendor/servo-net` (D-035)
+- `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032) and `vendor/servo-net` (D-035, D-043)
   are changed copies. Check them when updating Servo or Arti. Test the second with `cargo test -p ipc-channel --lib`.
 - `main` is the main branch and must stay green in `.github/workflows/windows.yml`.
 

@@ -1053,3 +1053,59 @@ were not searched, and other products are called Aegis too.
 **Alternative:** the frame of Windows with the tabs below it, which takes more room.
 **Tests:** `only_the_edge_of_a_window_resizes_it`, `turning_the_wheel_back_stops_the_page_first`,
 `colors_are_readable_and_those_of_the_brand`.
+
+## D-041 — 2026-12-24 — Pages of our own, and what Aegis keeps
+
+**Decision (owner asked for a complete browser):** settings, history, bookmarks and downloads are
+pages that open in a tab. [AUDIT.md](AUDIT.md) lists what was missing and what does not apply.
+
+- **They are drawn by Aegis, not by the engine**, like the start page. No site can open, read or
+  imitate them, and the addresses such as `aegis://settings` do nothing in a link or a command line.
+- **Kept for each window and Cell:** history, bookmarks, the list of downloads and open tabs, in
+  files locked to the Windows account (DPAPI). Banking keeps no history unless the user turns it on.
+  Research (Tor) and disposable Cells keep nothing.
+- **A file that cannot be read** is set aside under another name, and Aegis says so.
+- **Settings can only make a window stricter.** What a preset decided is shown as fixed. A change
+  that matters for protection is in the audit log first, or it is not made.
+- **Backups** hold settings and bookmarks, are not encrypted, and show what they change before they do.
+
+**Cost:** whoever uses the Windows account can read the history. **Alternative:** pages in HTML,
+which would need a way from a page to privileged functions (rule 4).
+**Tests:** `history_is_kept` and its two opposites, `forget_on_close`, `https_only_setting`,
+`plain_scripts_setting`, `settings_need_the_audit_log`, `browsing_data_can_be_cleared`.
+
+## D-042 — 2026-12-24 — Developer tools of our own
+
+**Decision:** console, requests, storage, timing and system, below the page. Servo's own tools were
+not used, because they open a port that every program on the computer can reach.
+
+- Off until turned on in the settings, never in Banking, and kept in memory only.
+- Values of cookies and storage, sign-in headers and address parts that look like a token are left
+  out before anything is stored. The console warns once before a script can be pasted.
+
+**Cost:** Servo does not report answers, so "Requests" has no status, size or duration.
+**Tests:** `diagnostics_hide_secrets`, `diagnostics_are_off`.
+
+## D-043 — 2026-12-24 — Patches 2 and 3: passwords of browser sign-ins
+
+Servo 0.9.0 has no preference or interface for either of these, so `vendor/servo-net` changes them:
+
+- **Patch 2** (`resource_thread.rs`): the list of sign-ins starts empty and is never written. Servo
+  would keep it as readable text in `auth_cache.json`.
+- **Patch 3** (`http_loader.rs`, `resource_thread.rs`): a name and password go into that list and not
+  into the address of the page. There, scripts, the address bar, bookmarks and saved tabs would get
+  them. Clearing cookies or sites empties the list, so clearing one site signs out of all.
+
+Aegis also takes a password out of an address that the user typed before it shows or keeps it.
+**Test:** `sites_can_ask_for_a_sign_in`.
+
+## D-044 — 2026-12-24 — A program uses every control
+
+**Decision:** `src/window/controls.rs` draws the real interface without a window, finds each control
+in what a screen reader would be told, and clicks or types. A control without a name, out of reach,
+or without any effect fails the test. It runs for Standard, a small window with a Cell, Banking and
+a disposable Cell.
+
+**Cost:** it checks that a control does something, not that it does the right thing. Tests against
+the engine and a look at the real window cover that. File dialogs of Windows are not opened.
+**Tests:** `no_dead_controls_*`.

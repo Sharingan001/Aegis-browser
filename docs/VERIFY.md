@@ -69,4 +69,8 @@ version was removed (D-029).
 | False alarms of Link Guard on whole addresses, free hosting and page texts | The measured ordinary addresses are front pages only (D-036) | 7 |
 | Everyday sites work well enough | Only simple pages were tried | 7 |
 | The window on Windows 10, on several screens with different scaling, and with a screen reader | Aegis draws its own title bar since D-040. One screen at 125% was tried | 7 |
-| All keyboard shortcuts, by hand | Not covered by the tests | 7 |
+| All keyboard shortcuts, by hand | Not covered by the tests. Changing one was tried | 7 |
+| Typing through an input method, such as for Japanese | Built, but tried with a Latin keyboard only | 7 |
+| The file dialogs of backups, bookmarks and history | Reading and writing the files is tested, the dialogs of Windows are not | 7 |
+| Moving tabs with the pointer | Not covered by the tests | 7 |
+| Pages of the last time, when there are 50 | They load only when looked at. Not measured | 7 |

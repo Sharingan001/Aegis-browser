@@ -52,9 +52,26 @@ finding text, stopping a page, a choice of search engine, light colors, text siz
 | Accounts, active devices, connected services, e-mail notices, webhooks, API explorer | Aegis has no account and no server. Building them would send data off this computer |
 | Notifications of websites | Off in every preset, because the feature helps sites to recognise the browser |
 | Password store | Project rule 2 forbids building one |
-| Languages | Every text is English. A menu with one entry would be a fake control |
+| Languages | Every text is English. A menu with one entry would be a fake control. Dates can follow Windows or be written as 2026-12-24 |
 | Tablet and phone layouts | Aegis runs on Windows only. Windows from 480 by 360 points up are supported |
 | Animation library | The drawing library has the few short transitions that help |
+
+## Mistakes found while testing it
+
+The last step used every control, first by a program (`no_dead_controls_*` in `tests/live.rs`) and
+then in the real window. Each of these was fixed, and has a test where a program can see it.
+
+| Mistake | Found by |
+|---|---|
+| The password of a browser sign-in appeared in the address bar and was kept with bookmarks and tabs | Real window |
+| Servo would have written such passwords to a readable file | Reading the engine |
+| "Forget everything when this window closes" left cookies behind | Live test |
+| Values of cleared cookies stayed on the disk | Live test |
+| Open tabs were not saved when the window closed | Real window |
+| The main menu was cut off before "Settings"; the downloads bar showed one line of three | Real window, program |
+| Buttons outside a small window in History, Downloads and the console | Program |
+| A panel jumped between two layouts at some widths | Program |
+| "Run" could be pressed with nothing to run; 20 fields had no name for screen readers | Program |
 
 ## Order of work
 

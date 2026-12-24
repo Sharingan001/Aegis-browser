@@ -10,8 +10,8 @@ Work goes one phase at a time, and a phase is done when its checks pass on Windo
   Inspector, Site X-ray, Session Sweeper, Command Palette, downloads, hand-off between
   windows, the audit log, Link Guard and the Trust Ledger.
 - **The engine is [Servo](https://servo.org) 0.9.0**, an independent engine written
-  in Rust. It is used as a library, with one changed line (D-035). It draws pages and
-  runs their code.
+  in Rust. It is used as a library, with three small changes (D-035, D-043). It draws pages
+  and runs their code.
 - **Tor connections are made by Arti 0.49.0**, the Tor Project's own Rust version,
   used unmodified. Two helper libraries are changed copies: one so that Servo and Arti
   compile together (D-031), one so that pages can run in a sandbox (D-032).
@@ -42,7 +42,7 @@ removed in phase 3 (decision D-026) and from the Git history in phase 4 (D-029).
 | Continuing past a certificate error | Refused | Refused | Refused |
 | Link Cleaner, Site X-ray, Session Sweeper | On | On | Off |
 | Features that need a site permission (location, camera, notifications) | Off | Off | Off |
-| Words typed in the address bar | Search DuckDuckGo | Search DuckDuckGo | Refused |
+| Words typed in the address bar | Go to your search engine, DuckDuckGo at first | The same | Refused |
 | Own cookies and storage | Yes | Yes | Yes |
 
 In every preset, downloads need the user's agreement before anything is requested,
@@ -76,8 +76,8 @@ In Standard, Guarded and Banking, a relay inside Aegis looks up all names over H
 connections (`src/relay.rs`). Pages, frames, scripts, workers, downloads and Site X-ray use it.
 
 - **No fallback.** If the DNS server does not answer, the page does not load and Aegis says so.
-- The server is Quad9 (`https://9.9.9.9/dns-query`). `dns_resolver` in a preset's
-  `settings.json` changes it; the address must be a number, because looking up a name
+- The server is Quad9 (`https://9.9.9.9/dns-query`). The settings
+  change it; the address must be a number, because looking up a name
   would need unencrypted DNS. Aegis refuses to start with any other kind.
 - Only Aegis can use the relay: it needs a password made at each start.
 - WebSockets to named sites are refused, because Servo connects them around the relay.
@@ -134,8 +134,7 @@ Banking can have any number; Research (Tor) has none, because it already forgets
 
 **What Cells do not do:** sites see the same IP address in every Cell outside Tor, and can
 recognise the browser. Memory that Windows moves to disk, and files you save, are not cleaned.
-There is no button to delete a Cell or change its name yet: close it and delete its folder in
-`%LOCALAPPDATA%\Aegis\browser`.
+A Cell can be deleted in the settings. Its name cannot be changed.
 
 ## What phase 6 enforces: Link Guard
 
@@ -259,6 +258,28 @@ The review from outside the project is still missing, so releases are marked as 
 | `setup/tests/install.rs` | Installing, refusing while Aegis runs, updating, removing, on the files of the release |
 | `updates_must_be_signed` | Other key, changed fingerprint, old version, changed installer, nothing asked without the user |
 
+## What 0.4.0 adds: a complete browser
+
+[AUDIT.md](AUDIT.md) has the full list. The rules (D-041 to D-044):
+
+- **Pages of Aegis** for settings, history, bookmarks and downloads. No site can open or read them.
+- **Kept on this computer only**, for each window and Cell, locked to your Windows account: history,
+  bookmarks, the list of downloads and open tabs.
+
+| | Standard, Guarded | Banking | Research (Tor), disposable |
+|---|---|---|---|
+| History | Kept, can be turned off | Off, can be turned on | Never |
+| Bookmarks, list of downloads, open tabs | Kept | Kept | Never |
+| Developer tools | Off, can be turned on | Never | Off, can be turned on |
+
+- **Settings that protect more:** HTTPS only, plain scripts (no WebAssembly or script speed-ups),
+  forgetting history after a time, and forgetting everything when the window closes.
+- **A site can ask for a sign-in.** Aegis asks in its own panel, warns if the connection is not
+  encrypted, and keeps the password in memory until the window closes. No page sees it.
+- **Suggestions** in the address bar come from your history and bookmarks. Nothing is sent before
+  you press Enter.
+- **The developer tools** leave out the values of cookies and storage, and sign-in headers.
+
 ## Compared with the design
 
 Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13; Part 7 again in phase 6). The phases here are the
@@ -333,5 +354,9 @@ Windows ones; the roadmap in Part 13 numbers them differently.
   what a signed-in visitor receives.
 - Session Sweeper clears cookies, local storage and session storage. IndexedDB, service
   workers and the cache store are off in this version of Servo, so some sites do not work.
-- Not built yet: right-click menus, typing through an input method (such as for
-  Japanese), color pickers, browser sign-in dialogs, bookmarks and history.
+- **Screen readers cannot read Aegis's own interface yet.** Every control has a name, but the library
+  that passes the names to Windows is not included.
+- Servo does not report answers, so the developer tools show no status, size or duration of requests.
+  It reports only the `alt` text of images as a tooltip, not `title`.
+- Site icons in SVG do not appear.
+- Every text is English.

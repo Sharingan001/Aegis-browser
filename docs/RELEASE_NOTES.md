@@ -1,8 +1,17 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
-**New in 0.4.0:** a new look with the tabs in the title bar, a start page, smooth scrolling and an
-About panel. Aegis is made by Kavryn and was created by Ishan Munday.
+**New in 0.4.0:**
+
+- History, bookmarks and a list of downloads, kept on your computer only.
+- One page for all settings: themes, text size, search engine, shortcuts, what is kept, and stricter
+  protection.
+- Right-click menus, finding text in a page, site icons, reopening closed tabs, and going on with the
+  tabs of the last time.
+- Developer tools, off until you turn them on.
+- A new look with the tabs in the title bar, a start page and smooth scrolling.
+
+Aegis is made by Kavryn and was created by Ishan Munday.
 
 To install, download `aegis-setup.exe` and open it. You need 64-bit Windows 11. Windows 10 may
 work, but was not tried.
@@ -11,7 +20,7 @@ work, but was not tried.
   signing certificate. "More info" and "Run anyway" go on. Do this only with a file from this page.
 - It installs for your Windows account only and needs no administrator rights. You can remove it
   under Settings, Apps, Installed apps.
-- Aegis looks for updates only when you ask it to: press Ctrl+Alt+P and choose "Check for
+- Aegis looks for updates only when you ask it to: open the menu and choose "Check for
   Updates". It checks the project's signature before it uses one.
 - The licenses of Aegis and all libraries are in `LICENSES.txt`, beside the program.
 
