@@ -30,6 +30,7 @@ version was removed (D-029).
 | The sandboxed page process loads the C++ runtime from Aegis' folder only with the right the installer sets; otherwise it takes the copy in System32, if there is one | By hand, by listing the files of the process; `setup/tests/install.rs` checks the right |
 | Sites inside other sites get no cookies and no storage, `SameSite` is applied, and an exception works at once in open page processes | `other_sites_get_no_cookies`, `links_from_other_sites_carry_fewer_cookies`; need our changed `servo-net` and `servo-script` |
 | Everything a page copies passes `ClipboardDelegate::set_text` | `clipboard_commands_are_held` tests the copy event; the other ways were read in the source |
+| `IntersectionObserver`, `adoptedStyleSheets` and `aspect-ratio` work when their preferences are on (columns, container queries and writing modes did not, 2026-12-25); a user script defines `document.all` before the first script of pages, frames and new tabs; an icon with `xmlns` is drawn | `pages_have_what_sites_expect`; the icon and frames need our changed `servo-script` |
 
 ## Read in the source, not tested
 

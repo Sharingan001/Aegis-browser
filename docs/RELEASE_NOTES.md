@@ -1,6 +1,12 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.7.1:**
+
+- YouTube, GitHub, Reddit and other sites no longer stay empty. YouTube shows its search results and icons.
+- Many pages look more like they should, with newer layout features.
+- **Sound and video still do not play**, on YouTube or anywhere else. That is the next step.
+
 **New in 0.7.0:**
 
 - Aegis blocks ads and trackers, in every window. It uses EasyList and EasyPrivacy, by the

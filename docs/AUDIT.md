@@ -87,3 +87,36 @@ then in the real window. Each of these was fixed, and has a test where a program
 3. Pages: settings, history, bookmarks, downloads, developer tools, as tabs that no website can open.
 4. Everyday use: menus, suggestions, finding text, tabs, shortcuts, sign-ins.
 5. Checks: unit tests, tests against the running engine, every control used by hand or by script.
+
+## Websites, 2026-12-25
+
+After 0.7.0 was published, YouTube opened as an empty page and nothing played. Pages of 21 sites were
+opened in Aegis's engine for 10 to 25 seconds, with the blocker on, and YouTube also with it off. Nobody
+signed in, and only the top of each page was looked at.
+
+| # | Finding | Sites | Cause | State |
+|---|---|---|---|---|
+| 1 | Page stays empty or half empty | YouTube, GitHub, Reddit, BBC | `IntersectionObserver` was off | Fixed in 0.7.1 |
+| 2 | Search results hidden | YouTube | `document.all` is missing | Fixed in 0.7.1 |
+| 3 | Icons not drawn | YouTube | `xmlns` written twice (patch 7) | Fixed in 0.7.1 |
+| 4 | Wrong layout, thin titles | Flipkart, Times of India, YouTube | CSS features were off | Fixed in 0.7.1 |
+| 5 | **No sound and no video anywhere** | All | The engine is built with a player that does nothing | Step 1 |
+| 6 | YouTube and Twitch cannot play even with a player | YouTube, probably Twitch | YouTube only sends streams for `MediaSource`, which Servo lacks | Step 2 |
+| 7 | Black squares instead of icons | Wikipedia, MDN | `mask-image` is missing in the engine's layout | Step 3 |
+| 8 | "Performing security verification" was still there after 16 seconds | Stack Overflow | A check against automated programs. Aegis does not get around such checks | Open |
+| 9 | Empty gray places where ads were | The Guardian, BBC | The blocker stops requests, not places | Later |
+| 10 | Page still empty after 16 seconds, once in 18 loads with the final build | YouTube search | Unknown. It did not happen again, with or without resizing the window | Open, watch |
+| 11 | Some small animations missing, 31 script errors | Reddit | `element.animate` is off: the engine cannot play, stop or wait for one | Wait for Servo |
+
+### Order of work
+
+1. **Sound and video of ordinary files** (MP4, MP3, AAC). Windows' own decoders, called from Rust; no new
+   program to install and no change of the engine. Tried in the page sandbox on 2026-12-25: the H.264 and AAC
+   decoders work there, the speaker does not (0x80070490). So a page decodes, which keeps hostile files inside
+   the sandbox, and hands finished sound to the browser, which plays it. That also gives a mute button per tab.
+2. **`MediaSource`**, a web feature Servo does not have, on top of step 1. YouTube needs it: on 2026-12-25 it
+   offered this browser no ordinary file. The largest step, and the one that can fail.
+3. **`mask-image`** for plain icons, as a patch of the engine's layout.
+4. Empty ad places, by the hiding rules of the lists already in the program.
+
+Films behind copy protection (Netflix, Prime Video) are not planned: that needs a licensed, closed module.

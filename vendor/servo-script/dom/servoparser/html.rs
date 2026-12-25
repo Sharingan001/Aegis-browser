@@ -129,7 +129,11 @@ impl Tokenizer {
 }
 
 /// <https://html.spec.whatwg.org/multipage/#html-fragment-serialisation-algorithm>
-fn start_element<S: Serializer>(element: &Element, serializer: &mut S) -> io::Result<()> {
+fn start_element<S: Serializer>(
+    element: &Element,
+    serializer: &mut S,
+    xml: bool,
+) -> io::Result<()> {
     let name = QualName::new(
         None,
         element.namespace().clone(),
@@ -149,11 +153,15 @@ fn start_element<S: Serializer>(element: &Element, serializer: &mut S) -> io::Re
     }
 
     // Collect all the "normal" attributes
-    attributes.extend(element.attrs().borrow().iter().map(|attr| {
+    for attr in element.attrs().borrow().iter() {
+        // Aegis patch 7: the XML serializer writes `xmlns` itself. Written twice, the text is not
+        // XML, and an icon that has the attribute in its page was never drawn.
+        if xml && *attr.local_name() == local_name!("xmlns") {
+            continue;
+        }
         let qname = QualName::new(None, attr.namespace().clone(), attr.local_name().clone());
-        let value = attr.value().clone();
-        (qname, value)
-    }));
+        attributes.push((qname, attr.value().clone()));
+    }
 
     let attr_refs = attributes.iter().map(|(qname, value)| {
         let ar: AttrRef = (qname, &**value);
@@ -285,6 +293,7 @@ pub(crate) fn serialize_html_fragment<S: Serializer>(
     traversal_scope: TraversalScope,
     serialize_shadow_roots: bool,
     shadow_roots: Vec<DomRoot<ShadowRoot>>,
+    xml: bool,
 ) -> io::Result<()> {
     let iter = SerializationIterator::new(
         cx,
@@ -297,7 +306,7 @@ pub(crate) fn serialize_html_fragment<S: Serializer>(
     for cmd in iter {
         match cmd {
             SerializationCommand::OpenElement(n) => {
-                start_element(&n, serializer)?;
+                start_element(&n, serializer, xml)?;
             },
             SerializationCommand::CloseElement(name) => {
                 serializer.end_elem(name)?;
@@ -369,11 +378,12 @@ pub(crate) fn serialize_html_fragment<S: Serializer>(
 
 pub(crate) struct HtmlSerialize<'a> {
     node: &'a Node,
+    xml: bool,
 }
 
 impl<'a> HtmlSerialize<'a> {
-    pub(crate) fn new(node: &'a Node) -> HtmlSerialize<'a> {
-        HtmlSerialize { node }
+    pub(crate) fn new(node: &'a Node, xml: bool) -> HtmlSerialize<'a> {
+        HtmlSerialize { node, xml }
     }
 }
 
@@ -386,6 +396,14 @@ impl Serialize for HtmlSerialize<'_> {
         // TODO: https://github.com/servo/servo/issues/42839
         let mut cx = unsafe { temp_cx() };
         let cx = &mut cx;
-        serialize_html_fragment(cx, self.node, serializer, traversal_scope, false, vec![])
+        serialize_html_fragment(
+            cx,
+            self.node,
+            serializer,
+            traversal_scope,
+            false,
+            vec![],
+            self.xml,
+        )
     }
 }

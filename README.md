@@ -109,8 +109,8 @@ closes, except files you download.
   browser, and a site you sign in to knows who you are.
 - Outside Tor, sites see the same IP address in every Cell. The DNS server you choose (Quad9 at first)
   sees the names you look up, and your network can still see the sites you connect to.
-- Servo is young: some sites look wrong or do not work, video does not play, and live chats often
-  do not connect.
+- **Sound and video do not play yet**, on YouTube or anywhere else.
+- Servo is young: some sites look wrong or do not work, and live chats often do not connect.
 - Screen readers cannot read Aegis's own interface yet, and every text is English.
 - There are no add-ons.
 

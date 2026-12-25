@@ -20,8 +20,8 @@ use servo::{
     CreateNewWebViewRequest, EmbedderControl, EmbedderControlId, EventLoopWaker, InputMethodType,
     JSValue, LoadStatus, NavigationRequest, Opts, PermissionRequest, PrefValue, Preferences,
     RenderingContext, Servo, ServoBuilder, ServoDelegate, StorageType, StringRequest, Theme,
-    WebResourceLoad, WebResourceRequest, WebResourceResponse, WebView, WebViewBuilder,
-    WebViewDelegate, WebViewId, is_reg_domain,
+    UserContentManager, UserScript, WebResourceLoad, WebResourceRequest, WebResourceResponse,
+    WebView, WebViewBuilder, WebViewDelegate, WebViewId, is_reg_domain,
 };
 use url::Url;
 
@@ -244,6 +244,8 @@ struct Wanted {
 pub struct Engine {
     servo: Servo,
     rules: Rc<Rules>,
+    /// Not in `Rules`: it holds the engine, which holds the rules, and could then never close.
+    stand_ins: Rc<UserContentManager>,
     waker: Box<dyn EventLoopWaker>,
     user_agent: String,
     proxy: String,
@@ -253,6 +255,12 @@ pub struct Engine {
     /// The tests put their own server here.
     pub updates: update::Source,
 }
+
+/// Runs in every page before its own scripts, with the rights of the page. YouTube compares
+/// values with `document.all`, which the engine does not have, and then takes a missing value for
+/// a dangerous one and hides its search results (D-051).
+// shortcut: always null, a real list needs an engine patch if a site reads its entries.
+const STAND_INS: &str = "Object.defineProperty(Document.prototype, 'all', {configurable: true, enumerable: true, get() { return null }})";
 
 fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences {
     let mut prefs = Preferences {
@@ -287,6 +295,16 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     prefs.devtools_server_enabled = false;
     prefs.devtools_server_listen_address = settings.cross_site_cookies.join(" ");
     prefs.js_asmjs_enabled = false;
+    // Off in the engine by default, but many sites stay empty or look wrong without them.
+    // They are about layout only and give no access to anything (D-051).
+    prefs.dom_intersection_observer_enabled = true;
+    prefs.dom_adoptedstylesheet_enabled = true;
+    prefs.layout_css_aspect_ratio_enabled = true;
+    prefs.layout_css_backdrop_filter_enabled = true;
+    prefs.layout_css_font_variations_enabled = true;
+    prefs.layout_css_webkit_text_fill_color_enabled = true;
+    // Not columns, container queries and writing modes: Servo 0.9.0 says it has them and does
+    // not apply them, so a site would leave out what it has for older browsers.
     if preset.surface >= Surface::S3 || settings.plain_scripts {
         prefs.js_disable_jit = true;
         prefs.js_wasm_enabled = false;
@@ -952,12 +970,15 @@ impl WebViewDelegate for Rules {
     }
 
     fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
-        let webview = request
+        let mut builder = request
             .builder(self.context.clone())
             .delegate(parent.delegate())
             .clipboard_delegate(parent.clipboard_delegate())
-            .hidpi_scale_factor(parent.hidpi_scale_factor())
-            .build();
+            .hidpi_scale_factor(parent.hidpi_scale_factor());
+        if let Some(stand_ins) = parent.user_content_manager() {
+            builder = builder.user_content_manager(stand_ins);
+        }
+        let webview = builder.build();
         self.set_up(&webview);
         self.push(Event::Opened(webview));
     }
@@ -1076,6 +1097,8 @@ impl Engine {
             }
         }
         let id = config.cell.id();
+        let stand_ins = Rc::new(UserContentManager::new(&servo));
+        stand_ins.add_script(Rc::new(UserScript::new(STAND_INS.into(), None)));
         let rules = Rules {
             cell: config.cell,
             preset,
@@ -1098,6 +1121,7 @@ impl Engine {
         Ok(Self {
             servo,
             rules,
+            stand_ins,
             proxy,
             waker: config.waker,
             user_agent,
@@ -1124,6 +1148,7 @@ impl Engine {
             .clipboard_delegate(self.rules.clone())
             .hidpi_scale_factor(euclid::Scale::new(scale))
             .url(Url::parse("about:blank").expect("about:blank is valid"))
+            .user_content_manager(self.stand_ins.clone())
             .build();
         self.rules.set_up(&webview);
         if url.as_str() != "about:blank" {

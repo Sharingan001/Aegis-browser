@@ -1775,7 +1775,7 @@ fn serialize_document(doc: &Document) -> Fallible<DOMString> {
     let mut writer = vec![];
     if serialize(
         &mut writer,
-        &HtmlSerialize::new(doc.upcast::<Node>()),
+        &HtmlSerialize::new(doc.upcast::<Node>(), false),
         SerializeOpts::default(),
     )
     .is_err()

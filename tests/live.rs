@@ -38,8 +38,8 @@ use hyper::body::Bytes;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use servo::{
     AuthenticationRequest, ClipboardAction, DevicePoint, EmbedderControl, EventLoopWaker,
-    InputEvent, JSValue, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent,
-    MouseMoveEvent, SoftwareRenderingContext, WebView,
+    InputEvent, JSValue, JavaScriptEvaluationError, LoadStatus, MouseButton, MouseButtonAction,
+    MouseButtonEvent, MouseMoveEvent, SoftwareRenderingContext, WebView,
 };
 use url::Url;
 
@@ -99,6 +99,7 @@ const SCENARIOS: &[Scenario] = &[
     ("ads_are_blocked_in_a_cell", |dir| {
         ads_are_blocked("standard+Work", dir)
     }),
+    ("pages_have_what_sites_expect", pages_have_what_sites_expect),
     ("nothing_crosses_cells", nothing_crosses_cells),
     (
         "disposable_cells_leave_nothing",
@@ -674,15 +675,19 @@ impl Browser {
 
     #[track_caller]
     fn js(&mut self, script: &str) -> JSValue {
-        let answer = Rc::new(RefCell::new(None));
-        let slot = answer.clone();
-        self.tab
-            .evaluate_javascript(script, move |r| *slot.borrow_mut() = Some(r));
-        self.wait("a script", |_| answer.borrow().is_some());
-        answer
-            .take()
-            .unwrap()
-            .unwrap_or_else(|e| panic!("{script}: {e:?}"))
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let answer = Rc::new(RefCell::new(None));
+            let slot = answer.clone();
+            self.tab
+                .evaluate_javascript(script, move |r| *slot.borrow_mut() = Some(r));
+            self.wait("a script", |_| answer.borrow().is_some());
+            match answer.take().unwrap() {
+                // A new tab has its title a moment before the engine has changed over to its page.
+                Err(JavaScriptEvaluationError::WebViewNotReady) if Instant::now() < end => {}
+                answer => return answer.unwrap_or_else(|e| panic!("{script}: {e:?}")),
+            }
+        }
     }
 
     /// The audit log as `event site detail` lines, after checking its seals.
@@ -1384,7 +1389,8 @@ fn other_sites_get_no_cookies(dir: &Path) {
     }
     assert_eq!(names(&b, "other.test"), "late lax none plain script strict");
 
-    // Not on any other site.
+    // Not on any other site. The second frame of the page before may still ask for something.
+    b.settle();
     server.seen.lock().unwrap().clear();
     b.engine
         .navigate(&b.tab, server.url("third.test", "/page?again"));
@@ -1395,8 +1401,97 @@ fn other_sites_get_no_cookies(dir: &Path) {
     });
     for path in parts {
         let sent = cookies_sent(&server, "other.test", path);
-        assert_eq!(sent.as_deref(), Some(""), "{path}");
+        assert_eq!(
+            sent.as_deref(),
+            Some(""),
+            "{path}: {:#?}",
+            server.requests()
+        );
     }
+}
+
+/// Features that YouTube, GitHub and others need before they show anything (D-051).
+fn pages_have_what_sites_expect(dir: &Path) {
+    // The first script of the page already compares with `document.all`.
+    let early = "<!doctype html><script>var early = document.all === null</script>";
+    let frame = move |path: &str| {
+        page(
+            "",
+            &format!(
+                "{early}<title>{path}</title><script>parent.postMessage(String(early), '*')</script>"
+            ),
+        )
+    };
+    let other = Server::start(move |path| frame(path));
+    let port = other.port;
+    let server = Server::start(move |path| {
+        match path {
+            "/" => page(
+                "",
+                &format!(
+                    "{early}<title>start</title><style>body {{ margin: 0 }} svg {{ display: block }}</style>
+                    <svg xmlns='http://www.w3.org/2000/svg' width=40 height=40 viewBox='0 0 40 40'><path fill='#f00' d='M0 0h40v40H0z'/></svg>
+                    <div id=box style='width: 200px; aspect-ratio: 2'><p id=inner>x</p></div>
+                    <script>
+                    var seen = false, framed = '';
+                    onmessage = e => framed += e.data;
+                    </script>
+                    <iframe src='/frame'></iframe>
+                    <iframe src='http://other.test:{port}/frame'></iframe>
+                    <iframe srcdoc=\"{early}<script>parent.postMessage(String(early), '*')</script>\"></iframe>
+                    <script>
+                    new IntersectionObserver(e => seen = e[0].isIntersecting).observe(box);
+                    const sheet = new CSSStyleSheet();
+                    sheet.replaceSync('#inner {{ color: rgb(1, 2, 3) }}');
+                    document.adoptedStyleSheets = [sheet];
+                    </script>"
+                ),
+            ),
+            path => frame(path),
+        }
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait("the page", |b| {
+        b.js("String(window.seen && framed.length >= 12)") == text("true")
+    });
+    assert_eq!(b.js("String(early) + framed"), text("truetruetruetrue"));
+    // Old scripts take a page with `document.all` for one of Internet Explorer.
+    assert_eq!(b.js("document.all ? 'old' : 'new'"), text("new"));
+    assert_eq!(b.js("getComputedStyle(inner).color"), text("rgb(1, 2, 3)"));
+    assert_eq!(b.js("String(box.offsetHeight)"), text("100"));
+    // The engine would only pretend to have this one.
+    assert_eq!(
+        b.js("String(CSS.supports('container-type', 'inline-size'))"),
+        text("false")
+    );
+
+    // The icon is drawn, and its text is XML with one `xmlns`. As HTML it stays what it was.
+    let xml = "new XMLSerializer().serializeToString(document.querySelector('svg'))";
+    assert_eq!(
+        b.js(&format!("String({xml}.split('xmlns=').length)")),
+        text("2")
+    );
+    assert_eq!(
+        b.js("String(document.body.innerHTML.split('xmlns=').length)"),
+        text("2")
+    );
+    let (sender, picture) = channel();
+    b.tab.take_screenshot(None, move |p| {
+        let _ = sender.send(p.map(|p| p.get_pixel(20, 20).0));
+    });
+    let mut pixel = None;
+    b.wait("the picture", |_| {
+        pixel = picture.try_recv().ok();
+        pixel.is_some()
+    });
+    assert_eq!(pixel.unwrap().ok(), Some([255, 0, 0, 255]));
+
+    b.js("window.open('/new'); 0");
+    b.wait("the new tab", |b| !b.opened.is_empty());
+    b.tab = b.opened.remove(0);
+    b.wait_title("/new");
+    assert_eq!(b.js("String(early)"), text("true"));
 }
 
 /// Every kind of request that a page can make to a tracker, and one that is redirected there.

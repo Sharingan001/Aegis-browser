@@ -3703,6 +3703,7 @@ impl Node {
             traversal_scope,
             serialize_shadow_roots,
             shadow_roots,
+            false,
         )
         .expect("Serializing node failed");
 
@@ -3718,7 +3719,7 @@ impl Node {
         let mut writer = vec![];
         xml_serialize::serialize(
             &mut writer,
-            &HtmlSerialize::new(self),
+            &HtmlSerialize::new(self, true),
             xml_serialize::SerializeOpts { traversal_scope },
         )
         .map_err(|error| {

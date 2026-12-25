@@ -309,6 +309,12 @@ The review from outside the project is still missing, so releases are marked as 
 - **The address bar shows how many** were blocked on the page. About This Site says where they would have gone.
 - **You can allow them** for one site in About This Site, or turn the blocker off in the settings.
 
+## Version 0.7.1: sites that stayed empty
+
+- **YouTube, GitHub, Reddit and others show their content**, YouTube its search results and icons too (D-051).
+- **Newer layout features** work: aspect ratios, variable fonts, blurred backgrounds and others.
+- What is still missing on real sites, and the order of work: [AUDIT.md](AUDIT.md), "Websites".
+
 ## Compared with the design
 
 Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13; Part 7 again in phase 6). The phases here are the
@@ -380,7 +386,9 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - Revoked certificates are not noticed. Certificates that a company or antivirus program
   installed in Windows are not accepted.
 - Names that only a home or office network knows (`printer.local`, `intranet`) do not work.
-- Servo is young. Some sites look wrong or do not work, and video does not play.
+- Servo is young. Some sites look wrong or do not work. **No sound and no video plays** on any site yet.
+- Icons that a site cuts out with `mask-image` are colored squares, for example on Wikipedia. CSS columns,
+  container queries and vertical text do not work either.
 - A download is recognized by its address (`.zip`, `.pdf` and so on). Files served
   from other addresses need "Download Current Address" in the Command Palette.
 - A form that sends data to such an address is requested again without that data.

@@ -3572,6 +3572,18 @@ impl ScriptThread {
                     })
             })
             .unwrap_or_default();
+        // Aegis patch 8: a frame starts as an empty page, which upstream gives no user scripts. The
+        // first page of the same site then takes over that window, and missed them too.
+        let user_contents = match (incomplete.user_content_manager_id, incomplete.parent_info) {
+            (None, Some(parent)) => self
+                .documents
+                .borrow()
+                .find_window(parent)
+                .map_or(user_contents, |parent| {
+                    Rc::new(parent.userscripts().to_vec())
+                }),
+            _ => user_contents,
+        };
 
         let mut random_bytes = [0u8; 16];
         SysRng

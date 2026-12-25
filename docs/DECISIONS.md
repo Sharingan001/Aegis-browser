@@ -1227,3 +1227,31 @@ behind a name of the site itself.
 newer lists: a server would learn who uses Aegis and when.
 **Tests:** `ads_are_blocked_in_standard`, `ads_are_blocked_in_a_cell`, `the_lists_know_ads_and_trackers`,
 `rules_for_other_sites_and_exceptions_hold`.
+
+## D-051 - 2026-12-25 - Features that sites need before they show anything
+
+**Found:** YouTube stayed empty, GitHub showed no files and Reddit's scripts failed, because Servo 0.9.0
+keeps `IntersectionObserver` and other features off that it does not call finished. The ad blocker had no part in it.
+
+**Decision:**
+
+- Aegis turns on in every preset: `IntersectionObserver`, `adoptedStyleSheets`, and in CSS `aspect-ratio`,
+  `backdrop-filter`, variable fonts and `-webkit-text-fill-color`. They are about layout. They reach no
+  device, file, network or permission. Pages of 16 real sites ran with them, and none crashed.
+- **Columns, container queries and writing modes stay off.** With their switches on, Servo 0.9.0 says that
+  it has them, but does not apply them. A site would then leave out what it has for older browsers. Try
+  again with every new Servo.
+- **`document.all` is `null`.** YouTube's own safety check compares with it. Where it is missing, a missing
+  value counts as dangerous and the search results stay hidden. A user script defines it, the engine's
+  interface for this; it runs with the rights of the page. `null` keeps old scripts from taking Aegis for
+  Internet Explorer, as `undefined` did.
+- **Patch 7** in `vendor/servo-script`: an element's text as XML has `xmlns` once. With two, the engine could
+  not read its own copy of an icon and drew nothing.
+- **Patch 8**, there too: frames get user scripts as well. Upstream forgets those of the same site.
+- `examples/site.rs` opens one real site and prints its errors. The tests never use real sites.
+
+**Left off:** `element.animate` (Reddit asks for it, but the engine's animations cannot be played, stopped or
+waited for), `OffscreenCanvas` and WebGL 2 (more ways to recognize a device), IndexedDB and service workers
+(storage that Cells and Session Sweeper would have to cover first), clipboard and `execCommand`. No page of the
+audit reported that it missed them.
+**Test:** `pages_have_what_sites_expect`.
