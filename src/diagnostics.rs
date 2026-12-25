@@ -3,6 +3,7 @@
 //! that could be passwords, tokens or cookies are left out before anything is kept.
 
 use std::collections::VecDeque;
+use std::time::Instant;
 
 use http::HeaderMap;
 use serde::Deserialize;
@@ -31,6 +32,9 @@ const SHOWN: &[&str] = &[
     "content-type", "host", "if-modified-since", "origin", "pragma", "range", "sec-fetch-dest",
     "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user", "upgrade", "upgrade-insecure-requests",
     "user-agent",
+    // Of answers
+    "access-control-allow-origin", "age", "content-encoding", "date", "expires", "last-modified",
+    "server", "strict-transport-security", "vary", "x-content-type-options", "x-frame-options",
 ];
 
 pub struct Message {
@@ -52,6 +56,21 @@ pub struct Request {
     pub redirect: bool,
     /// What Aegis did with it, unless it was sent as it is.
     pub note: &'static str,
+    pub started: Instant,
+    pub answer: Option<Answer>,
+}
+
+/// In the place of a status, for an address that led to another one.
+pub const MOVED: &str = "Sent on to another address";
+
+/// What came back for a request.
+pub struct Answer {
+    /// Such as 200, or why nothing came.
+    pub status: Result<u16, String>,
+    pub headers: Vec<(String, String)>,
+    pub bytes: usize,
+    pub cached: bool,
+    pub millis: u64,
 }
 
 #[derive(Default)]
@@ -93,8 +112,41 @@ impl Diagnostics {
             headers: redacted_headers(&request.headers),
             redirect: request.is_redirect,
             note: "",
+            started: Instant::now(),
+            answer: None,
         };
         keep(&mut self.requests, entry);
+    }
+
+    /// Adds an answer to the request that it belongs to, the newest that still waits.
+    pub fn answer(&mut self, came: net::Answer) {
+        for (index, url) in came.urls.iter().enumerate() {
+            let shown = redacted_url(url.as_url());
+            let method = came.method.as_str();
+            let waits = |r: &&mut Request| {
+                r.answer.is_none() && r.tab == came.tab && r.url == shown && r.method == method
+            };
+            let Some(request) = self.requests.iter_mut().rev().find(waits) else {
+                continue;
+            };
+            let last = index + 1 == came.urls.len();
+            let status = match &came.status {
+                Ok(status) if last => Ok(*status),
+                Ok(_) => Err(MOVED.into()),
+                Err(why) => Err(cut(why, 200)),
+            };
+            request.answer = Some(Answer {
+                status,
+                headers: if last {
+                    redacted_headers(&came.headers)
+                } else {
+                    Vec::new()
+                },
+                bytes: if last { came.size } else { 0 },
+                cached: came.cached,
+                millis: request.started.elapsed().as_millis() as u64,
+            });
+        }
     }
 
     /// Says what became of the newest request.
@@ -142,7 +194,7 @@ fn redacted_headers(headers: &HeaderMap) -> Vec<(String, String)> {
         .iter()
         .map(|(name, value)| {
             let value = match name.as_str() {
-                "referer" => value
+                "referer" | "location" => value
                     .to_str()
                     .ok()
                     .and_then(|v| Url::parse(v).ok())
@@ -240,6 +292,114 @@ impl Inspection {
     }
 }
 
+/// The elements of the page, in the order of the page. With a point, also which one is there.
+pub const ELEMENTS: &str = r"((point) => {
+    const found = document.getElementsByTagName('*');
+    const all = Array.from(found).slice(0, 4000);
+    const places = new Map(all.map((e, i) => [e, i]));
+    const text = (e) => /^(script|style|textarea)$/.test(e.localName) ? '' : Array.from(e.childNodes)
+        .filter((n) => n.nodeType === 3).map((n) => n.data.trim()).filter(Boolean).join(' ').slice(0, 80);
+    const there = point && document.elementFromPoint(point[0], point[1]);
+    return JSON.stringify({
+        more: found.length > all.length,
+        at: places.get(there) ?? null,
+        rows: all.map((e) => [places.get(e.parentElement) ?? null, e.localName.slice(0, 60),
+            String(e.id).slice(0, 80), String(e.getAttribute('class') ?? '').slice(0, 120), text(e)]),
+    });
+})";
+
+/// One element: its attributes, its place on the screen and its style.
+pub const ELEMENT: &str = r"((at, name) => {
+    const e = document.getElementsByTagName('*')[at];
+    if (!e || e.localName !== name) return 'null';
+    const box = e.getBoundingClientRect(), style = getComputedStyle(e);
+    const names = ['display', 'position', 'width', 'height', 'margin-top', 'margin-right', 'margin-bottom',
+        'margin-left', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'color',
+        'background-color', 'font-family', 'font-size', 'font-weight', 'line-height', 'text-align',
+        'z-index', 'overflow-x', 'overflow-y', 'opacity', 'visibility'];
+    return JSON.stringify({
+        at,
+        name,
+        area: [box.x, box.y, box.width, box.height],
+        attributes: Array.from(e.attributes).slice(0, 60).map((a) => [a.name.slice(0, 80), a.value.slice(0, 2000)]),
+        style: names.map((n) => [n, String(style.getPropertyValue(n)).slice(0, 200)]).filter(([, v]) => v),
+    });
+})";
+
+/// The page as HTML, without what fields and marks against forged requests hold.
+pub const SOURCE: &str = r#"(() => {
+    const kind = document.doctype ? '<!DOCTYPE ' + document.doctype.name + '>\n' : '';
+    const secret = /auth|csrf|xsrf|nonce|token|key|session|secret/i;
+    return (kind + (document.documentElement?.outerHTML ?? ''))
+        .replace(/<(input|meta)\b[^>]*>/gi, (tag) => /^<input/i.test(tag) || secret.test(tag)
+            ? tag.replace(/\b(value|content)=("[^"]*"|'[^']*'|[^\s>]+)/gi, '$1="[hidden]"') : tag)
+        .replace(/\bnonce="[^"]*"/gi, 'nonce="[hidden]"')
+        .slice(0, 2000000);
+})()"#;
+
+/// An element in the list: the place of its parent, name, id, class and own text.
+type ElementRow = (Option<usize>, String, String, String, String);
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Elements {
+    pub rows: Vec<ElementRow>,
+    /// The element at the point that was asked about.
+    pub at: Option<usize>,
+    /// The page has more than the list shows.
+    pub more: bool,
+}
+
+impl Elements {
+    pub fn read(text: &str) -> Option<Self> {
+        let mut found: Self = serde_json::from_str(text).ok()?;
+        found.rows.truncate(4_000);
+        // A parent always comes first, so a page cannot build a circle.
+        for (index, row) in found.rows.iter_mut().enumerate() {
+            row.0 = row.0.filter(|parent| *parent < index);
+            for text in [&mut row.1, &mut row.2, &mut row.3, &mut row.4] {
+                *text = cut(text, 120);
+            }
+        }
+        found.at = found.at.filter(|at| *at < found.rows.len());
+        Some(found)
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Element {
+    pub at: usize,
+    pub name: String,
+    /// Left, top, width and height in CSS pixels, from the corner of the page's view.
+    pub area: [f32; 4],
+    pub attributes: Vec<(String, String)>,
+    pub style: Vec<(String, String)>,
+}
+
+impl Element {
+    pub fn read(text: &str) -> Option<Self> {
+        let mut found: Self = serde_json::from_str::<Option<Self>>(text).ok()??;
+        let secret = |text: &str| {
+            let text = text.to_lowercase();
+            SENSITIVE.iter().any(|s| text.contains(s))
+        };
+        // Such as <meta name="csrf-token" content="...">.
+        let marked = found
+            .attributes
+            .iter()
+            .any(|(name, value)| matches!(name.as_str(), "name" | "id") && secret(value));
+        for (name, value) in &mut found.attributes {
+            let holds = name == "value" || (marked && name == "content");
+            if holds || (secret(name) && !matches!(name.as_str(), "inputmode" | "autocomplete")) {
+                *value = HIDDEN.into();
+            } else if let Ok(url) = Url::parse(value) {
+                *value = redacted_url(&url);
+            }
+            *value = cut(value, 400);
+        }
+        Some(found)
+    }
+}
+
 /// A cookie, without its value.
 pub struct CookieInfo {
     pub name: String,
@@ -292,5 +452,33 @@ mod tests {
         let list = JSValue::Array(vec![JSValue::Number(1.0), JSValue::String("a".into())]);
         assert_eq!(value_text(&list), "[1, \"a\"]");
         assert!(Inspection::read("{}").is_none());
+    }
+
+    #[test]
+    fn elements_show_no_secrets_and_cannot_lead_in_circles() {
+        let list = r#"{"rows":[[0,"html","","",""],[0,"body","","a","x"],[9,"p","","",""]],"at":7,"more":false}"#;
+        let list = Elements::read(list).unwrap();
+        assert_eq!(
+            list.rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+            [None, Some(0), None]
+        );
+        assert_eq!(list.at, None);
+
+        let element = |attributes: &str| {
+            let text = format!(
+                r#"{{"at":1,"name":"a","area":[0,0,1,1],"style":[],"attributes":{attributes}}}"#
+            );
+            format!("{:?}", Element::read(&text).unwrap().attributes)
+        };
+        for secret in [
+            r#"[["value","SECRET"]]"#,
+            r#"[["name","csrf-token"],["content","SECRET"]]"#,
+            r#"[["data-token","SECRET"]]"#,
+            r#"[["href","https://a.example/?token=SECRET"]]"#,
+        ] {
+            assert!(!element(secret).contains("SECRET"), "{secret}");
+        }
+        assert!(element(r#"[["content","Shown"],["class","b"]]"#).contains("Shown"));
+        assert!(Element::read("null").is_none());
     }
 }

@@ -66,7 +66,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aegis"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "adblock",
  "arti-client",
@@ -83,6 +83,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "image",
  "percent-encoding",
  "rcgen",
  "rfd",
@@ -94,6 +95,7 @@ dependencies = [
  "servo-malloc-size-of",
  "servo-media",
  "servo-media-dummy",
+ "servo-net",
  "sha2 0.10.9",
  "tempfile",
  "tokio",

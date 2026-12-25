@@ -15,7 +15,7 @@ use servo::{
     AuthenticationRequest, ColorPicker, ContextMenu, ContextMenuAction, Cursor, DevicePoint,
     EmbedderControl, EmbedderControlId, InputEvent, InputMethodControl, MouseButton as PageButton,
     MouseButtonAction, MouseButtonEvent, OffscreenRenderingContext, PermissionRequest,
-    RenderingContext, SelectElement, SimpleDialog, WebView, WindowRenderingContext,
+    RenderingContext, SelectElement, SimpleDialog, WebView, WebViewId, WindowRenderingContext,
 };
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -25,31 +25,39 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::ModifiersState;
 use winit::platform::windows::{CornerPreference, IconExtWindows, WindowAttributesExtWindows};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowId};
+use winit::window::{CursorIcon, Icon, ResizeDirection, UserAttentionType, Window, WindowId};
 
 use crate::audit::Entry;
 use crate::bookmarks::Bookmark;
 use crate::cell::Cell;
+use crate::downloads::{CANCELLED, State};
 use crate::engine::{Config, Engine, Event, Warning, parse_address, site_of, without_password};
 use crate::handoff::Outcome;
 use crate::history::{Found, Suggestion, suggest};
 use crate::ledger::{Change, Site};
 use crate::linkguard::{Finding as Sign, Level, level};
 use crate::palette::{Action, Scope};
-use crate::profile::{LastTab, Profile, now};
-use crate::settings::{Motion, Settings, Startup, Theme};
+use crate::profile::{Kept, LastTab, Profile, now};
+use crate::settings::{Background, Motion, Settings, Startup, Theme};
 use crate::system::animations;
 use crate::theme::{self, icon};
 use crate::update::Update;
 use crate::xray::Finding;
 
 mod act;
+mod bar;
 mod controls;
 mod dock;
 mod input;
+mod motion;
 mod pages;
 mod panels;
+mod prefs;
+mod side;
+mod start;
+mod tabs;
 mod view;
+mod widgets;
 
 use act::{blank, start};
 pub use controls::{Report, check_controls};
@@ -313,8 +321,16 @@ enum Panel {
     Restore {
         settings: Box<Settings>,
         bookmarks: Vec<Bookmark>,
+        kept: Kept,
         /// What the backup changes about protection.
         changes: Vec<String>,
+    },
+    /// Changes a bookmark, a folder or a shortcut.
+    Edit {
+        what: Edited,
+        title: String,
+        url: String,
+        folder: String,
     },
     /// Asks before something that cannot be undone.
     Confirm {
@@ -347,6 +363,23 @@ enum Panel {
     },
 }
 
+/// What an edit panel is about.
+enum Edited {
+    /// A shortcut on the start page, or a new one.
+    Tile(Option<usize>),
+    /// The bookmark of this address.
+    Bookmark(String),
+    /// The folder with this name, or a new one.
+    Folder(String),
+}
+
+/// A short message above the page, and what can be done about it.
+struct Notice {
+    since: Instant,
+    text: String,
+    does: Option<(&'static str, Box<Do>)>,
+}
+
 impl Panel {
     /// Whether it waits for an answer. Aegis's own panels do not push it away.
     fn is_question(&self) -> bool {
@@ -364,6 +397,7 @@ impl Panel {
                 | Self::Updates { loading: false, .. }
                 | Self::About
                 | Self::Clear(_)
+                | Self::Edit { .. }
         )
     }
 }
@@ -379,6 +413,11 @@ enum Do {
     Close(usize),
     /// Closes all tabs from the second number on, but not the first.
     CloseOthers(usize, usize),
+    CloseThem(Vec<WebViewId>),
+    Reload(usize),
+    /// Opens a closed tab again, or forgets all of them.
+    Reopen(usize),
+    ForgetClosed,
     Duplicate(usize),
     MoveTab(usize, usize),
     /// Pins a tab, or no longer.
@@ -396,6 +435,7 @@ enum Do {
     Forget(usize),
     ForgetDownloads,
     ShowFile(PathBuf),
+    OpenFile(PathBuf),
     PickDownloads,
     /// Shows where Windows lets the user choose a browser.
     DefaultBrowser,
@@ -404,14 +444,23 @@ enum Do {
     Set(Box<Settings>),
     DeleteVisits(Vec<u64>),
     ExportHistory(Vec<Found>),
-    /// Gives the bookmark of this address a new title and address, or removes it.
-    EditBookmark(String, Option<(String, String)>),
-    RaiseBookmark(usize),
+    /// Gives the bookmark of this address a new title, address and folder, or removes it.
+    EditBookmark(String, Option<(String, String, String)>),
+    /// Puts a bookmark in the place of another one, or in a folder.
+    ShiftBookmark(usize, usize),
+    FileBookmark(usize, String),
+    /// Renames a folder. Without an old name it makes one, without a new one it removes it.
+    Folder(String, String),
+    /// Takes a page out of the reading list.
+    ReadDone(String),
+    MoveTile(usize, usize),
+    /// Changes, adds or removes a shortcut on the start page.
+    EditTile(Option<usize>, Option<(String, String)>),
     ExportBookmarks,
     ImportBookmarks,
     BackUp,
     PickBackup,
-    Restore(Box<Settings>, Vec<Bookmark>),
+    Restore(Box<Settings>, Vec<Bookmark>, Kept),
     Update(Update),
     HandOff(Cell, Url),
     /// Opens the window with this id.
@@ -426,16 +475,27 @@ enum Do {
     Dismiss,
     ClearNotice,
     ClearNotices,
+    NoticeButton,
     /// Looks for the words in the find box: backwards, forwards, or anew.
     Find(Option<bool>),
     CloseFind,
     Menu(ContextMenuAction),
     /// Runs a script of the user in the page in front.
     Script(String),
-    /// Asks the page in front for its timing and storage.
+    /// Asks the page in front for what the developer tools show.
     Inspect,
+    /// Lists the elements of the page, and finds the one at this point of it.
+    Elements(Option<(f32, f32)>),
+    Element(usize, String),
     Profiler,
     Copy(String),
+    ClearCache,
+    /// Opens this part of the sidebar, or closes it.
+    Side(String),
+    /// Opens the settings at this place.
+    Section(pages::Section),
+    /// Chooses the picture of the start page, or removes it.
+    Picture(bool),
     Restart,
     Quit,
     /// Moves the window with the pointer.
@@ -474,7 +534,7 @@ struct Browser {
     /// The field of the page that an input method may write in.
     ime: Option<InputMethodControl>,
     composing: bool,
-    notice: Option<(Instant, String)>,
+    notice: Option<Notice>,
     /// Notices of this session with their times, the newest first.
     notices: VecDeque<(u64, String)>,
     shown_downloads: Vec<usize>,
@@ -486,6 +546,8 @@ struct Browser {
     saved_at: Instant,
     /// Open the window again after closing it.
     restart: bool,
+    /// Where the sidebar lies above the page, in points.
+    side: egui::Rect,
     /// Where the page is, in physical pixels.
     page: Rect<f32, servo::DevicePixel>,
     mouse: DevicePoint,
@@ -564,7 +626,6 @@ impl App {
         let egui = EguiGlow::new(event_loop, page_context.glow_gl_api(), None, None, false);
         egui.egui_ctx
             .options_mut(|options| options.zoom_with_keyboard = false);
-        theme::load(&egui.egui_ctx);
         let draw_at = Arc::new(Mutex::new(None));
         let next = draw_at.clone();
         // The only way to ask for a redraw. `has_requested_repaint` is also true for one that is
@@ -629,6 +690,7 @@ impl App {
             moving: false,
             saved_at: Instant::now(),
             restart: false,
+            side: egui::Rect::NOTHING,
             page: Rect::zero(),
             mouse: DevicePoint::zero(),
             border: None,
@@ -639,6 +701,9 @@ impl App {
             window,
         };
         browser.apply_look();
+        if settings.start_background == Background::Picture {
+            browser.load_picture();
+        }
         let asked = self.first.as_str() != "about:blank";
         let restore = last.restarting || settings.startup == Startup::LastTabs;
         if !asked && restore && !last.tabs.is_empty() {
@@ -824,10 +889,19 @@ impl Browser {
 
     /// Says something in the bar above the page.
     fn tell(&mut self, text: impl Into<String>) {
+        self.tell_with(text, None);
+    }
+
+    /// Says something, with a button for what can be done about it.
+    fn tell_with(&mut self, text: impl Into<String>, does: Option<(&'static str, Do)>) {
         let text = text.into();
         self.notices.push_front((now(), text.clone()));
         self.notices.truncate(MAX_KEPT);
-        self.notice = Some((Instant::now(), text));
+        self.notice = Some(Notice {
+            since: Instant::now(),
+            text,
+            does: does.map(|(name, does)| (name, Box::new(does))),
+        });
         self.window.request_redraw();
     }
 
@@ -861,15 +935,21 @@ impl Browser {
         result
     }
 
-    /// Adds a tab at the end. One that stays `behind` does not come to the front.
+    /// Adds a tab, at the end or beside the one in front. One that stays `behind` does not come to the front.
     fn add_tab(&mut self, tab: Tab, behind: bool) {
+        let mut at = self.tabs.len();
+        if self.engine().with_profile(|p| p.settings.tabs_beside) {
+            // Pinned tabs stay before the others.
+            let pins = self.tabs.iter().filter(|t| t.pinned).count();
+            at = at.min((self.active + 1).max(pins));
+        }
+        let empty = tab.page() == Some(Page::Start);
         if behind {
             tab.view.hide();
-            self.tabs.push(tab);
-        } else {
-            let empty = tab.page() == Some(Page::Start);
-            self.tabs.push(tab);
-            self.show_tab(self.tabs.len() - 1);
+        }
+        self.tabs.insert(at, tab);
+        if !behind {
+            self.show_tab(at);
             self.focus_address = empty;
         }
     }
@@ -883,7 +963,8 @@ impl Browser {
             let mut tab = Tab::new(view, Some(Page::Start));
             tab.pinned = last.pinned;
             tab.sleeping = Some(last);
-            self.add_tab(tab, true);
+            tab.view.hide();
+            self.tabs.push(tab);
         }
     }
 
@@ -919,7 +1000,6 @@ impl Browser {
         self.tooltip = None;
         self.ime = None;
         self.pages.capturing = None;
-        self.pages.dock.inspected = None;
         if self.full.is_some() {
             self.leave_full_screen();
         }
@@ -933,9 +1013,6 @@ impl Browser {
             }
         }
         self.page_has_keys = !self.is_warned() && self.tab().is_some_and(|t| t.page().is_none());
-        if self.dock {
-            self.act(Do::Inspect);
-        }
         self.fit_page();
         self.update_title();
         self.window.request_redraw();
@@ -1105,12 +1182,34 @@ impl Browser {
                     }
                 }
                 Event::Inspected(id, found) => {
-                    if self.tab().is_some_and(|t| t.view.id() == id) {
+                    if self.is_front(id) {
                         self.pages.dock.inspected = Some(*found);
                     }
                 }
+                Event::Elements(id, found) if self.is_front(id) => {
+                    let at = found.at;
+                    self.pages.dock.elements = Some(*found);
+                    if at.is_some() {
+                        self.pages.dock.selected = at;
+                        self.pages.dock.look_there = true;
+                        if let Some((at, name)) = self.pages.dock.chosen() {
+                            self.act(Do::Element(at, name));
+                        }
+                    }
+                }
+                Event::Element(id, found) if self.is_front(id) => {
+                    // Without one, the page has changed since its elements were listed.
+                    if found.is_none() {
+                        self.pages.dock.selected = None;
+                    }
+                    self.pages.dock.element = found.map(|found| *found);
+                }
+                Event::Source(id, text) if self.is_front(id) => {
+                    self.pages.dock.set_source(text);
+                }
+                Event::Elements(..) | Event::Element(..) | Event::Source(..) => {}
                 Event::Notice(text) => self.tell(text),
-                Event::Downloaded(..) => {}
+                Event::Downloaded(id, _) => self.say_downloaded(id),
                 Event::Arrived(arrival) => {
                     // Dropping it tells the other window that nothing opened.
                     if self.tabs.len() < MAX_TABS {
@@ -1161,6 +1260,38 @@ impl Browser {
                 }
             }
             self.window.request_redraw();
+        }
+    }
+
+    fn is_front(&self, id: WebViewId) -> bool {
+        self.tab().is_some_and(|t| t.view.id() == id)
+    }
+
+    /// Says that a download has ended, if the user wants to hear it.
+    fn say_downloaded(&mut self, id: usize) {
+        let record = self.engine().with_profile(|p| {
+            let on = p.settings.tell_downloads;
+            p.downloads.iter().find(|r| on && r.id == id).cloned()
+        });
+        let Some(record) = record else { return };
+        let name = shorten(&record.name, 60);
+        match record.state {
+            State::Saved => {
+                let show = ("Show in folder", Do::ShowFile(record.path));
+                self.tell_with(format!("Saved {name}."), Some(show));
+            }
+            State::Held => {
+                let look = ("Look at it", Do::Run(Action::Downloads));
+                let text = format!("Held back {name}, because something about it is suspicious.");
+                self.tell_with(text, Some(look));
+            }
+            // The user knows about a download that they cancelled.
+            State::Failed(why) if why != CANCELLED => self.tell(format!("{name}: {why}")),
+            _ => return,
+        }
+        if !self.window.has_focus() {
+            self.window
+                .request_user_attention(Some(UserAttentionType::Informational));
         }
     }
 
@@ -1321,8 +1452,15 @@ impl Browser {
             let title = page.title().map(str::to_lowercase);
             return title.map_or(String::new(), |t| format!("aegis://{t}"));
         }
-        let url = tab.url().map(String::from);
-        url.filter(|u| u != "about:blank").unwrap_or_default()
+        let whole = whole_address(tab);
+        // In a small window the rest would push the site out of sight.
+        let small = self.egui.egui_ctx.content_rect().width() < 600.0;
+        let full = self.engine().with_profile(|p| p.settings.full_address);
+        if whole.is_empty() || (full && !small) {
+            return whole;
+        }
+        let host = tab.url().and_then(|u| u.host_str().map(str::to_owned));
+        host.unwrap_or(whole)
     }
 
     /// Lets an input method write in the page, where the page has a field for it.
@@ -1364,9 +1502,9 @@ impl Browser {
         if !self.editing {
             self.address = self.shown_address();
         }
-        if let (Some((since, _)), 1..) = (&self.notice, settings.notice_seconds) {
+        if let (Some(notice), 1..) = (&self.notice, settings.notice_seconds) {
             let stays = Duration::from_secs(settings.notice_seconds.into());
-            match stays.checked_sub(since.elapsed()) {
+            match stays.checked_sub(notice.since.elapsed()) {
                 Some(left) => ctx.request_repaint_after(left),
                 None => self.notice = None,
             }
@@ -1377,8 +1515,21 @@ impl Browser {
         if let Some(left) = hint {
             ctx.request_repaint_after(left);
         }
+        if self.dock && self.pages.dock.part == dock::Part::Elements {
+            let state = &self.pages.dock;
+            let due = state
+                .measured
+                .is_none_or(|at| at.elapsed() >= dock::MEASURE_EVERY);
+            if state.element.is_some() {
+                if let Some((at, name)) = state.chosen().filter(|_| due) {
+                    self.act(Do::Element(at, name));
+                }
+                ctx.request_repaint_after(dock::MEASURE_EVERY);
+            }
+        }
         let mut actions = Vec::new();
         let mut page = egui::Rect::NOTHING;
+        let mut side = egui::Rect::NOTHING;
         let blit = self
             .page_context
             .render_to_parent_callback()
@@ -1419,15 +1570,18 @@ impl Browser {
             menu: &self.menu,
             tooltip: self.tooltip.as_ref().map(|(_, text)| text.as_str()),
             suggestions: &mut self.suggestions,
-            notice: self.notice.as_ref().map(|(_, text)| text.as_str()),
+            notice: self
+                .notice
+                .as_ref()
+                .map(|n| (n.text.as_str(), n.does.as_ref().map(|(name, _)| *name))),
             notices: &self.notices,
             shown_downloads: &self.shown_downloads,
             downloads_dir: &self.downloads_dir,
-            can_reopen: !self.closed.is_empty(),
+            closed: &self.closed,
             actions: &mut actions,
         };
         self.egui.run(&self.window, |ui| {
-            view.show(ui);
+            side = view.show(ui);
             page = ui.available_rect_before_wrap();
             match own {
                 Some(Page::Start) => view.start_page(ui),
@@ -1449,12 +1603,14 @@ impl Browser {
                     })),
                 });
             }
+            view.sidebar(ui, side);
             view.show_above(ui, page, own.is_none());
             if hint.is_some() {
                 view.full_screen_hint(ui, page);
             }
         });
 
+        self.side = side;
         let scale = ctx.pixels_per_point();
         self.page = Rect::new(
             Point2D::new(page.left() * scale, page.top() * scale).round(),
@@ -1491,6 +1647,11 @@ impl Browser {
             self.act(action);
         }
     }
+}
+
+fn whole_address(tab: &Tab) -> String {
+    let url = tab.url().map(String::from);
+    url.filter(|u| u != "about:blank").unwrap_or_default()
 }
 
 fn ago(seconds: u64) -> String {

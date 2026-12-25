@@ -43,6 +43,18 @@ pub struct LastTabs {
     pub restarting: bool,
 }
 
+/// Pages that the user put aside, other than bookmarks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kept {
+    /// The reading list, the oldest first.
+    pub reading: Vec<Bookmark>,
+    /// The user's own places on the start page.
+    pub tiles: Vec<Bookmark>,
+    /// Folders for bookmarks, which may still be empty.
+    pub folders: Vec<String>,
+}
+
 pub struct Profile {
     pub dir: PathBuf,
     pub settings: Settings,
@@ -50,6 +62,7 @@ pub struct Profile {
     pub ledger: Ledger,
     pub history: History,
     pub bookmarks: Vec<Bookmark>,
+    pub kept: Kept,
     pub downloads: Vec<Record>,
     pub last_tabs: LastTabs,
     /// Set where nothing about a visit is kept. The ledger then stays in memory.
@@ -104,6 +117,7 @@ impl Profile {
             ledger: load(dir, "ledger.json", Form::Plain, &mut problems)?,
             history,
             bookmarks: load(dir, "bookmarks.bin", Form::Locked, &mut problems)?,
+            kept: load(dir, "kept.bin", Form::Locked, &mut problems)?,
             downloads,
             last_tabs: load(dir, "tabs.bin", Form::Locked, &mut problems)?,
             forgets: false,
@@ -132,12 +146,13 @@ impl Profile {
         Ok(())
     }
 
-    /// Writes the bookmarks, the list of downloads and the open tabs.
+    /// Writes the bookmarks and other kept pages, the list of downloads and the open tabs.
     pub fn save_lists(&self) -> io::Result<()> {
         if self.forgets {
             return Ok(());
         }
         save(&self.dir, "bookmarks.bin", Form::Locked, &self.bookmarks)?;
+        save(&self.dir, "kept.bin", Form::Locked, &self.kept)?;
         save(&self.dir, "downloads.bin", Form::Locked, &self.downloads)?;
         save(&self.dir, "tabs.bin", Form::Locked, &self.last_tabs)
     }
@@ -226,6 +241,7 @@ mod tests {
             "ledger.json",
             "history.bin",
             "bookmarks.bin",
+            "kept.bin",
             "downloads.bin",
             "tabs.bin",
         ] {

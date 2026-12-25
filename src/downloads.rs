@@ -56,6 +56,9 @@ pub struct Report {
     pub flags: Vec<String>,
 }
 
+/// In the place of an error, when the user stopped a download.
+pub const CANCELLED: &str = "Cancelled.";
+
 fn extension(name: &str) -> Option<String> {
     let (stem, ext) = name.trim_end_matches(['.', ' ', '\t']).rsplit_once('.')?;
     (!stem.is_empty()).then(|| ext.to_lowercase())
@@ -64,6 +67,17 @@ fn extension(name: &str) -> Option<String> {
 pub fn is_download(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
         && extension(url.path()).is_some_and(|ext| DOWNLOAD.contains(&ext.as_str()))
+}
+
+/// Whether a click may open a file of this name. Windows still warns about files from the
+/// internet, but a program should not be one click away.
+pub fn opens(name: &str) -> bool {
+    #[rustfmt::skip]
+    const OPENS: &[&str] = &[
+        "pdf", "txt", "csv", "jpg", "jpeg", "png", "gif", "webp", "mp3", "mp4", "wav", "flac",
+        "docx", "xlsx", "pptx", "zip",
+    ];
+    extension(name).is_some_and(|ext| OPENS.contains(&ext.as_str()))
 }
 
 fn detect(start: &[u8]) -> &'static str {
@@ -397,7 +411,7 @@ pub fn download(fetch: Fetch, dir: &Path, progress: &Progress) -> Result<Saved, 
     let body = response.into_body().into_reader();
     save(&name, length, body, dir, progress).map_err(|e| {
         if progress.cancelled.load(Ordering::Relaxed) {
-            "Cancelled.".into()
+            CANCELLED.into()
         } else {
             format!("Could not save the file: {e}")
         }
@@ -541,6 +555,23 @@ mod tests {
         assert_eq!(level("report.pdf", b"%PDF-1"), Level::Low);
         assert_eq!(level("v1.2.zip", b"PK\x03\x04"), Level::Low);
         assert_eq!(level("README", b"hello"), Level::Low);
+    }
+
+    #[test]
+    fn only_harmless_kinds_open_with_a_click() {
+        assert!(opens("report.PDF") && opens("a.b.txt"));
+        for name in [
+            "a.exe",
+            "a.pdf.exe",
+            "a.js",
+            "a.html",
+            "a.docm",
+            "pdf",
+            "a.pdf.lnk ",
+            "",
+        ] {
+            assert!(!opens(name), "{name}");
+        }
     }
 
     #[test]

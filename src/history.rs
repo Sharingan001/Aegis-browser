@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::engine::without_password;
+use crate::engine::{site_of, without_password};
 
 use crate::bookmarks::Bookmark;
 use crate::system;
@@ -56,6 +56,8 @@ pub enum Sort {
     Oldest,
     Title,
     MostVisited,
+    /// All visits of a site together, the site of the newest visit first.
+    Site,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -199,6 +201,14 @@ impl History {
             Sort::Oldest => found.reverse(),
             Sort::Title => found.sort_by_cached_key(|f| f.name().to_lowercase()),
             Sort::MostVisited => found.sort_by_key(|f| std::cmp::Reverse(f.ids.len())),
+            Sort::Site => {
+                let mut places = HashMap::new();
+                let mut place = |f: &Found| {
+                    let next = places.len();
+                    *places.entry(f.site()).or_insert(next)
+                };
+                found.sort_by_cached_key(&mut place);
+            }
         }
         found
     }
@@ -242,6 +252,11 @@ impl Found {
         } else {
             &self.title
         }
+    }
+
+    pub fn site(&self) -> String {
+        let site = Url::parse(&self.url).ok().and_then(|url| site_of(&url));
+        site.unwrap_or_default()
     }
 }
 
@@ -395,6 +410,16 @@ mod tests {
         assert_eq!(find("", Span::All, Sort::Title)[0].title, "Alpha");
         let most = find("", Span::All, Sort::MostVisited);
         assert_eq!((most.len(), most[0].ids.len()), (3, 2));
+        let by_site = find("", Span::All, Sort::Site);
+        assert_eq!(
+            urls(&by_site),
+            [
+                "https://b.example/x",
+                "https://b.example/x",
+                "https://a.example/",
+                "https://old.example/"
+            ]
+        );
     }
 
     #[test]
@@ -445,7 +470,7 @@ mod tests {
         let marks = [Bookmark {
             url: "https://beta.example/".into(),
             title: "Kept".into(),
-            time: 0,
+            ..Bookmark::default()
         }];
         let tabs = [("https://z.example/".into(), "Zeta tab".into())];
         let offer = |text: &str| suggest(text, &tabs, &history, &marks, 5);

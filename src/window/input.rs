@@ -34,6 +34,9 @@ impl Browser {
     /// Whether something of Aegis lies above the page, where the mouse is.
     fn is_covered(&self) -> bool {
         let ctx = &self.egui.egui_ctx;
+        if self.side.contains(self.mouse_in_points()) {
+            return true;
+        }
         let layer = ctx.layer_id_at(self.mouse_in_points());
         self.menu.is_some()
             || egui::Popup::is_any_open(ctx)

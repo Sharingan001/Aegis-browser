@@ -16,6 +16,7 @@ pub mod linkguard;
 pub mod links;
 mod media;
 pub mod palette;
+mod picture;
 pub mod preset;
 pub mod profile;
 pub mod relay;

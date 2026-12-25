@@ -1,7 +1,11 @@
-//! How Aegis looks: colors, fonts, sizes and motion, all in one place. The dark colors are
-//! those of `branding/palette.json`; all others and the accent are checked for contrast.
+//! How Aegis looks: colors, fonts and sizes, all in one place. How it moves is in
+//! `window/motion.rs`. The dark colors are those of `branding/palette.json`; all others and
+//! the accent are checked for contrast.
+//!
+//! The surfaces are matte: depth comes from their brightness and from thin edges, never from
+//! gradients, glass or glow.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,16 +16,20 @@ use egui::{
     RichText, Shape, Stroke, TextStyle, vec2,
 };
 
-use crate::settings::{ACCENTS, Density, Palette, Settings};
+use crate::settings::{ACCENTS, Density, FONTS, Palette, Settings};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Colors {
-    /// The deepest layer: the title bar, text fields and Aegis's own pages.
+    /// The deepest layer: the title bar and what lies behind Aegis's own pages.
     pub base: Color32,
+    /// The toolbar, the sidebar and groups of settings.
     pub surface: Color32,
+    /// Fields, buttons and menus.
     pub raised: Color32,
-    /// Edges, and what the pointer is on.
+    /// What the pointer is on.
     pub overlay: Color32,
+    /// Thin lines between surfaces.
+    pub edge: Color32,
     pub text: Color32,
     pub quiet: Color32,
     pub accent: Color32,
@@ -38,32 +46,54 @@ const fn rgb(hex: u32) -> Color32 {
 }
 
 const DARK: Colors = Colors {
-    base: rgb(0x0b0f19),
-    surface: rgb(0x111827),
-    raised: rgb(0x1f2937),
-    overlay: rgb(0x374151),
-    text: rgb(0xf9fafb),
-    quiet: rgb(0x9ca3af),
-    accent: rgb(0x38bdf8),
-    primary: rgb(0x0369a1),
-    solid: rgb(0x6b7280),
-    warning: rgb(0xfbbf24),
-    error: rgb(0xf87171),
+    base: rgb(0x121314),
+    surface: rgb(0x1a1b1d),
+    raised: rgb(0x242528),
+    overlay: rgb(0x35373b),
+    edge: rgb(0x2d2f32),
+    text: rgb(0xececed),
+    quiet: rgb(0xa3a5aa),
+    accent: rgb(0x8cb1d2),
+    primary: rgb(0x3b668c),
+    solid: rgb(0x676a6f),
+    warning: rgb(0xe0b252),
+    error: rgb(0xea8a80),
 };
 
 const LIGHT: Colors = Colors {
-    base: rgb(0xeef0f4),
-    surface: rgb(0xf8f9fb),
+    base: rgb(0xe9e9ea),
+    surface: rgb(0xf5f5f6),
     raised: rgb(0xffffff),
-    overlay: rgb(0xd1d5db),
-    text: rgb(0x111827),
-    quiet: rgb(0x4b5563),
-    accent: rgb(0x0369a1),
-    primary: rgb(0x0369a1),
-    solid: rgb(0x7c8594),
-    warning: rgb(0x92400e),
-    error: rgb(0xb91c1c),
+    overlay: rgb(0xd9dadc),
+    edge: rgb(0xd3d4d7),
+    text: rgb(0x1b1c1e),
+    quiet: rgb(0x54565b),
+    accent: rgb(0x33618b),
+    primary: rgb(0x33618b),
+    solid: rgb(0x82858b),
+    warning: rgb(0x85500b),
+    error: rgb(0xaa2e25),
 };
+
+/// The colors of the mark, which are the same in every theme. The same as in `logo.svg`.
+const MARK: [Color32; 3] = [rgb(0x0b0f19), rgb(0x38bdf8), rgb(0xf9fafb)];
+
+/// Sizes that several parts of the window share.
+pub mod size {
+    /// Corners of buttons, fields and rows.
+    pub const ROUND: f32 = 6.0;
+    /// Corners of groups, menus and tabs.
+    pub const ROUND_LARGE: f32 = 8.0;
+    pub const TITLE_BAR: f32 = 40.0;
+    /// The icons beside the page, and the part that opens next to them.
+    pub const RAIL: f32 = 44.0;
+    pub const SIDEBAR: f32 = 288.0;
+    /// Icons in buttons, and beside a line of text.
+    pub const ICON: f32 = 15.0;
+    pub const ICON_SMALL: f32 = 12.0;
+    /// The widest that a page of text and settings gets.
+    pub const PAGE: f32 = 780.0;
+}
 
 /// Base, surface, raised, overlay, text, quiet and solid.
 type Shades = [u32; 7];
@@ -73,22 +103,22 @@ type Shades = [u32; 7];
 fn shades(palette: Palette) -> Option<(Shades, Shades)> {
     #[rustfmt::skip]
     let shades = match palette {
-        Palette::Aegis => return None,
-        Palette::Midnight => (
-            [0x000000, 0x0b0b0c, 0x19191b, 0x2f2f33, 0xf5f5f6, 0xa1a1aa, 0x6b6b73],
-            [0xeeeeef, 0xf8f8f8, 0xffffff, 0xd4d4d8, 0x18181b, 0x52525b, 0x83838d],
+        Palette::Graphite => return None,
+        Palette::Carbon => (
+            [0x000000, 0x0c0c0d, 0x19191b, 0x2c2d30, 0xf0f0f1, 0xa1a1a6, 0x68686e],
+            [0xefefef, 0xf9f9f9, 0xffffff, 0xdcdcde, 0x141415, 0x505054, 0x808085],
         ),
-        Palette::Dusk => (
-            [0x130f1e, 0x1b1629, 0x292139, 0x443a5b, 0xfaf8ff, 0xaca4be, 0x736889],
-            [0xf0edf7, 0xf9f7fc, 0xffffff, 0xd8d1e6, 0x1f1630, 0x594f6e, 0x8b7fa4],
+        Palette::Gunmetal => (
+            [0x111417, 0x191d21, 0x24292e, 0x363d44, 0xe9ecef, 0x9fa7ae, 0x626b74],
+            [0xe5e8eb, 0xf2f4f6, 0xffffff, 0xd3d8dd, 0x181c20, 0x4f575f, 0x7c858e],
         ),
-        Palette::Forest => (
-            [0x0a1410, 0x101d17, 0x1b2c24, 0x32493d, 0xf5fbf8, 0x9cb1a6, 0x586d62],
-            [0xeaf1ed, 0xf6faf8, 0xffffff, 0xcad8d0, 0x10241b, 0x43574c, 0x788d7f],
+        Palette::Moss => (
+            [0x111412, 0x191d1a, 0x252a26, 0x373e39, 0xeaeeeb, 0xa1aaa3, 0x646d66],
+            [0xe7eae7, 0xf3f5f3, 0xffffff, 0xd5dad6, 0x191d1a, 0x515953, 0x7d867f],
         ),
-        Palette::Ember => (
-            [0x17110d, 0x201812, 0x30251d, 0x4c3d32, 0xfdf9f5, 0xb8a99b, 0x7a6a5d],
-            [0xf4efe7, 0xfbf8f3, 0xffffff, 0xddd3c5, 0x2a1f15, 0x5e5041, 0x968672],
+        Palette::Stone => (
+            [0x151312, 0x1e1b19, 0x2a2623, 0x3e3935, 0xefecea, 0xaca5a0, 0x706964],
+            [0xebe8e5, 0xf6f4f2, 0xffffff, 0xdbd6d1, 0x1e1b19, 0x5a544f, 0x89837d],
         ),
     };
     Some(shades)
@@ -96,6 +126,8 @@ fn shades(palette: Palette) -> Option<(Shades, Shades)> {
 
 thread_local! {
     static COLORS: Cell<Colors> = const { Cell::new(DARK) };
+    /// The font that the window of this thread has loaded.
+    static FONT: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// The colors in use.
@@ -145,6 +177,7 @@ pub fn chosen(palette: Palette, dark: bool, accent: [u8; 3]) -> Colors {
             surface,
             raised,
             overlay,
+            edge: raised.lerp_to_gamma(overlay, if dark { 0.5 } else { 1.0 }),
             text,
             quiet,
             solid,
@@ -198,6 +231,21 @@ pub mod icon {
     pub const UNDO: char = '\u{e7a7}';
     pub const BELL: char = '\u{ea8f}';
     pub const EDIT: char = '\u{e70f}';
+    pub const HOME: char = '\u{e80f}';
+    pub const LOCK: char = '\u{e72e}';
+    pub const UNLOCKED: char = '\u{e785}';
+    pub const COPY: char = '\u{e8c8}';
+    pub const CHECK: char = '\u{e73e}';
+    pub const COMPUTER: char = '\u{e7f8}';
+    pub const SIDEBAR: char = '\u{e90d}';
+    pub const READ_LATER: char = '\u{e736}';
+    pub const OPEN: char = '\u{e8a7}';
+    pub const WARNING: char = '\u{e7ba}';
+    pub const PEOPLE: char = '\u{e716}';
+    pub const TOOLS: char = '\u{ec7a}';
+    pub const CHEVRON: char = '\u{e76c}';
+    pub const PERMISSIONS: char = '\u{e8d7}';
+    pub const BLOCKED: char = '\u{e733}';
 }
 
 /// An edge one point wide.
@@ -205,22 +253,47 @@ pub fn line(color: Color32) -> Stroke {
     Stroke::new(1.0_f32, color)
 }
 
+/// The font for headings and names.
+pub fn strong(size: f32) -> FontId {
+    FontId::new(size, family("strong"))
+}
+
 fn family(name: &str) -> FontFamily {
     FontFamily::Name(name.into())
 }
 
-pub fn icon(icon: char, size: f32) -> RichText {
-    RichText::new(icon).font(FontId::new(size, family("icons")))
+/// The font of the icons.
+pub fn icons(size: f32) -> FontId {
+    FontId::new(size, family("icons"))
 }
 
-fn fonts() -> FontDefinitions {
+pub fn icon(icon: char, size: f32) -> RichText {
+    RichText::new(icon).font(icons(size))
+}
+
+fn font_folder() -> Option<PathBuf> {
+    std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("Fonts"))
+}
+
+/// The fonts of `FONTS` that this computer has.
+pub fn fonts_here() -> Vec<&'static str> {
+    let folder = font_folder().unwrap_or_default();
+    let here = |file: &str| folder.join(file).exists();
+    let known = FONTS.iter().filter(|(_, file, _)| here(file));
+    known.map(|(name, ..)| *name).collect()
+}
+
+fn fonts(name: &str) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
-    let folder = std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("Fonts"));
+    let folder = font_folder();
     let ordinary = fonts.families[&FontFamily::Proportional].clone();
+    let known = FONTS.iter().find(|(known, ..)| *known == name);
+    let (_, plain, bold) = known.unwrap_or(&FONTS[0]);
     // The first file that exists is used. Without any, the built-in font takes over.
     for (family, files) in [
-        (FontFamily::Proportional, &["segoeui.ttf"][..]),
-        (family("strong"), &["seguisb.ttf", "segoeui.ttf"]),
+        (FontFamily::Proportional, &[*plain, "segoeui.ttf"][..]),
+        (family("strong"), &[*bold, "seguisb.ttf", "segoeui.ttf"]),
+        (FontFamily::Monospace, &["consola.ttf"]),
         (family("icons"), &["SegoeIcons.ttf", "segmdl2.ttf"]),
     ] {
         let mut names = ordinary.clone();
@@ -229,9 +302,14 @@ fn fonts() -> FontDefinitions {
             Some((*file, data))
         });
         if let Some((file, data)) = found {
-            fonts
-                .font_data
-                .insert(file.into(), Arc::new(FontData::from_owned(data)));
+            let mut data = FontData::from_owned(data);
+            if file.starts_with("Segoe") || file == "segmdl2.ttf" {
+                // Letters lie a little lower in their line than icons do.
+                data.tweak.y_offset_factor = 0.06;
+            } else if family == FontFamily::Monospace {
+                data.tweak.y_offset_factor = 0.14;
+            }
+            fonts.font_data.insert(file.into(), Arc::new(data));
             names.insert(0, file.into());
         }
         fonts.families.insert(family, names);
@@ -239,13 +317,13 @@ fn fonts() -> FontDefinitions {
     fonts
 }
 
-/// Loads the fonts. Call it once, before the first frame.
-pub fn load(ctx: &Context) {
-    ctx.set_fonts(fonts());
-}
-
-/// Puts the user's choices in place. `moving` is false where nothing may be animated.
+/// Puts the user's choices in place, also before the first frame. `moving` is false where
+/// nothing may be animated.
 pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool) {
+    // Reading the files takes a moment, and most changes are about something else.
+    if FONT.replace(settings.font.clone()) != settings.font {
+        ctx.set_fonts(fonts(&settings.font));
+    }
     let colors = chosen(settings.palette, dark, settings.accent);
     COLORS.set(colors);
     ctx.set_zoom_factor(settings.text_size as f32 / 100.0);
@@ -256,17 +334,17 @@ pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool) {
     };
     ctx.set_theme(theme);
     let (gap, padding, height) = match settings.density {
-        Density::Comfortable => (vec2(10.0, 10.0), vec2(14.0, 8.0), 34.0),
-        Density::Standard => (vec2(8.0, 6.0), vec2(12.0, 6.0), 30.0),
-        Density::Compact => (vec2(6.0, 3.0), vec2(9.0, 3.0), 24.0),
+        Density::Comfortable => (vec2(10.0, 8.0), vec2(14.0, 7.0), 34.0),
+        Density::Standard => (vec2(8.0, 6.0), vec2(12.0, 5.0), 30.0),
+        Density::Compact => (vec2(6.0, 3.0), vec2(9.0, 3.0), 25.0),
     };
     ctx.style_mut_of(theme, |style| {
         for (name, size, font) in [
             (TextStyle::Small, 12.0, FontFamily::Proportional),
-            (TextStyle::Body, 14.0, FontFamily::Proportional),
-            (TextStyle::Button, 14.0, FontFamily::Proportional),
+            (TextStyle::Body, 13.5, FontFamily::Proportional),
+            (TextStyle::Button, 13.5, FontFamily::Proportional),
             (TextStyle::Heading, 20.0, family("strong")),
-            (TextStyle::Monospace, 13.0, FontFamily::Monospace),
+            (TextStyle::Monospace, 12.5, FontFamily::Monospace),
         ] {
             style.text_styles.insert(name, FontId::new(size, font));
         }
@@ -276,6 +354,7 @@ pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool) {
         style.spacing.interact_size.y = height;
         style.spacing.icon_width = 20.0;
         style.spacing.combo_width = 180.0;
+        style.spacing.menu_margin = egui::Margin::same(6);
         // Room of its own, so that the bar never covers a control.
         style.spacing.scroll.floating_allocated_width = 10.0;
 
@@ -283,6 +362,16 @@ pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool) {
         visuals.panel_fill = colors.surface;
         visuals.window_fill = colors.raised;
         visuals.window_stroke = line(colors.overlay);
+        visuals.window_corner_radius = CornerRadius::same(size::ROUND_LARGE as u8);
+        visuals.menu_corner_radius = CornerRadius::same(size::ROUND_LARGE as u8);
+        // Just enough to part a menu from a page of the same brightness.
+        visuals.popup_shadow = egui::Shadow {
+            offset: [0, 4],
+            blur: 12,
+            spread: 0,
+            color: Color32::from_black_alpha(if dark { 90 } else { 40 }),
+        };
+        visuals.window_shadow = visuals.popup_shadow;
         visuals.extreme_bg_color = if dark { colors.base } else { colors.raised };
         visuals.code_bg_color = colors.base;
         visuals.faint_bg_color = colors.raised;
@@ -291,11 +380,11 @@ pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool) {
         visuals.warn_fg_color = colors.warning;
         visuals.error_fg_color = colors.error;
         visuals.selection.bg_fill = colors.primary;
-        visuals.selection.stroke = line(Color32::WHITE);
+        visuals.selection.stroke = line(colors.accent);
         let widgets = &mut visuals.widgets;
         for (state, fill, edge) in [
-            (&mut widgets.noninteractive, colors.surface, colors.raised),
-            (&mut widgets.inactive, colors.raised, colors.overlay),
+            (&mut widgets.noninteractive, colors.surface, colors.edge),
+            (&mut widgets.inactive, colors.raised, colors.edge),
             (&mut widgets.hovered, colors.overlay, colors.overlay),
             (&mut widgets.active, colors.overlay, colors.accent),
             (&mut widgets.open, colors.overlay, colors.overlay),
@@ -304,19 +393,15 @@ pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool) {
             state.weak_bg_fill = fill;
             state.bg_stroke = line(edge);
             state.fg_stroke = line(colors.text);
-            state.corner_radius = CornerRadius::same(7);
+            state.corner_radius = CornerRadius::same(size::ROUND as u8);
             state.expansion = 0.0;
-        }
-        if !dark {
-            widgets.noninteractive.bg_stroke = line(colors.overlay);
         }
     });
 }
 
 /// The shield of `branding/logo.svg`, whose drawing is 160 units wide.
 pub fn logo(painter: &Painter, area: Rect) {
-    // The same colors in every theme, like any logo.
-    let (base, text, accent) = (DARK.base, DARK.text, DARK.accent);
+    let [base, accent, text] = MARK;
     let at = |x: f32, y: f32| area.min + vec2(x, y) * (area.width() / 160.0);
     let curve = |points| {
         CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, Stroke::NONE)
@@ -390,7 +475,8 @@ mod tests {
         let brand = include_str!("../branding/palette.json");
         let c = DARK;
         for c in [
-            c.base, c.surface, c.raised, c.overlay, c.solid, c.text, c.quiet, c.accent,
+            c.base, c.surface, c.raised, c.overlay, c.edge, c.solid, c.text, c.quiet, c.accent,
+            c.primary,
         ] {
             let name = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
             assert!(brand.contains(&name), "{name}");

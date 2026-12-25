@@ -19,26 +19,52 @@ pub enum Theme {
     Light,
 }
 
-/// The colors of the window, each in a dark and a light form.
+/// The colors of the window, each in a dark and a light form. Files keep the names that
+/// they had before 0.9.0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum Palette {
     #[default]
-    Aegis,
-    Midnight,
-    Dusk,
-    Forest,
-    Ember,
+    #[serde(rename = "aegis")]
+    Graphite,
+    #[serde(rename = "midnight")]
+    Carbon,
+    #[serde(rename = "dusk")]
+    Gunmetal,
+    #[serde(rename = "forest")]
+    Moss,
+    #[serde(rename = "ember")]
+    Stone,
 }
 
 impl Palette {
     pub const ALL: [(Self, &'static str); 5] = [
-        (Self::Aegis, "Aegis"),
-        (Self::Midnight, "Midnight"),
-        (Self::Dusk, "Dusk"),
-        (Self::Forest, "Forest"),
-        (Self::Ember, "Ember"),
+        (Self::Graphite, "Graphite"),
+        (Self::Carbon, "Carbon"),
+        (Self::Gunmetal, "Gunmetal"),
+        (Self::Moss, "Moss"),
+        (Self::Stone, "Stone"),
     ];
+}
+
+/// How wide a tab may get.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabWidth {
+    Narrow,
+    #[default]
+    Standard,
+    Wide,
+}
+
+/// What lies behind the start page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Background {
+    #[default]
+    Plain,
+    Lines,
+    /// A copy of the user's picture, in the folder of the window.
+    Picture,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,17 +112,55 @@ pub const RESOLVERS: [(&str, &str); 3] = [
 ];
 
 pub const ACCENTS: [(&str, [u8; 3]); 6] = [
-    ("Sky", [0x38, 0xbd, 0xf8]),
-    ("Indigo", [0x81, 0x8c, 0xf8]),
-    ("Emerald", [0x34, 0xd3, 0x99]),
-    ("Amber", [0xfb, 0xbf, 0x24]),
-    ("Rose", [0xfb, 0x71, 0x85]),
-    ("Slate", [0x94, 0xa3, 0xb8]),
+    ("Steel", [0x8c, 0xb1, 0xd2]),
+    ("Sage", [0x8f, 0xbf, 0x9f]),
+    ("Sand", [0xd6, 0xb3, 0x74]),
+    ("Clay", [0xd9, 0x92, 0x82]),
+    ("Sky", BEFORE),
+    ("Silver", [0xb6, 0xb9, 0xbf]),
+];
+/// The usual accent before 0.9.0.
+const BEFORE: [u8; 3] = [0x38, 0xbd, 0xf8];
+
+/// Fonts for the window, with their ordinary and their strong file.
+pub const FONTS: [(&str, &str, &str); 5] = [
+    ("Segoe UI", "segoeui.ttf", "seguisb.ttf"),
+    ("Calibri", "calibri.ttf", "calibrib.ttf"),
+    ("Verdana", "verdana.ttf", "verdanab.ttf"),
+    ("Tahoma", "tahoma.ttf", "tahomabd.ttf"),
+    ("Arial", "arial.ttf", "arialbd.ttf"),
+];
+
+/// Parts of the engine that Servo has not finished. Name, title, and what to expect.
+pub const EXPERIMENTS: [(&str, &str, &str); 4] = [
+    (
+        "columns",
+        "Columns",
+        "Text in several columns, as newspapers have. The engine may lay them out wrongly.",
+    ),
+    (
+        "containers",
+        "Container queries",
+        "Lets a part of a page adapt to its own size. The engine may accept them and do nothing.",
+    ),
+    (
+        "animations",
+        "Animations by scripts",
+        "Lets scripts animate a page with element.animate. The engine cannot pause or await them.",
+    ),
+    (
+        "mathml",
+        "Formulas",
+        "Draws formulas written in MathML. Only simple ones look right.",
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Counts changes of the usual look. Files before 0.9.0 lack it.
+    #[serde(default)]
+    pub look: u32,
     pub link_cleaner: bool,
     pub link_cleaner_keep: KeepMap,
     pub sweep_after_days: u32,
@@ -119,12 +183,22 @@ pub struct Settings {
     pub accent: [u8; 3],
     /// Percent.
     pub text_size: u32,
+    /// One of `FONTS`.
+    pub font: String,
     pub density: Density,
     pub motion: Motion,
+    pub tab_width: TabWidth,
+    pub home_button: bool,
+    /// Shows the icons of the sidebar also while it is closed.
+    pub side_rail: bool,
+    /// The part of the sidebar that is open, or empty.
+    pub sidebar: String,
     /// Tells pages that the user prefers dark colors, which they can see.
     pub dark_pages: bool,
     /// Percent, for new tabs.
     pub page_zoom: u32,
+    /// Usual text size of pages, in CSS pixels.
+    pub page_text: u32,
     /// `2026-12-24 14:05` instead of what Windows is set to.
     pub iso_dates: bool,
 
@@ -132,13 +206,26 @@ pub struct Settings {
     /// An address, or empty.
     pub home: String,
     pub bookmarks_bar: bool,
+    pub start_tiles: bool,
     pub start_presets: bool,
     pub start_recent: bool,
     pub start_bookmarks: bool,
+    pub start_clock: bool,
+    pub start_background: Background,
+    /// New tabs open beside the one in front, not at the end.
+    pub tabs_beside: bool,
+    /// Links that open a new tab bring it to the front.
+    pub links_front: bool,
+    /// Asks before several tabs close at once.
+    pub ask_close: bool,
+    /// The window closes with its last tab.
+    pub last_tab_closes: bool,
     /// An address with `%s`, or empty for no searches.
     pub search: String,
     /// Offers known pages while an address is typed. Nothing is sent for it.
     pub suggestions: bool,
+    /// Off, the address bar shows only the site until the user clicks it.
+    pub full_address: bool,
     /// Without a choice, every preset but Banking keeps a history.
     pub keep_history: Option<bool>,
     pub history_days: u32,
@@ -150,6 +237,15 @@ pub struct Settings {
     /// Zero keeps a notice until it is closed.
     pub notice_seconds: u32,
     pub downloads_dir: Option<PathBuf>,
+    pub ask_folder: bool,
+    /// Opens the list when a download starts.
+    pub show_downloads: bool,
+    /// Says when a download has ended.
+    pub tell_downloads: bool,
+    /// Keeps parts of pages in memory, to show them again faster.
+    pub cache: bool,
+    /// Names from `EXPERIMENTS` that are on.
+    pub experiments: Vec<String>,
     pub developer: bool,
     /// Commands whose shortcut the user changed. An empty text means none.
     pub shortcuts: BTreeMap<String, String>,
@@ -158,6 +254,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            look: 1,
             link_cleaner: true,
             link_cleaner_keep: KeepMap::new(),
             sweep_after_days: 14,
@@ -172,19 +269,33 @@ impl Default for Settings {
             palette: Palette::default(),
             accent: ACCENTS[0].1,
             text_size: 100,
+            font: FONTS[0].0.into(),
             density: Density::default(),
             motion: Motion::default(),
+            tab_width: TabWidth::default(),
+            home_button: true,
+            side_rail: true,
+            sidebar: String::new(),
             dark_pages: false,
             page_zoom: 100,
+            page_text: 16,
             iso_dates: false,
             startup: Startup::default(),
             home: String::new(),
             bookmarks_bar: false,
+            start_tiles: true,
             start_presets: true,
             start_recent: true,
             start_bookmarks: true,
+            start_clock: false,
+            start_background: Background::default(),
+            tabs_beside: false,
+            links_front: false,
+            ask_close: false,
+            last_tab_closes: true,
             search: SEARCH[0].1.into(),
             suggestions: true,
+            full_address: true,
             keep_history: None,
             history_days: 90,
             forget_on_close: false,
@@ -192,6 +303,11 @@ impl Default for Settings {
             plain_scripts: false,
             notice_seconds: 10,
             downloads_dir: None,
+            ask_folder: false,
+            show_downloads: true,
+            tell_downloads: true,
+            cache: true,
+            experiments: Vec::new(),
             developer: false,
             shortcuts: BTreeMap::new(),
         }
@@ -216,8 +332,18 @@ impl Settings {
     /// Settings a file may not hold are put back to what works.
     pub fn repaired(mut self) -> Self {
         let usual = Self::default();
+        if self.look == 0 && self.accent == BEFORE {
+            self.accent = usual.accent;
+        }
+        self.look = usual.look;
+        if FONTS.iter().all(|(name, ..)| *name != self.font) {
+            self.font = usual.font;
+        }
+        self.experiments
+            .retain(|on| EXPERIMENTS.iter().any(|(name, ..)| name == on));
         self.text_size = self.text_size.clamp(80, 150);
         self.page_zoom = self.page_zoom.clamp(30, 300);
+        self.page_text = self.page_text.clamp(9, 32);
         self.sweep_after_days = self.sweep_after_days.clamp(1, 365);
         self.history_days = self.history_days.clamp(1, 3650);
         self.notice_seconds = self.notice_seconds.min(60);
@@ -287,6 +413,13 @@ impl Settings {
                 }
             }
         }
+        for (name, title, _) in EXPERIMENTS {
+            let has = |s: &Self| s.experiments.iter().any(|on| on == name);
+            if has(self) != has(old) {
+                let word = if has(self) { "on" } else { "off" };
+                changes.push(format!("Experiment \"{title}\" {word}"));
+            }
+        }
         if self.dns_resolver != old.dns_resolver {
             changes.push(format!("DNS server {}", self.dns_resolver));
         }
@@ -298,6 +431,8 @@ impl Settings {
         self.dns_resolver != old.dns_resolver
             || self.https_only != old.https_only
             || self.plain_scripts != old.plain_scripts
+            || self.page_text != old.page_text
+            || self.experiments != old.experiments
     }
 }
 
@@ -350,6 +485,24 @@ mod tests {
         let old = br#"{"link_cleaner": false, "dns_resolver": "https://9.9.9.9/dns-query"}"#;
         let old = Settings::import(old).unwrap();
         assert!(!old.link_cleaner && old.block_ads);
+    }
+
+    #[test]
+    fn older_files_get_the_new_look_unless_the_user_chose_one() {
+        let read = |text: &str| serde_json::from_str::<Settings>(text).unwrap().repaired();
+        let old = read(r#"{"accent": [56, 189, 248], "palette": "aegis"}"#);
+        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Graphite));
+        assert_eq!(read(r#"{"accent": [1, 2, 3]}"#).accent, [1, 2, 3]);
+        // Chosen again since then, it stays.
+        assert_eq!(
+            read(r#"{"accent": [56, 189, 248], "look": 1}"#).accent,
+            BEFORE
+        );
+        assert_eq!(read(r#"{"palette": "ember"}"#).palette, Palette::Stone);
+        let odd = read(r#"{"font": "../x", "experiments": ["columns", "x"], "page_text": 900}"#);
+        assert_eq!(odd.font, "Segoe UI");
+        assert_eq!(odd.experiments, ["columns"]);
+        assert_eq!(odd.page_text, 32);
     }
 
     #[test]

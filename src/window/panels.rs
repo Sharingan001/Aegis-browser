@@ -4,8 +4,11 @@
 use egui::{Align, Key as EguiKey, Layout, RichText, Sense, TextEdit, Ui, vec2};
 use servo::{SelectElementOptionOrOptgroup, SimpleDialog};
 
-use super::view::{CELL_COLORS, View, called, pick, primary, tick, white, write_in};
-use super::{Do, Panel, ago, file_name, shorten};
+use super::view::{CELL_COLORS, View};
+use super::widgets::{
+    button, button_if, called, colored, option, primary, segments, tick, write_in,
+};
+use super::{Do, Edited, Panel, ago, file_name, shorten};
 use crate::cell::{Cell, Kind};
 use crate::downloads;
 use crate::engine::{site_of, sites_in};
@@ -19,6 +22,7 @@ use crate::shortcuts::keys_of;
 use crate::theme;
 use crate::update;
 use crate::xray::Severity;
+
 impl View<'_> {
     pub fn panel(&mut self, ui: &mut Ui) {
         let scope = self.scope();
@@ -46,23 +50,14 @@ impl View<'_> {
                 ui.spacing_mut().button_padding.y = 3.0;
                 ui.add_space(6.0);
                 for (index, command) in found.iter().enumerate() {
-                    let color = if index == 0 {
-                        theme::colors().text
-                    } else {
-                        theme::colors().quiet
-                    };
                     let about = match keys_of(command, &self.settings.shortcuts) {
                         "" => command.description.to_owned(),
                         keys => format!("{}   {keys}", command.description),
                     };
-                    let about = RichText::new(about).small().color(color);
-                    let row = egui::Button::selectable(index == 0, command.title)
-                        .right_text(about)
-                        .truncate()
-                        .min_size(vec2(ui.available_width(), 0.0));
-                    if ui.add(row).on_hover_text(command.description).clicked()
-                        || (index == 0 && entered)
-                    {
+                    let space = vec2(ui.available_width(), 28.0);
+                    let row =
+                        super::widgets::row(ui, index == 0, None, command.title, about, space);
+                    if row.on_hover_text(command.description).clicked() || (index == 0 && entered) {
                         actions.push(Do::Run(command.action));
                     }
                 }
@@ -96,17 +91,14 @@ impl View<'_> {
                     ui.horizontal(|ui| {
                         ui.label("Color of this Cell:");
                         for (index, (name, color)) in CELL_COLORS.iter().enumerate() {
-                            if ui
-                                .add(egui::Button::new(white(name)).fill(*color))
-                                .clicked()
-                            {
+                            if colored(ui, name, *color).clicked() {
                                 actions.push(set(&|s| s.cell_color = index));
                             }
                         }
                     });
                 }
                 ui.add_space(4.0);
-                if ui.button("Change it in the settings").clicked() {
+                if button(ui, "Change it in the settings").clicked() {
                     actions.push(Do::Dismiss);
                     actions.push(Do::Run(Action::Settings));
                 }
@@ -178,12 +170,12 @@ impl View<'_> {
                 }
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    let clear = ui.button("Clear cookies and storage");
+                    let clear = button(ui, "Clear cookies and storage");
                     let clear = clear.on_hover_text("You will be signed out of this site.");
                     if clear.clicked() {
                         actions.push(Do::Sweep(vec![site.clone()]));
                     }
-                    if ui.button("Warning signs").clicked() {
+                    if button(ui, "Warning signs").clicked() {
                         actions.push(Do::Dismiss);
                         actions.push(Do::Run(Action::Trust));
                     }
@@ -205,6 +197,80 @@ impl View<'_> {
                 ui.label("Nobody outside the project has reviewed its security yet.");
                 buttons(ui, actions, None, "Close");
             }
+            Panel::Edit {
+                what,
+                title,
+                url,
+                folder,
+            } => {
+                let (heading, name) = match what {
+                    Edited::Tile(None) => ("Add a shortcut", "Title"),
+                    Edited::Tile(Some(_)) => ("Change the shortcut", "Title"),
+                    Edited::Bookmark(_) => ("Change the bookmark", "Title"),
+                    Edited::Folder(old) if old.is_empty() => ("New folder", "Name"),
+                    Edited::Folder(_) => ("Rename the folder", "Name"),
+                };
+                ui.heading(heading);
+                ui.add_space(4.0);
+                let mut fields = vec![(name, &mut *title, "")];
+                if !matches!(what, Edited::Folder(_)) {
+                    fields.push(("Address", &mut *url, "example.com"));
+                }
+                if matches!(what, Edited::Bookmark(_)) {
+                    fields.push(("Folder", &mut *folder, "None"));
+                }
+                let mut entered = false;
+                egui::Grid::new("edit").num_columns(2).show(ui, |ui| {
+                    for (index, (name, text, hint)) in fields.into_iter().enumerate() {
+                        let label = ui.label(name);
+                        let width = (ui.available_width() - 20.0).clamp(160.0, 520.0);
+                        let field = TextEdit::singleline(text)
+                            .hint_text(hint)
+                            .margin(egui::Margin::symmetric(8, 6))
+                            .desired_width(width);
+                        let field = ui.add(field).labelled_by(label.id);
+                        // The keyboard starts in the first one, once.
+                        let shown = ui.id().with("keyboard");
+                        if index == 0 && !ui.data(|d| d.get_temp(shown)).unwrap_or(false) {
+                            ui.data_mut(|d| d.insert_temp(shown, true));
+                            field.request_focus();
+                        }
+                        entered |=
+                            field.lost_focus() && ui.input(|i| i.key_pressed(EguiKey::Enter));
+                        ui.end_row();
+                    }
+                });
+                if matches!(what, Edited::Bookmark(_)) {
+                    let folders = self
+                        .engine
+                        .with_profile(|p| crate::bookmarks::folders(&p.kept.folders, &p.bookmarks));
+                    ui.horizontal_wrapped(|ui| {
+                        for name in folders.iter().take(20) {
+                            if option(ui, folder == name, shorten(name, 30)).clicked() {
+                                folder.clone_from(name);
+                            }
+                        }
+                    });
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if primary(ui, "Save").clicked() || entered {
+                        actions.push(match what {
+                            Edited::Tile(at) => {
+                                Do::EditTile(*at, Some((title.clone(), url.clone())))
+                            }
+                            Edited::Bookmark(old) => {
+                                let new = (title.clone(), url.clone(), folder.clone());
+                                Do::EditBookmark(old.clone(), Some(new))
+                            }
+                            Edited::Folder(old) => Do::Folder(old.clone(), title.clone()),
+                        });
+                    }
+                    if button(ui, "Cancel").clicked() {
+                        actions.push(Do::Dismiss);
+                    }
+                });
+            }
             Panel::Updates { result, loading } => {
                 ui.heading("Updates");
                 ui.label(format!("This is Aegis {}.", update::VERSION));
@@ -223,7 +289,7 @@ impl View<'_> {
                         if *loading {
                             ui.label("Downloading and checking it...");
                             ui.spinner();
-                        } else if ui.add(primary("Update")).clicked() {
+                        } else if primary(ui, "Update").clicked() {
                             actions.push(Do::Update(update.clone()));
                         }
                     }
@@ -325,14 +391,13 @@ impl View<'_> {
                     } else {
                         "Do not open"
                     };
-                    if ui.add(primary(leave)).clicked() {
+                    if primary(ui, leave).clicked() {
                         actions.push(Do::Dismiss);
                     }
                     let elsewhere = !warning.open && !warning.form && self.preset.takes_pages();
                     if elsewhere
                         && let Ok(cell) = Cell::parse(&format!("{}~", self.preset.name))
-                        && ui
-                            .button("Open in a disposable Cell")
+                        && button(ui, "Open in a disposable Cell")
                             .on_hover_text(
                                 "A separate window without your cookies. It asks once more.",
                             )
@@ -340,16 +405,12 @@ impl View<'_> {
                     {
                         actions.push(Do::HandOff(cell, warning.url.clone()));
                     }
-                    if ui
-                        .add_enabled(!block || *sure, egui::Button::new("Go on"))
-                        .clicked()
-                    {
+                    if button_if(ui, !block || *sure, "Go on").clicked() {
                         actions.push(Do::Proceed(false));
                     }
                     if !block
                         && !routine
-                        && ui
-                            .button("Go on, no more cautions here")
+                        && button(ui, "Go on, no more cautions here")
                             .on_hover_text(
                                 "You can undo this under \"View Warning Signs and Trust Ledger\"",
                             )
@@ -389,7 +450,7 @@ impl View<'_> {
                             ui.horizontal_wrapped(|ui| {
                                 ui.strong(name.as_str());
                                 let mut offer = |ui: &mut Ui, label, change| {
-                                    if ui.button(label).clicked() {
+                                    if button(ui, label).clicked() {
                                         actions.push(Do::Trust(name.clone(), change));
                                     }
                                 };
@@ -435,11 +496,11 @@ impl View<'_> {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     for target in targets.iter() {
-                        if ui.button(format!("Open in {}", target.label())).clicked() {
+                        if button(ui, format!("Open in {}", target.label())).clicked() {
                             actions.push(Do::HandOff(target.clone(), url.clone()));
                         }
                     }
-                    if ui.button("Cancel").clicked() {
+                    if button(ui, "Cancel").clicked() {
                         actions.push(Do::Dismiss);
                     }
                 });
@@ -450,7 +511,7 @@ impl View<'_> {
                 let startable = PRESETS.iter().filter(|p| p.blocked.is_none());
                 ui.horizontal_wrapped(|ui| {
                     for cell in startable.map(Cell::main).chain(named.iter().cloned()) {
-                        if cell != self.cell && ui.button(cell.label()).clicked() {
+                        if cell != self.cell && button(ui, cell.label()).clicked() {
                             actions.push(Do::OpenCell(cell.id()));
                         }
                     }
@@ -468,11 +529,10 @@ impl View<'_> {
                         );
                         let entered =
                             field.lost_focus() && ui.input(|i| i.key_pressed(EguiKey::Enter));
-                        if ui.button("Create").clicked() || entered {
+                        if button(ui, "Create").clicked() || entered {
                             actions.push(Do::OpenCell(format!("{}+{}", preset.name, name.trim())));
                         }
-                        if ui
-                            .button("Disposable")
+                        if button(ui, "Disposable")
                             .on_hover_text(
                                 "Keeps nothing when it closes, except files you download",
                             )
@@ -520,14 +580,13 @@ impl View<'_> {
                 let keeps = self.cell.keeps_data();
                 ui.horizontal_wrapped(|ui| {
                     ui.label("How far back:");
-                    for (hours, name) in [
+                    let all = [
                         (Some(1), "Last hour"),
                         (Some(24), "Last day"),
                         (Some(7 * 24), "Last week"),
                         (None, "Everything"),
-                    ] {
-                        pick(ui, &mut choice.hours, hours, name);
-                    }
+                    ];
+                    segments(ui, &mut choice.hours, &all);
                 });
                 if keeps {
                     tick(ui, &mut choice.history, "History");
@@ -551,6 +610,7 @@ impl View<'_> {
             Panel::Restore {
                 settings,
                 bookmarks,
+                kept,
                 changes,
             } => {
                 ui.heading("Restore this backup?");
@@ -564,7 +624,7 @@ impl View<'_> {
                         ui.colored_label(ui.visuals().warn_fg_color, format!("- {change}"));
                     }
                 }
-                let restore = Do::Restore(settings.clone(), bookmarks.clone());
+                let restore = Do::Restore(settings.clone(), bookmarks.clone(), kept.clone());
                 buttons(ui, actions, Some(("Restore", restore)), "Cancel");
             }
             Panel::Confirm {
@@ -657,8 +717,13 @@ impl View<'_> {
                     .show(ui, |ui| {
                         let mut row = |ui: &mut Ui, option: &servo::SelectElementOption| {
                             let on = chosen.contains(&option.id);
-                            let label = egui::Button::selectable(on, option.label.as_str());
-                            if ui.add_enabled(!option.is_disabled, label).clicked() {
+                            let label = option.label.as_str();
+                            let label = ui
+                                .add_enabled_ui(!option.is_disabled, |ui| {
+                                    super::widgets::option(ui, on, label)
+                                })
+                                .inner;
+                            if label.clicked() {
                                 match (multiple, on) {
                                     (true, true) => chosen.retain(|id| *id != option.id),
                                     (true, false) => chosen.push(option.id),
@@ -698,11 +763,11 @@ pub(super) fn buttons(ui: &mut Ui, actions: &mut Vec<Do>, yes: Option<(&str, Do)
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         if let Some((label, action)) = yes
-            && ui.button(label).clicked()
+            && button(ui, label).clicked()
         {
             actions.push(action);
         }
-        if ui.button(no).clicked() {
+        if button(ui, no).clicked() {
             actions.push(Do::Dismiss);
         }
     });

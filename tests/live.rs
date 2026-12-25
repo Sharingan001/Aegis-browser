@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use aegis::cell::{self, Cell};
-use aegis::diagnostics::Inspection;
+use aegis::diagnostics::{Element, Elements, Inspection, MOVED};
 use aegis::downloads::{Saved, State};
 use aegis::engine::{Config, Engine, Event, Warning};
 use aegis::handoff::{self, Outcome, Refusal};
@@ -181,6 +181,30 @@ const SCENARIOS: &[Scenario] = &[
     ("sites_can_ask_for_a_sign_in", sites_can_ask_for_a_sign_in),
     ("diagnostics_hide_secrets", diagnostics_hide_secrets),
     ("diagnostics_are_off", diagnostics_are_off),
+    (
+        "answers_are_shown_to_developers",
+        answers_are_shown_to_developers,
+    ),
+    (
+        "elements_and_source_hide_secrets",
+        elements_and_source_hide_secrets,
+    ),
+    ("pages_are_kept_in_memory", |dir| cache_setting(true, dir)),
+    ("pages_are_not_kept_in_memory", |dir| {
+        cache_setting(false, dir)
+    }),
+    ("page_text_and_experiments", |dir| {
+        engine_choices("standard", dir)
+    }),
+    ("no_experiments_in_banking", |dir| {
+        engine_choices("banking", dir)
+    }),
+    ("the_reading_list_is_kept", |dir| {
+        reading_list("standard", dir)
+    }),
+    ("no_reading_list_in_disposable_cells", |dir| {
+        reading_list("standard~", dir)
+    }),
     ("browsing_data_can_be_cleared", browsing_data_can_be_cleared),
     ("downloads_can_be_cancelled", downloads_can_be_cancelled),
     ("pages_have_menus_and_icons", pages_have_menus_and_icons),
@@ -531,6 +555,9 @@ struct Browser {
     sign_ins: Vec<AuthenticationRequest>,
     found: Vec<(usize, usize)>,
     inspected: Vec<Inspection>,
+    elements: Vec<Elements>,
+    element: Vec<Option<Box<Element>>>,
+    sources: Vec<String>,
     controls: Vec<EmbedderControl>,
     icons: usize,
 }
@@ -596,6 +623,9 @@ impl Browser {
             sign_ins: Vec::new(),
             found: Vec::new(),
             inspected: Vec::new(),
+            elements: Vec::new(),
+            element: Vec::new(),
+            sources: Vec::new(),
             controls: Vec::new(),
             icons: 0,
         };
@@ -626,6 +656,9 @@ impl Browser {
                 Event::SignIn(_, request) => self.sign_ins.push(request),
                 Event::Found(_, current, count) => self.found.push((current, count)),
                 Event::Inspected(_, found) => self.inspected.push(*found),
+                Event::Elements(_, found) => self.elements.push(*found),
+                Event::Element(_, found) => self.element.push(found),
+                Event::Source(_, text) => self.sources.push(text),
                 // The place where an input method would write is nothing to answer.
                 Event::Control(_, EmbedderControl::InputMethod(_)) => {}
                 Event::Control(_, control) => self.controls.push(control),
@@ -3090,6 +3123,145 @@ fn diagnostics_are_off(dir: &Path) {
             .with_diagnostics(|d| d.messages.len() + d.requests.len())
     };
     assert_eq!(kept(&b), 0);
+}
+
+fn answers_are_shown_to_developers(dir: &Path) {
+    let server = Server::start(|path| {
+        match path {
+        "/old" => b"HTTP/1.1 302 Found\r\nLocation: /new\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        "/hop" => b"HTTP/1.1 302 Found\r\nLocation: /end\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        "/gone" => b"HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\ngone".to_vec(),
+        _ => page(
+            "Set-Cookie: sid=COOKIESECRET\r\nCache-Control: no-cache\r\n",
+            "<title>ready</title><script>fetch('/gone'); fetch('/hop')</script>",
+        ),
+    }
+    });
+    let mut b = Browser::start_set("standard", dir, |s| s.developer = true);
+    b.engine.navigate(&b.tab, server.url("site.test", "/old"));
+    let answers = |b: &Browser| -> Vec<_> {
+        b.engine.with_diagnostics(|d| {
+            let answered = d.requests.iter().filter_map(|r| {
+                let answer = r.answer.as_ref()?;
+                let path = Url::parse(&r.url).unwrap().path().to_owned();
+                Some((path, answer.status.clone(), format!("{:?}", answer.headers)))
+            });
+            answered.collect()
+        })
+    };
+    b.wait("the answers", |b| {
+        let all = answers(b);
+        let came = |path| all.iter().any(|(at, ..)| at == path);
+        ["/old", "/new", "/gone", "/hop", "/end"]
+            .into_iter()
+            .all(came)
+    });
+    let all = answers(&b);
+    let of = |path: &str| all.iter().find(|a| a.0 == path).unwrap();
+    assert_eq!(of("/old").1, Ok(302));
+    // Within a page, the engine follows without a word about the first answer.
+    assert_eq!(of("/hop").1, Err(MOVED.into()));
+    assert_eq!(of("/end").1, Ok(200));
+    assert_eq!(of("/new").1, Ok(200));
+    assert_eq!(of("/gone").1, Ok(404));
+    assert!(of("/new").2.contains("no-cache"), "{all:?}");
+    assert!(!format!("{all:?}").contains("COOKIESECRET"), "{all:?}");
+    // Once the tools are off, nothing more is written down.
+    let mut settings = b.engine.with_profile(|p| p.settings.clone());
+    settings.developer = false;
+    b.engine.set_settings(settings).unwrap();
+    b.engine.navigate(&b.tab, server.url("site.test", "/later"));
+    b.wait("the next page", |_| server.asked_for("/later").is_some());
+    b.settle();
+    assert_eq!(b.engine.with_diagnostics(|d| d.requests.len()), 0);
+}
+
+fn elements_and_source_hide_secrets(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>ready</title><meta name=csrf-token content=METASECRET>
+            <style>*{margin:0}p{width:300px;height:50px}</style>
+            <p id=one class='big red'>Hello</p><input id=field type=password value=FIELDSECRET>",
+        )
+    });
+    let mut b = Browser::start_set("standard", dir, |s| s.developer = true);
+    b.engine.navigate(&b.tab, server.url("site.test", "/"));
+    b.wait_title("ready");
+    b.js("document.querySelector('input').value = 'TYPEDSECRET'");
+    b.engine.elements(&b.tab, Some((20.0, 20.0)));
+    b.wait("the elements", |b| !b.elements.is_empty());
+    let all = b.elements.remove(0);
+    // The one at the point is the paragraph.
+    let at = all.at.expect("something is at the point");
+    let (_, name, id, class, text) = &all.rows[at];
+    assert_eq!([name, id, class, text], ["p", "one", "big red", "Hello"]);
+    let mut ask = |at: usize| {
+        b.engine.element(&b.tab, at, &all.rows[at].1);
+        b.wait("the element", |b| !b.element.is_empty());
+        b.element.remove(0)
+    };
+    let paragraph = ask(at).expect("it is still there");
+    assert_eq!(paragraph.area, [0.0, 0.0, 300.0, 50.0]);
+    let has = |name: &str, value: &str| paragraph.style.contains(&(name.into(), value.into()));
+    assert!(has("width", "300px"), "{:?}", paragraph.style);
+    let place = |tag: &str| all.rows.iter().position(|r| r.1 == tag).unwrap();
+    let shown = format!("{:?}{:?}{all:?}", ask(place("input")), ask(place("meta")));
+    assert!(
+        shown.contains("password") && !shown.contains("SECRET"),
+        "{shown}"
+    );
+    // An element that is not what the list said is not mistaken for it.
+    b.engine.element(&b.tab, at, "table");
+    b.wait("the element", |b| !b.element.is_empty());
+    assert!(b.element.remove(0).is_none());
+    b.engine.source(&b.tab);
+    b.wait("the source", |b| !b.sources.is_empty());
+    let source = b.sources.remove(0);
+    assert!(
+        source.contains("Hello") && !source.contains("SECRET"),
+        "{source}"
+    );
+}
+
+fn cache_setting(on: bool, dir: &Path) {
+    let server = Server::start(|_| page("Cache-Control: max-age=600\r\n", "<title>ready</title>"));
+    let mut b = Browser::start_set("standard", dir, |s| s.cache = on);
+    b.engine.navigate(&b.tab, server.url("site.test", "/page"));
+    b.wait_title("ready");
+    let ask = |b: &mut Browser| {
+        b.js("document.title = 'asking'; fetch('/part').then(r => r.text()).then(() => document.title = 'ready')");
+        b.wait_title("ready");
+        let all = server.requests();
+        all.iter().filter(|r| r.starts_with("GET /part ")).count()
+    };
+    assert_eq!(ask(&mut b), 1);
+    assert_eq!(ask(&mut b), if on { 1 } else { 2 });
+    b.engine.clear_cache();
+    assert_eq!(ask(&mut b), if on { 2 } else { 3 });
+}
+
+fn engine_choices(id: &str, dir: &Path) {
+    let mut b = Browser::start_set(id, dir, |s| {
+        s.page_text = 20;
+        s.experiments = vec!["columns".into()];
+    });
+    let size = b.js("getComputedStyle(document.documentElement).fontSize");
+    assert_eq!(size, JSValue::String("20px".into()));
+    let columns = b.js("CSS.supports('column-count', '2')");
+    assert_eq!(columns, JSValue::Boolean(id != "banking"));
+}
+
+fn reading_list(id: &str, dir: &Path) {
+    let b = Browser::start(id, dir);
+    let url = Url::parse("https://example.com/long").unwrap();
+    assert!(b.engine.toggle_reading(&url, "Long"));
+    assert_eq!(b.engine.with_profile(|p| p.kept.reading.len()), 1);
+    b.close();
+    let kept = Cell::parse(id).unwrap().open(dir).unwrap().kept.reading;
+    let titles: Vec<_> = kept.iter().map(|b| b.title.as_str()).collect();
+    let expected: &[&str] = if id == "standard" { &["Long"] } else { &[] };
+    assert_eq!(titles, expected);
 }
 
 fn browsing_data_can_be_cleared(dir: &Path) {

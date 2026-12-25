@@ -28,7 +28,7 @@ use url::Url;
 use crate::blocker;
 use crate::bookmarks;
 use crate::cell::{self, Cell as Compartment, Kind};
-use crate::diagnostics::{self, CookieInfo, Diagnostics, Inspection};
+use crate::diagnostics::{self, CookieInfo, Diagnostics, Element, Elements, Inspection};
 use crate::downloads::{self, Fetch, Progress, Record, Saved};
 use crate::handoff::{self, Arrival, Outcome};
 use crate::ledger::{Change, Ledger};
@@ -65,6 +65,10 @@ pub enum Event {
     Found(WebView, usize, usize),
     /// A page answered [`Engine::inspect`].
     Inspected(WebViewId, Box<Inspection>),
+    /// A page answered [`Engine::elements`], [`Engine::element`] or [`Engine::source`].
+    Elements(WebViewId, Box<Elements>),
+    Element(WebViewId, Option<Box<Element>>),
+    Source(WebViewId, String),
     Notice(String),
     Downloaded(usize, Result<Saved, String>),
     Xray(Url, Result<Vec<Finding>, String>),
@@ -179,6 +183,8 @@ enum Finished {
     Arrived(Arrival),
     HandedOff(Compartment, String, Outcome),
     Network(relay::News),
+    /// Boxed, because it is much larger than the others.
+    Answer(Box<net::Answer>),
     UpdateChecked(Result<Option<Update>, String>),
     UpdateReady(Result<PathBuf, String>),
 }
@@ -309,6 +315,15 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
         prefs.js_disable_jit = true;
         prefs.js_wasm_enabled = false;
     }
+    prefs.fonts_default_size = settings.page_text.into();
+    prefs.fonts_default_monospace_size = u64::from(settings.page_text) * 13 / 16;
+    prefs.network_http_cache_disabled = !settings.cache;
+    // Unfinished code is no place to bank.
+    let tries = |name: &str| !preset.is_banking() && settings.experiments.iter().any(|e| e == name);
+    prefs.layout_css_columns_enabled = tries("columns");
+    prefs.layout_css_container_queries_enabled = tries("containers");
+    prefs.dom_web_animations_enabled = tries("animations");
+    prefs.mathml_core_enabled = tries("mathml");
     prefs
 }
 
@@ -1118,7 +1133,7 @@ impl Engine {
         rules.record("window-opened", "", &id);
         let rules = Rc::new(rules);
         servo.set_delegate(rules.clone());
-        Ok(Self {
+        let engine = Self {
             servo,
             rules,
             stand_ins,
@@ -1129,7 +1144,22 @@ impl Engine {
             receiver,
             downloads: HashMap::new(),
             updates: update::Source::default(),
-        })
+        };
+        engine.listen_for_answers();
+        Ok(engine)
+    }
+
+    /// Has the engine report what sites answer, but only while the developer tools are on.
+    fn listen_for_answers(&self) {
+        let on = self.with_profile(|p| p.settings.developer) && !self.preset().is_banking();
+        let (sender, waker) = (self.sender.clone(), self.waker.clone_box());
+        *net::LISTENER.lock() = on.then(|| {
+            Box::new(move |answer| {
+                // Fails only while the browser is closing.
+                let _ = sender.send(Finished::Answer(Box::new(answer)));
+                waker.wake();
+            }) as Box<dyn Fn(net::Answer) + Send>
+        });
     }
 
     pub fn preset(&self) -> &'static Preset {
@@ -1323,6 +1353,10 @@ impl Engine {
                 Finished::UpdateChecked(result) => Event::UpdateChecked(result),
                 Finished::UpdateReady(result) => Event::UpdateReady(result),
                 Finished::Arrived(arrival) => Event::Arrived(arrival),
+                Finished::Answer(answer) => {
+                    self.rules.diagnose(|d| d.answer(*answer));
+                    Event::Changed
+                }
                 Finished::Network(Ok(text)) => Event::Notice(text.into()),
                 Finished::Network(Err(text)) => {
                     self.rules.record_page("network-failed", "", "");
@@ -1626,11 +1660,18 @@ impl Engine {
             "devtools_server_listen_address",
             PrefValue::Str(new.cross_site_cookies.join(" ")),
         );
+        let no_cache = PrefValue::Bool(!new.cache);
+        self.servo
+            .set_preference("network_http_cache_disabled", no_cache);
+        if !new.cache {
+            self.clear_cache();
+        }
         let saved = self.with_profile(|p| {
             p.history.expire(new.history_days, now());
             p.settings = new;
             p.save()
         });
+        self.listen_for_answers();
         saved.map_err(|e| format!("Could not save the settings: {e}"))
     }
 
@@ -1659,6 +1700,18 @@ impl Engine {
             p.bookmarks.retain(|b| b.url != url.as_str());
             before == p.bookmarks.len()
                 && bookmarks::add(&mut p.bookmarks, url.as_str(), title, now())
+        });
+        self.save_lists();
+        there
+    }
+
+    /// Adds a page to the reading list, or removes it. Returns whether it is there now.
+    pub fn toggle_reading(&self, url: &Url, title: &str) -> bool {
+        let there = self.with_profile(|p| {
+            let list = &mut p.kept.reading;
+            let before = list.len();
+            list.retain(|b| b.url != url.as_str());
+            before == list.len() && bookmarks::add(list, url.as_str(), title, now())
         });
         self.save_lists();
         there
@@ -1718,15 +1771,53 @@ impl Engine {
         });
     }
 
+    /// Has a page run `script`, and makes an event of the text that comes back.
+    fn question(
+        &self,
+        webview: &WebView,
+        script: String,
+        read: impl Fn(WebViewId, String) -> Option<Event> + 'static,
+    ) {
+        let (rules, id) = (Rc::downgrade(&self.rules), webview.id());
+        webview.evaluate_javascript(script, move |answer| {
+            if let (Some(rules), Ok(JSValue::String(text))) = (rules.upgrade(), answer) {
+                rules.events.borrow_mut().extend(read(id, text));
+                rules.push(Event::Changed);
+            }
+        });
+    }
+
     /// Asks a page for its timing and storage. Ends in [`Event::Inspected`].
     pub fn inspect(&self, webview: &WebView) {
-        let (rules, id) = (Rc::downgrade(&self.rules), webview.id());
-        webview.evaluate_javascript(diagnostics::INSPECT, move |answer| {
-            if let (Some(rules), Ok(JSValue::String(text))) = (rules.upgrade(), answer)
-                && let Some(found) = Inspection::read(&text)
-            {
-                rules.push(Event::Inspected(id, Box::new(found)));
-            }
+        self.question(webview, diagnostics::INSPECT.into(), |id, text| {
+            Inspection::read(&text).map(|found| Event::Inspected(id, Box::new(found)))
+        });
+    }
+
+    /// Asks a page for its elements, and which of them is at `point`, in CSS pixels from the
+    /// corner of its view. Ends in [`Event::Elements`].
+    pub fn elements(&self, webview: &WebView, point: Option<(f32, f32)>) {
+        let point = point.map_or("null".into(), |(x, y)| format!("[{x}, {y}]"));
+        let script = format!("{}({point})", diagnostics::ELEMENTS);
+        self.question(webview, script, |id, text| {
+            Elements::read(&text).map(|found| Event::Elements(id, Box::new(found)))
+        });
+    }
+
+    /// Asks a page about one element of that list. Ends in [`Event::Element`], without one
+    /// if the page has changed since.
+    pub fn element(&self, webview: &WebView, at: usize, name: &str) {
+        let name = serde_json::to_string(name).expect("a string always serializes");
+        let script = format!("{}({at}, {name})", diagnostics::ELEMENT);
+        self.question(webview, script, |id, text| {
+            Some(Event::Element(id, Element::read(&text).map(Box::new)))
+        });
+    }
+
+    /// Asks a page for its HTML as it is now. Ends in [`Event::Source`].
+    pub fn source(&self, webview: &WebView) {
+        self.question(webview, diagnostics::SOURCE.into(), |id, text| {
+            Some(Event::Source(id, text))
         });
     }
 
@@ -1779,6 +1870,7 @@ impl Engine {
     /// Saves everything, or deletes everything in a disposable Cell. Tabs must be
     /// dropped first, or the engine stays alive and does not write its cookies.
     pub fn close(self) -> std::io::Result<()> {
+        *net::LISTENER.lock() = None;
         self.rules.events.take();
         self.rules.wanted.take();
         self.rules.looks.take();

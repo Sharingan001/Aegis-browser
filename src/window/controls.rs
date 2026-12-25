@@ -13,15 +13,16 @@ use url::Url;
 
 use super::dock::PARTS;
 use super::pages::{Pages, SECTIONS};
+use super::side::SIDES;
 use super::view::View;
-use super::{Clear, Do, Find, Menu, Page, Panel, Suggestions, Tab};
+use super::{Clear, Do, Edited, Find, Menu, Page, Panel, Suggestions, Tab};
 use crate::cell::Cell;
 use crate::downloads::{Record, State};
 use crate::engine::{Engine, Warning};
 use crate::history::suggest;
 use crate::ledger::{Reason, Site};
 use crate::linkguard::{Finding as Sign, Level};
-use crate::profile::now;
+use crate::profile::{Kept, LastTab, now};
 use crate::settings::Settings;
 use crate::theme;
 
@@ -47,6 +48,7 @@ struct Stage<'a> {
     suggestions: Suggestions,
     notices: VecDeque<(u64, String)>,
     shown_downloads: Vec<usize>,
+    closed: Vec<LastTab>,
 }
 
 /// Every control on screen, with what a screen reader is told about it.
@@ -91,21 +93,22 @@ impl Stage<'_> {
             menu: &self.menu,
             tooltip: None,
             suggestions: &mut self.suggestions,
-            notice: Some("A notice"),
+            notice: Some(("A notice", Some("Do something"))),
             notices: &self.notices,
             shown_downloads: &self.shown_downloads,
             downloads_dir: Path::new("C:\\downloads"),
-            can_reopen: true,
+            closed: &self.closed,
             actions: &mut actions,
         };
         let output = self.ctx.clone().run_ui(input, |ui| {
-            view.show(ui);
+            let side = view.show(ui);
             let page = ui.available_rect_before_wrap();
             match own {
                 Some(Page::Start) => view.start_page(ui),
                 Some(own) => view.own_page(ui, own),
                 None => {}
             }
+            view.sidebar(ui, side);
             view.show_above(ui, page, own.is_none());
         });
         let tree = output.platform_output.accesskit_update;
@@ -337,6 +340,12 @@ fn fill(engine: &Engine) {
             .shortcuts
             .insert("reload".into(), "F5".to_owned());
         p.settings.developer = true;
+        p.settings.ask_close = true;
+        p.kept = Kept {
+            reading: p.bookmarks.clone(),
+            tiles: p.bookmarks[..2].to_vec(),
+            folders: vec!["Work".into()],
+        };
     });
 }
 
@@ -356,6 +365,14 @@ fn talk(engine: &Engine, webview: &WebView) {
             headers: vec![("accept".into(), "text/html".into())],
             redirect: false,
             note: "",
+            started: std::time::Instant::now(),
+            answer: Some(crate::diagnostics::Answer {
+                status: Ok(200),
+                headers: vec![("content-type".into(), "text/html".into())],
+                bytes: 5_000,
+                cached: false,
+                millis: 12,
+            }),
         });
     });
 }
@@ -503,7 +520,26 @@ fn panels<'a>(engine: &'a Engine, webview: &'a WebView) -> Vec<(&'static str, Pa
             Box::new(|| Panel::Restore {
                 settings: Box::default(),
                 bookmarks: Vec::new(),
+                kept: Kept::default(),
                 changes: vec!["HTTPS only off".into()],
+            }),
+        ),
+        (
+            "changing a bookmark",
+            Box::new(|| Panel::Edit {
+                what: Edited::Bookmark("https://example.com/a".into()),
+                title: "a".into(),
+                url: "https://example.com/a".into(),
+                folder: String::new(),
+            }),
+        ),
+        (
+            "new shortcut",
+            Box::new(|| Panel::Edit {
+                what: Edited::Tile(None),
+                title: String::new(),
+                url: String::new(),
+                folder: String::new(),
             }),
         ),
         (
@@ -625,7 +661,8 @@ pub fn check_controls(
 ) -> Report {
     fill(engine);
     let ctx = egui::Context::default();
-    theme::load(&ctx);
+    let usual = engine.with_profile(|p| p.settings.clone());
+    theme::apply(&ctx, &usual, true, false);
     // Takes the fonts over, before the memory is emptied for the first control.
     let _ = ctx.run_ui(RawInput::default(), |_| {});
     ctx.enable_accesskit();
@@ -660,6 +697,11 @@ pub fn check_controls(
         },
         notices: VecDeque::from([(now(), "A notice".to_owned())]),
         shown_downloads: vec![0, 1, 2],
+        closed: vec![LastTab {
+            url: "https://example.com/closed".into(),
+            title: "Closed".into(),
+            pinned: false,
+        }],
     };
     let clean = |stage: &mut Stage| {
         talk(engine, webview);
@@ -673,6 +715,7 @@ pub fn check_controls(
         stage.find = None;
         stage.menu = None;
         stage.suggestions.found.clear();
+        engine.with_profile(|p| p.settings.sidebar.clear());
     };
     let on_page = |page: Page| {
         move |stage: &mut Stage| {
@@ -713,10 +756,25 @@ pub fn check_controls(
                 set: Box::new(move |stage| {
                     clean(stage);
                     stage.dock = true;
-                    stage.pages.dock.show(part);
+                    stage.pages.dock.part = part;
+                    let text = r#"{"rows":[[null,"html","","",""],[0,"body","","",""]],"at":null,"more":false}"#;
+                    stage.pages.dock.elements = crate::diagnostics::Elements::read(text);
+                    stage.pages.dock.set_source("<html>\n<body>".into());
+                    let url = webview.url();
+                    stage.pages.dock.asked = Some((webview.id(), url, false));
                 }),
             });
         }
+    }
+    for (_, id, _, name) in SIDES {
+        scenes.push(Scene {
+            name: format!("sidebar, {name}"),
+            set: Box::new(move |stage| {
+                clean(stage);
+                stage.pages.cells = Some(vec![Cell::parse("standard+Another").unwrap()]);
+                engine.with_profile(|p| p.settings.sidebar = id.into());
+            }),
+        });
     }
     scenes.push(Scene {
         name: "pinned tab".into(),

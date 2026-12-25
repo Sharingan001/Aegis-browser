@@ -1,6 +1,6 @@
 [package]
 name = "aegis"
-version = "0.8.0"
+version = "0.9.0"
 authors = ["Ishan Munday"]
 edition = "2024"
 license = "MPL-2.0"
@@ -36,11 +36,15 @@ servo = { version = "=0.9.0", default-features = false, features = [
     "js_jit",
     "multiprocess",
 ] }
+# Tells the developer tools what sites answered (D-053).
+servo-net = { version = "=0.9.0", default-features = false }
 # The parts of the engine that a player of sound and video has to fit into (D-052).
 servo-base = "=0.9.0"
 servo-malloc-size-of = "=0.9.0"
 servo-media = "=0.9.0"
 servo-media-dummy = "=0.9.0"
+# The picture behind the start page. The same version and formats that the engine has.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "time"] }
 tor-rtcompat = { version = "=0.49.0", default-features = false, features = ["rustls", "tokio"] }

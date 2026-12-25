@@ -1,30 +1,34 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Aegis Visual Design & Color Palette Tokens",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "theme": {
-    "name": "Aegis Obsidian Dark",
+    "name": "Aegis Graphite",
     "background": {
-      "base": "#0B0F19",
-      "surface": "#111827",
-      "raised": "#1F2937",
-      "overlay": "#374151"
+      "base": "#121314",
+      "surface": "#1A1B1D",
+      "raised": "#242528",
+      "overlay": "#35373B"
     },
     "border": {
-      "subtle": "#1F2937",
-      "default": "#374151",
-      "focus": "#38BDF8"
+      "subtle": "#2D2F32",
+      "default": "#35373B",
+      "focus": "#8CB1D2"
     },
     "text": {
-      "primary": "#F9FAFB",
-      "secondary": "#9CA3AF",
-      "muted": "#6B7280",
-      "accent": "#38BDF8"
+      "primary": "#ECECED",
+      "secondary": "#A3A5AA",
+      "muted": "#676A6F",
+      "accent": "#8CB1D2"
     },
     "accent": {
-      "primary": "#0284C7",
-      "secondary": "#38BDF8",
-      "highlight": "#BAE6FD"
+      "primary": "#3B668C",
+      "secondary": "#8CB1D2"
+    },
+    "mark": {
+      "base": "#0B0F19",
+      "edge": "#38BDF8",
+      "core": "#F9FAFB"
     }
   },
   "axes": {
