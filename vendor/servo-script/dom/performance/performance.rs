@@ -894,7 +894,8 @@ impl ToDOMHighResTimeStamp for Duration {
         // exactly representable f64 so WPT tests might occasionally corner-case on
         // rounding.  web-platform-tests/wpt#21526 wants us to use an integer number of
         // microseconds; the next divisor of milliseconds up from 5 microseconds is 10.
-        let microseconds_rounded = (self.whole_microseconds() as f64 / 10.).floor() * 10.;
+        // Aegis patch 16: 100, so that a page can measure less about the computer and other pages.
+        let microseconds_rounded = (self.whole_microseconds() as f64 / 100.).floor() * 100.;
         Finite::wrap(microseconds_rounded / 1000.)
     }
 }

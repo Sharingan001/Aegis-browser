@@ -1,6 +1,12 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.11.0:**
+
+- **Pages learn less about your computer:** always the same number of processors, screen and fonts, and canvas pictures that
+  differ for each site. Research (Tor) no longer shows your time zone and language.
+- **Lists in pages open with one click,** every time.
+
 **New in 0.10.0:**
 
 - **The gaps that blocked ads leave are hidden.** They stay on sites where you allow ads.

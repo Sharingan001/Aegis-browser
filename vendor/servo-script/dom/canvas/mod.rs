@@ -10,3 +10,4 @@ pub(crate) mod imagebitmap;
 pub(crate) mod imagebitmaprenderingcontext;
 pub(crate) mod imagedata;
 pub(crate) mod offscreencanvas;
+pub(crate) mod readback;

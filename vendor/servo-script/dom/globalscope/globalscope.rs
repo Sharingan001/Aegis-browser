@@ -25,7 +25,10 @@ use embedder_traits::{
 };
 use fonts::{FontContext, WebFontDocumentContext};
 use js::context::{JSContext, NoGC};
-use js::jsapi::{GetNonCCWObjectGlobal, HandleObject, Heap, JSObject};
+use js::jsapi::{
+    GetNonCCWObjectGlobal, GetObjectRealmOrNull, HandleObject, Heap, JSObject,
+    SetRealmLocaleOverride, SetRealmTimezoneOverride,
+};
 use js::jsval::UndefinedValue;
 use js::panic::maybe_resume_unwind;
 use js::realm::CurrentRealm;
@@ -2376,6 +2379,24 @@ impl GlobalScope {
             return u64::MAX;
         }
         receiver.recv().unwrap_or(u64::MAX)
+    }
+
+    /// Aegis patch 16: with a language for everybody, which Research (Tor) sets, scripts get that
+    /// one from `Intl` too, and the time zone UTC. Both would tell where the user lives.
+    #[expect(unsafe_code)]
+    pub(crate) fn hide_place(&self) {
+        let Ok(language) = std::ffi::CString::new(pref!(intl_locale_override)) else {
+            return;
+        };
+        if language.is_empty() {
+            return;
+        }
+        // SAFETY: the object is this global itself, which is alive, and both texts are copied.
+        unsafe {
+            let realm = GetObjectRealmOrNull(*self.reflector().get_jsobject());
+            SetRealmLocaleOverride(realm, language.as_ptr());
+            SetRealmTimezoneOverride(realm, c"UTC".as_ptr());
+        }
     }
 
     /// Aegis patch 5: the site in the address bar.

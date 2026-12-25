@@ -17,11 +17,11 @@ use content_security_policy::Destination;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use servo::{
     AuthenticationRequest, ClipboardDelegate, ConsoleLogLevel, CookieSource,
-    CreateNewWebViewRequest, EmbedderControl, EmbedderControlId, EventLoopWaker, InputMethodType,
-    JSValue, LoadStatus, NavigationRequest, Opts, PermissionRequest, PrefValue, Preferences,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, StorageType, StringRequest, Theme,
-    UserContentManager, UserScript, WebResourceLoad, WebResourceRequest, WebResourceResponse,
-    WebView, WebViewBuilder, WebViewDelegate, WebViewId, is_reg_domain,
+    CreateNewWebViewRequest, DeviceIntRect, EmbedderControl, EmbedderControlId, EventLoopWaker,
+    InputMethodType, JSValue, LoadStatus, NavigationRequest, Opts, PermissionRequest, PrefValue,
+    Preferences, RenderingContext, ScreenGeometry, Servo, ServoBuilder, ServoDelegate, StorageType,
+    StringRequest, Theme, UserContentManager, UserScript, WebResourceLoad, WebResourceRequest,
+    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewId, is_reg_domain,
 };
 use url::Url;
 
@@ -345,6 +345,10 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     prefs.devtools_server_enabled = false;
     prefs.devtools_server_listen_address = settings.cross_site_cookies.join(" ");
     prefs.js_asmjs_enabled = false;
+    // Pages then get the time zone UTC as well (D-055).
+    if preset.uses_tor() {
+        prefs.intl_locale_override = "en-US".into();
+    }
     // Off in the engine by default, but many sites stay empty or look wrong without them.
     // They are about layout only and give no access to anything (D-051).
     prefs.dom_intersection_observer_enabled = true;
@@ -968,6 +972,17 @@ impl Rules {
 }
 
 impl WebViewDelegate for Rules {
+    /// The page's own size instead of the screen's, which would tell computers apart. Without an
+    /// answer the engine says 0, and sites then take the window for a closed one.
+    fn screen_geometry(&self, webview: WebView) -> Option<ScreenGeometry> {
+        let size = webview.size().to_i32();
+        Some(ScreenGeometry {
+            size,
+            available_size: size,
+            window_rect: DeviceIntRect::from_size(size),
+        })
+    }
+
     fn notify_new_frame_ready(&self, _: WebView) {
         self.push(Event::Redraw);
     }
@@ -1195,7 +1210,9 @@ impl Engine {
         })?;
         let settings = &config.profile.settings;
         let https_only = preset.https_only() || settings.https_only;
-        let prefs = preferences(preset, settings, &proxy);
+        let mut prefs = preferences(preset, settings, &proxy);
+        // Makes the pictures that pages read from a canvas differ in each window (D-055).
+        prefs.dom_webgpu_wgpu_backend = cell::random_number().map_err(std::io::Error::other)?;
         let user_agent = prefs.user_agent.clone();
         let servo = ServoBuilder::default()
             .opts(Opts {

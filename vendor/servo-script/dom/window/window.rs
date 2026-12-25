@@ -4354,7 +4354,9 @@ impl Window {
             close_watcher_manager: CloseWatcherManager::new(),
         });
 
-        WindowBinding::Wrap::<crate::DomTypeHolder>(cx, &origin, win)
+        let window = WindowBinding::Wrap::<crate::DomTypeHolder>(cx, &origin, win);
+        window.upcast::<GlobalScope>().hide_place(); // Aegis patch 16
+        window
     }
 
     pub(crate) fn task_manager(&self) -> Rc<TaskManager> {

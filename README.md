@@ -56,6 +56,8 @@ closes, except files you download.
   no storage. Click "Encrypted to ..." to allow it for a site that needs it.
 - **Ads and trackers are blocked** before a request leaves, with the EasyList and EasyPrivacy lists. The
   address bar shows how many. You can allow them on a site that needs them.
+- **Pages learn little about your computer:** the same number of processors, screen and fonts for everybody, and canvas
+  pictures that differ for each site. Research (Tor) also hides your time zone and language.
 - **Link Guard** looks for signs of phishing before a page is requested, on your computer only,
   and says exactly what it found. It asks before the first password on each site, and holds back
   commands that pages put on your clipboard.
@@ -103,7 +105,8 @@ closes, except files you download.
 
 - **Link Guard misses most phishing.** It knows common tricks, not which sites are fraudulent. An
   encrypted page is not a trustworthy page, and no warning does not mean safe.
-- **Nothing here makes you anonymous.** There is no fingerprinting protection yet.
+- **Nothing here makes you anonymous.** Pages learn little about your computer, but they can tell that it is Aegis,
+  and few people use it.
 - **Blocking does not stop all tracking.** The lists are only as new as your version of Aegis, some ads and
   trackers get through, and others can still recognise the browser in other ways.
   Some sign-in and payment fields inside other sites need your permission first. In Banking, open only the bank.
@@ -117,6 +120,7 @@ closes, except files you download.
 - There are no add-ons.
 
 [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md) has the exact rules, the measurements and all known limits.
+[docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md) shows how the parts work together, and how these limits are removed one by one.
 
 ## Build and run
 

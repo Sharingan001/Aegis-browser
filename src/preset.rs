@@ -167,8 +167,12 @@ impl Preset {
                 "Downloads are checked and marked as coming from the internet",
             ),
             (
+                true,
+                "Pages get the same answers about processors, screen and fonts on every computer, and changed canvas pictures",
+            ),
+            (
                 false,
-                "Fingerprinting protection (not built yet, so sites may recognise this browser)",
+                "Hiding which browser this is (sites can tell that it is Aegis)",
             ),
             (
                 true,

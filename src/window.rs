@@ -13,9 +13,9 @@ use egui_glow::EguiGlow;
 use euclid::{Point2D, Rect, Size2D};
 use servo::{
     AuthenticationRequest, ColorPicker, ContextMenu, ContextMenuAction, Cursor, DevicePoint,
-    EmbedderControl, EmbedderControlId, InputEvent, InputMethodControl, MouseButton as PageButton,
-    MouseButtonAction, MouseButtonEvent, OffscreenRenderingContext, PermissionRequest,
-    RenderingContext, SelectElement, SimpleDialog, WebView, WebViewId, WindowRenderingContext,
+    EmbedderControl, EmbedderControlId, InputMethodControl, OffscreenRenderingContext,
+    PermissionRequest, RenderingContext, SelectElement, SimpleDialog, WebView, WebViewId,
+    WindowRenderingContext,
 };
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -523,8 +523,6 @@ struct Browser {
     focus_address: bool,
     page_has_keys: bool,
     suggestions: Suggestions,
-    /// The last click on the page, until it has been repeated for a dropdown.
-    last_press: Option<(Instant, DevicePoint)>,
     panel: Option<Panel>,
     waiting: VecDeque<Panel>,
     pages: Pages,
@@ -674,7 +672,6 @@ impl App {
                 picked: None,
                 below: egui::Rect::NOTHING,
             },
-            last_press: None,
             panel: None,
             waiting: VecDeque::new(),
             pages: Pages::default(),
@@ -1365,32 +1362,10 @@ impl Browser {
             Panel::Color { picker, .. } => picker.id() == id,
             _ => false,
         };
-        let list = |p: &Panel| gone(p) && matches!(p, Panel::Select { .. });
-        let known = self.panel.iter().chain(&self.waiting).any(list);
         self.waiting.retain(|p| !gone(p));
         if self.panel.as_ref().is_some_and(gone) {
             self.panel = None;
             self.next_question();
-        }
-        if known {
-            self.reopen_dropdown();
-        }
-    }
-
-    /// Servo 0.9.0 closes a dropdown when it gains focus, and the click that
-    /// opens it is what focuses it. Repeating that click once opens it to stay.
-    fn reopen_dropdown(&mut self) {
-        let Some((when, at)) = self.last_press.take() else {
-            return;
-        };
-        if when.elapsed() < Duration::from_millis(500) {
-            for action in [MouseButtonAction::Down, MouseButtonAction::Up] {
-                self.send(InputEvent::MouseButton(MouseButtonEvent::new(
-                    action,
-                    PageButton::Primary,
-                    at.into(),
-                )));
-            }
         }
     }
 

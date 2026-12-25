@@ -351,7 +351,7 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 | S1 and S2 | Done for cookies in 0.5.0, and for sound that starts by itself in 0.8.0 |
 | S3 and S4 | Not offered. Script engine speed-ups and WebAssembly can be turned off; the rest is not built |
 | Tracker blocking, level "standard" | Done in 0.7.0, with lists as old as the release |
-| Fingerprint levels I2 to I4 | Not built |
+| Fingerprint levels I2 to I4 | I3 in part since 0.11.0 (D-055). I2 and I4 not built |
 | N1 encrypted DNS, N2 Tor | Done, except WebSockets |
 | N3 bridges, a check of the real route | Not built |
 | Tier 1 modules | Done |
@@ -403,8 +403,8 @@ Windows ones; the roadmap in Part 13 numbers them differently.
   same Tor exit for both. There are no bridges for networks that block Tor.
 - In Research (Tor) and disposable Cells, Servo makes an empty database in Windows' temporary
   files. It holds no site names, but can remain after a crash.
-- **No fingerprinting protection yet.** The I3 level of the running presets is therefore
-  not met. The preset panel says so.
+- **Fingerprinting protection is partial.** Pages get the same answers about processors, screen and fonts, and changed canvas
+  pictures (D-055). Sites still see that this is Aegis, the size and zoom of the page and, outside Tor, the time zone and language.
 - **Encrypted DNS hides names from the local network's DNS, not from everyone.** The DNS
   server sees every name, and the network still sees each site's address and, in most
   cases, its name when the encrypted connection starts.
@@ -423,8 +423,6 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - A form that sends data to such an address is requested again without that data.
 - When Link Cleaner changes a link, the destination does not learn which page it
   came from.
-- Servo closes a dropdown when it gains focus, so Aegis repeats the click that opened
-  it. The page sees that click twice.
 - Site X-ray sends one extra request, without cookies. The answer can differ from
   what a signed-in visitor receives.
 - Session Sweeper clears cookies, local storage and session storage. IndexedDB, service

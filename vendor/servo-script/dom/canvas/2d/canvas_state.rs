@@ -1972,20 +1972,25 @@ impl CanvasState {
         };
 
         let data = if self.is_paintable() {
+            // Aegis patch 16: with the neighbours to the left and above, or a page could read
+            // point by point and see the picture as it is.
+            let margin = Point2D::new(read_rect.origin.x.min(1), read_rect.origin.y.min(1));
+            let with_margin = Rect::new(
+                Point2D::new(read_rect.origin.x - margin.x, read_rect.origin.y - margin.y),
+                Size2D::new(
+                    read_rect.size.width + margin.x,
+                    read_rect.size.height + margin.y,
+                ),
+            );
             let (sender, receiver) = generic_channel::channel().unwrap();
             self.send_canvas_command_immediate(CanvasCommand::GetImageData(
-                Some(read_rect),
+                Some(with_margin),
                 sender,
             ));
 
             let mut snapshot = receiver.recv().unwrap().to_owned();
-            snapshot.transform(
-                SnapshotAlphaMode::Transparent {
-                    premultiplied: false,
-                },
-                SnapshotPixelFormat::RGBA,
-            );
-            Some(snapshot.into())
+            crate::dom::canvas::readback::hide_device(global, &mut snapshot, with_margin.origin);
+            Some(snapshot.get_rect(Rect::new(margin, read_rect.size)).into())
         } else {
             None
         };

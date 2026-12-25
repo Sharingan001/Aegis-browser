@@ -1365,3 +1365,28 @@ each); `egui::Modal` for questions (it would lock the toolbar).
 **Test:** `web_cryptography_works`, `places_of_ads_are_hidden`, `hides_what_the_lists_name`, `zoom_is_kept_for_a_site`,
 `no_zoom_is_kept_in_disposable_cells`, `crashed_pages_are_noticed_and_drawn_again` (with a pretended report, and it also takes a
 picture), and `no_dead_controls_*`.
+
+## D-055 - 2026-12-26 - Pages learn less about the computer
+
+**Asked by the owner:** remove the honest limits one by one, after a design. The design and the order are in
+[SYSTEM_DESIGN.md](SYSTEM_DESIGN.md). This is its step 1.
+
+**Found:** a page could count the processors, find each installed font by measuring words, and read back canvas pictures as they are.
+In Research (Tor) it got the real time zone and language. The screen had the size 0, which no other browser says.
+
+**Decision:** the same answer for everybody where sites can live with it, and a picture that differs for each site where they cannot.
+
+- **Patch 16** (`vendor/servo-script`): always 4 processors; the clock moves in steps of 0.1 milliseconds; what a page reads from a canvas
+  has its lowest bits replaced wherever the picture is not flat (`dom/canvas/readback.rs`). They depend on a random number of the
+  window and the site in the address bar, so reading again, or point by point, brings no news, and two sites get two pictures. Flat areas stay
+  exact, because sites test colors there. In Research (Tor), scripts and workers get UTC and English (US), also from `Intl`.
+- **Patch 17** (`vendor/servo-fonts`, a new changed copy without its tests): only the fonts that a new Windows 11 has. A font that a site brings itself works as before.
+- **The screen** has the size of the page, through Servo's own interface (`screen_geometry`).
+- The random number travels in the engine preference `dom_webgpu_wgpu_backend`. Its own feature, WebGPU, is not in Aegis.
+- **Patch 15** (`vendor/servo-script`): a list in a page no longer closes when its field gains focus. Aegis repeated the click before, and sometimes that was
+  not enough.
+
+**Not done:** pretending to be another browser (sites would send pages that Servo cannot show, and scripts can tell); rounding the size of the page;
+hiding the time zone and language outside Tor. The presets that promise a uniform fingerprint (I2) still refuse to start.
+**Cost:** pictures that a site edits on a canvas change by at most one step in 255 for each color.
+**Test:** `pages_learn_little_about_the_computer`, `tor_pages_do_not_learn_the_place`, `lists_open_with_one_click`.

@@ -572,6 +572,7 @@ impl OffscreenCanvasMethods<crate::DomTypeHolder> for OffscreenCanvas {
             promise.reject_error(cx, Error::InvalidState(None));
             return promise;
         };
+        crate::dom::canvas::readback::hide_device(&self.global(), &mut snapshot, Default::default()); // Aegis patch 16
 
         // Step 7. Run these steps in parallel:
         // Step 7.1. Let file be a serialization of bitmap as a file, with

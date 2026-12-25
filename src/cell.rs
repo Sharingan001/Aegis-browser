@@ -159,7 +159,7 @@ fn checked_name(name: &str) -> Result<String, String> {
     Ok(name.into())
 }
 
-fn random_number() -> Result<String, String> {
+pub(crate) fn random_number() -> Result<String, String> {
     let mut bytes = [0; 8];
     rand::fill(&mut bytes).map_err(|_| "no random numbers")?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

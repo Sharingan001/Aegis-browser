@@ -556,6 +556,7 @@ impl HTMLCanvasElementMethods<crate::DomTypeHolder> for HTMLCanvasElement {
         let Some(mut snapshot) = self.get_image_data() else {
             return Ok(USVString("data:,".into()));
         };
+        crate::dom::canvas::readback::hide_device(&self.global(), &mut snapshot, Default::default()); // Aegis patch 16
 
         let image_type = EncodedImageType::from(&mime_type.str() as &str);
 
@@ -597,11 +598,15 @@ impl HTMLCanvasElementMethods<crate::DomTypeHolder> for HTMLCanvasElement {
         // Step 3. If this canvas element's bitmap has pixels (i.e., neither its horizontal dimension
         // nor its vertical dimension is zero),
         // then set result to a copy of this canvas element's bitmap.
-        let result = if self.Width() == 0 || self.Height() == 0 {
+        let mut result = if self.Width() == 0 || self.Height() == 0 {
             None
         } else {
             self.get_image_data()
         };
+        // Aegis patch 16
+        if let Some(snapshot) = &mut result {
+            crate::dom::canvas::readback::hide_device(&self.global(), snapshot, Default::default());
+        }
 
         let this = Trusted::new(self);
         let callback_id = self.callback_id.get().wrapping_add(1);

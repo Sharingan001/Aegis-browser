@@ -110,6 +110,15 @@ const SCENARIOS: &[Scenario] = &[
     }),
     ("web_cryptography_works", web_cryptography_works),
     (
+        "pages_learn_little_about_the_computer",
+        pages_learn_little_about_the_computer,
+    ),
+    (
+        "tor_pages_do_not_learn_the_place",
+        tor_pages_do_not_learn_the_place,
+    ),
+    ("lists_open_with_one_click", lists_open_with_one_click),
+    (
         "crashed_pages_are_noticed_and_drawn_again",
         crashed_pages_are_noticed_and_drawn_again,
     ),
@@ -574,6 +583,7 @@ struct Browser {
     controls: Vec<EmbedderControl>,
     icons: usize,
     pictures: Vec<(u32, u32)>,
+    hidden: usize,
 }
 
 /// A trap. The DNS server says this name does not exist, and the engine reads
@@ -643,6 +653,7 @@ impl Browser {
             controls: Vec::new(),
             icons: 0,
             pictures: Vec::new(),
+            hidden: 0,
         };
         browser.wait("the empty tab", |b| {
             b.tab.load_status() == LoadStatus::Complete
@@ -677,6 +688,7 @@ impl Browser {
                 // The place where an input method would write is nothing to answer.
                 Event::Control(_, EmbedderControl::InputMethod(_)) => {}
                 Event::Control(_, control) => self.controls.push(control),
+                Event::HideControl(_) => self.hidden += 1,
                 Event::Icon(_) => self.icons += 1,
                 Event::Picture(picture) => self.pictures.push(picture.unwrap().dimensions()),
                 _ => {}
@@ -1872,6 +1884,130 @@ fn zoom_of_sites(id: &str, dir: &Path) {
         kept.into_iter().collect::<Vec<_>>(),
         [("one.test".into(), 150)]
     );
+}
+
+/// Draws words, a curve and a flat area, and reads them back in each way there is.
+const DRAW: &str = "var answer = ''; (async () => {
+    const canvas = document.createElement('canvas');
+    [canvas.width, canvas.height] = [120, 60];
+    const draw = (c) => {
+        const g = c.getContext('2d');
+        g.fillStyle = 'rgb(255, 0, 0)';
+        g.fillRect(0, 0, 120, 60);
+        g.fillStyle = 'rgb(10, 20, 30)';
+        g.font = '20px Arial';
+        g.fillText('Words 123', 5, 25);
+        g.arc(90, 40, 14, 0, 7);
+        g.fill();
+        return g;
+    };
+    const g = draw(canvas);
+    const whole = g.getImageData(0, 0, 120, 60).data;
+    const again = g.getImageData(0, 0, 120, 60).data;
+    let single = true;
+    for (let y = 0; y < 60; y++) for (let x = 0; x < 120; x += 7) {
+        const point = g.getImageData(x, y, 1, 1).data;
+        for (let c = 0; c < 4; c++) single &&= point[c] === whole[(y * 120 + x) * 4 + c];
+    }
+    const flat = [...g.getImageData(119, 0, 1, 1).data].join();
+    const hash = async (bytes) => {
+        let h = 0;
+        for (const b of new Uint8Array(bytes)) h = (h * 31 + b) | 0;
+        return h;
+    };
+    const url = canvas.toDataURL();
+    const blob = await new Promise((done) => canvas.toBlob(done));
+    answer = JSON.stringify({
+        same: whole.every((v, i) => v === again[i]) && url === canvas.toDataURL(),
+        single, flat,
+        prints: [await hash(whole), await hash(new TextEncoder().encode(url)),
+            await hash(await blob.arrayBuffer())],
+    });
+})().catch((e) => answer = String(e)); 0";
+
+fn pages_learn_little_about_the_computer(dir: &Path) {
+    let server = Server::start(|path| page("", &format!("<title>{path}</title><p id=p>x</p>")));
+    let mut b = Browser::start("standard", dir);
+    let mut prints = Vec::new();
+    for (host, path) in [("one.test", "/a"), ("two.test", "/b"), ("one.test", "/c")] {
+        b.engine.navigate(&b.tab, server.url(host, path));
+        b.wait_title(path);
+        b.js(DRAW);
+        b.wait("the pictures", |b| b.js("answer") != text(""));
+        let JSValue::String(answer) = b.js("answer") else {
+            panic!("no text")
+        };
+        let found: serde_json::Value = serde_json::from_str(&answer).expect(&answer);
+        // Reading twice, or point by point, brings no news. A flat color stays exact.
+        assert_eq!(found["same"], true, "{answer}");
+        assert_eq!(found["single"], true, "{answer}");
+        assert_eq!(found["flat"], "255,0,0,255", "{answer}");
+        prints.push(found["prints"].clone());
+    }
+    for way in 0..3 {
+        assert_ne!(prints[0][way], prints[1][way], "two sites, way {way}");
+    }
+    assert_eq!(prints[0], prints[2], "one site");
+
+    assert_eq!(b.js("navigator.hardwareConcurrency"), JSValue::Number(4.0));
+    assert_eq!(
+        b.js("[screen.width, screen.height, screen.availWidth, screen.availHeight, outerWidth, outerHeight, screenX, screenY].join()"),
+        text("800,600,800,600,800,600,0,0")
+    );
+    assert_eq!(
+        b.js("var exact = 0; for (let i = 0; i < 2000; i++) { const t = performance.now() * 10; if (Math.abs(t - Math.round(t)) > 0.001) exact++ } exact"),
+        JSValue::Number(0.0)
+    );
+    // Fonts that come with other programs look as if they were not there.
+    let wide = "(font) => { p.style.cssText = 'display: inline-block; font: 40px ' + font; p.textContent = 'mmmwwwiii123'; return p.offsetWidth }";
+    let missing = "['Arial Narrow', 'Bookman Old Style', 'Century Gothic', 'Garamond', 'Meiryo', 'Roboto'].filter(f => width('\"' + f + '\", Consolas') !== width('Consolas')).join()";
+    assert_eq!(b.js(&format!("var width = {wide}; {missing}")), text(""));
+    assert_eq!(
+        b.js("width('Georgia, Consolas') !== width('Consolas')"),
+        JSValue::Boolean(true)
+    );
+    b.close();
+}
+
+/// Without a network: the empty tab already has everything that a page could ask.
+fn tor_pages_do_not_learn_the_place(dir: &Path) {
+    let mut b = Browser::start("research_tor", dir);
+    let asked = "[new Date(2026, 6, 1).getTimezoneOffset(), Intl.DateTimeFormat().resolvedOptions().timeZone,
+        navigator.language, navigator.languages.join('+'), Intl.DateTimeFormat().resolvedOptions().locale,
+        new Date(0).toLocaleDateString()].join('|')";
+    let nothing = text("0|UTC|en-US|en-US|en-US|1/1/1970");
+    assert_eq!(b.js(asked), nothing);
+    b.js(&format!(
+        "var heard = ''; const code = `postMessage({asked})`;
+        new Worker(URL.createObjectURL(new Blob([code]))).onmessage = (e) => heard = e.data; 0"
+    ));
+    b.wait("the worker", |b| b.js("heard") != text(""));
+    assert_eq!(b.js("heard"), nothing);
+    b.close();
+}
+
+fn lists_open_with_one_click(dir: &Path) {
+    let server = Server::start(|path| {
+        page(
+            "",
+            &format!(
+                "<title>{path}</title><style>body {{ margin: 0 }}</style><select style='width: 200px; height: 40px'><option>One<option>Two</select>"
+            ),
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    for path in ["/a", "/b", "/c"] {
+        b.engine.navigate(&b.tab, server.url("one.test", path));
+        b.wait_title(path);
+        b.wait("the page", |b| b.tab.load_status() == LoadStatus::Complete);
+        b.settle();
+        b.hidden = 0;
+        b.click(50.0, 20.0);
+        b.wait("the list", |b| !b.controls.is_empty());
+        assert_eq!((b.controls.len(), b.hidden), (1, 0), "{path}");
+        b.controls.clear();
+    }
+    b.close();
 }
 
 /// Many sign-ins need it. Only pages that arrive safely, or from this computer, get it.

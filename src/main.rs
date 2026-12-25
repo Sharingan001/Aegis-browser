@@ -36,7 +36,7 @@ unsafe extern "system" {
 const TOR_WARNING: &str = "Research (Tor) hides your IP address from websites. It hides which websites you visit from your network.
 
 It does not make you anonymous:
-\u{2022} Websites may recognise this browser, because it does not look like other browsers yet.
+\u{2022} Websites may recognise this browser, because few people use it. It hides the screen, fonts, time zone and language.
 \u{2022} A website you sign in to knows who you are.
 \u{2022} Your network can see that you use Tor.
 \u{2022} Files you download stay on this computer.

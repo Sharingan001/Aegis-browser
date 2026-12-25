@@ -352,7 +352,13 @@ impl SharedWorkerGlobalScope {
             extended_lifetime,
             registration_id,
         ));
-        SharedWorkerGlobalScopeBinding::Wrap::<crate::DomTypeHolder>(cx, &scope.origin(), scope)
+        let scope = SharedWorkerGlobalScopeBinding::Wrap::<crate::DomTypeHolder>(
+            cx,
+            &scope.origin(),
+            scope,
+        );
+        scope.upcast::<GlobalScope>().hide_place(); // Aegis patch 16
+        scope
     }
 
     /// <https://html.spec.whatwg.org/multipage/#run-a-worker>

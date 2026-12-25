@@ -228,9 +228,6 @@ impl Browser {
                 MouseButtonAction::Up
             };
             let at = self.point_in_page();
-            if pressed {
-                self.last_press = (button == PageButton::Primary).then(|| (Instant::now(), at));
-            }
             self.send(InputEvent::MouseButton(MouseButtonEvent::new(
                 action,
                 button,

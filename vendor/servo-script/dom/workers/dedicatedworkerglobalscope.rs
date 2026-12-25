@@ -401,6 +401,7 @@ impl DedicatedWorkerGlobalScope {
             &scope.origin(),
             scope,
         );
+        scope.upcast::<GlobalScope>().hide_place(); // Aegis patch 16
         #[cfg(feature = "devtools")]
         scope
             .upcast::<WorkerGlobalScope>()

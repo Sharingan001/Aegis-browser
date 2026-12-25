@@ -57,7 +57,7 @@ use crate::dom::nodelist::NodeList;
 use crate::dom::shadowroot::ShadowRoot;
 use crate::dom::shadowroot::ua_shadowroot::{CreateUAShadowRootForSelf, UAShadowRoot};
 use crate::dom::text::Text;
-use crate::dom::types::{FocusEvent, HTMLDataListElement, MouseEvent};
+use crate::dom::types::{HTMLDataListElement, MouseEvent};
 use crate::dom::validation::{is_barred_by_datalist_ancestor, Validatable};
 use crate::dom::validitystate::{ValidationFlags, ValidityState};
 use crate::dom::node::virtualmethods::VirtualMethods;
@@ -1024,13 +1024,8 @@ impl VirtualMethods for HTMLSelectElement {
 
     fn handle_event(&self, cx: &mut js::context::JSContext, event: &Event) {
         self.super_type().unwrap().handle_event(cx, event);
-        if let Some(event) = event.downcast::<FocusEvent>() &&
-            *event.upcast::<Event>().type_() != *"blur"
-        {
-            self.owner_document()
-                .embedder_controls()
-                .hide_embedder_control_for_element(self.upcast());
-        }
+        // Aegis patch 15: upstream hides the list when the field gains focus, and the click that
+        // opens the list is what gives it the focus.
 
         // https://html.spec.whatwg.org/multipage/#select-open-picker
         if event.IsTrusted() &&

@@ -73,9 +73,8 @@ use crate::fetch::network_listener::{
 };
 
 pub(crate) fn hardware_concurrency() -> u64 {
-    static CPUS: LazyLock<u64> = LazyLock::new(|| num_cpus::get().try_into().unwrap_or(1));
-
-    *CPUS
+    // Aegis patch 16: the same for everybody.
+    4
 }
 
 /// <https://html.spec.whatwg.org/multipage/#safelisted-scheme>

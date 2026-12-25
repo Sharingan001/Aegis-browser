@@ -1,6 +1,6 @@
 [package]
 name = "aegis"
-version = "0.10.0"
+version = "0.11.0"
 authors = ["Ishan Munday"]
 edition = "2024"
 license = "MPL-2.0"
@@ -112,5 +112,7 @@ derive_more = { path = "vendor/derive_more" }
 ipc-channel = { path = "vendor/ipc-channel" }
 # Tells the browser where a redirect leads, so that Link Guard can stop it (D-035).
 servo-net = { path = "vendor/servo-net" }
+# Offers pages only the fonts that every Windows has (D-055).
+servo-fonts = { path = "vendor/servo-fonts" }
 # Keeps sites inside other sites from using cookies and storage (D-046).
 servo-script = { path = "vendor/servo-script" }
