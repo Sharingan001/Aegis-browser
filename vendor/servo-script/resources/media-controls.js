@@ -49,7 +49,7 @@
           <progress id="buffer-bar" class="bufferBar" value="0" max="100"></progress>
           <progress id="progress-bar" class="progressBar" value="0" max="100"></progress>
         </div>
-        <input type="range" id="scrubber" class="scrubber" value="0" min="0" max="100" step="1">
+        <input type="range" id="scrubber" class="scrubber" value="0" min="0" max="100" step="0.1">
       </div>
       <span id="position-duration-box" class="positionDurationBox">
         <span id="position-text">#1</span>
@@ -157,7 +157,8 @@
         "position-text",
         "duration",
         "mute-button",
-        "volume-level"
+        "volume-level",
+        "fullscreen-switch"
       ];
 
       // Import elements.
@@ -226,7 +227,8 @@
         "emptied",
         "loadedmetadata",
         "error",
-        "suspend"
+        "suspend",
+        "fullscreenchange"
       ];
       this.mediaEvents.forEach(event => {
         this.media.addEventListener(event, this);
@@ -238,6 +240,10 @@
         { el: this.elements.scrubber, type: "input" },
         { el: this.elements.volumeLevel, type: "input" }
       ];
+      // Aegis patch 11: this button and the scrubber did nothing.
+      if (this.elements.fullscreenSwitch) {
+        this.controlEvents.push({ el: this.elements.fullscreenSwitch, type: "click" });
+      }
 
       this.controlEvents.forEach(({ el, type }) => {
         el.addEventListener(type, this);
@@ -403,6 +409,9 @@
             case this.elements.volumeLevel:
               this.changeVolume();
               break;
+            case this.elements.scrubber:
+              this.changePosition();
+              break;
           }
           break;
         default:
@@ -430,6 +439,9 @@
         case "playing":
         case "suspend":
           this.render();
+          break;
+        case "fullscreenchange":
+          this.elements.fullscreenSwitch?.toggleAttribute("fullscreen-active", document.fullscreenElement === this.media);
           break;
       }
     }
@@ -461,13 +473,15 @@
       const isElementFullscreen = fullscreenElement && fullscreenElement === this.media;
 
       if (fullscreenEnabled && isElementFullscreen) {
-        document.exitFullscreen().then(() => {
-          this.elements.fullscreenSwitch.removeAttribute("fullscreen-active");
-        });
+        document.exitFullscreen();
       } else {
-        this.media.requestFullscreen().then(() => {
-          this.elements.fullscreenSwitch.setAttribute("fullscreen-active","");
-        });
+        this.media.requestFullscreen();
+      }
+    }
+
+    changePosition() {
+      if (Number.isFinite(this.media.duration)) {
+        this.media.currentTime = this.elements.scrubber.value / 100 * this.media.duration;
       }
     }
 

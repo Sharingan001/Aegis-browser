@@ -315,6 +315,16 @@ The review from outside the project is still missing, so releases are marked as 
 - **Newer layout features** work: aspect ratios, variable fonts, blurred backgrounds and others.
 - What is still missing on real sites, and the order of work: [AUDIT.md](AUDIT.md), "Websites".
 
+## Version 0.8.0: sound and video
+
+- **Ordinary files play:** MP4 (H.264), MP3, AAC, WAV and FLAC, with the decoders of Windows (D-052). Pause,
+  jumps, volume, speed and full files of any size work.
+- **The video controls work:** play, place, volume and full screen. Sliders in web components work now too.
+- Measured on the author's computer: a film of 2560x692 pixels plays at full speed.
+- **Hostile files stay in the sandbox.** Only finished sound leaves it.
+- A page such as apple.com no longer ends when it writes certain objects to the console.
+- **No page makes a sound before you click or type in it.** Muted films may start by themselves.
+
 ## Compared with the design
 
 Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13; Part 7 again in phase 6). The phases here are the
@@ -323,7 +333,7 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 | Design | State |
 |---|---|
 | Presets and their order of strictness | Four of eight run; the others refuse to start |
-| S1 and S2 | Done for cookies in 0.5.0. Autoplay does not matter while video does not play |
+| S1 and S2 | Done for cookies in 0.5.0, and for sound that starts by itself in 0.8.0 |
 | S3 and S4 | Not offered. Script engine speed-ups and WebAssembly can be turned off; the rest is not built |
 | Tracker blocking, level "standard" | Done in 0.7.0, with lists as old as the release |
 | Fingerprint levels I2 to I4 | Not built |
@@ -386,7 +396,11 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - Revoked certificates are not noticed. Certificates that a company or antivirus program
   installed in Windows are not accepted.
 - Names that only a home or office network knows (`printer.local`, `intranet`) do not work.
-- Servo is young. Some sites look wrong or do not work. **No sound and no video plays** on any site yet.
+- Servo is young. Some sites look wrong or do not work.
+- **YouTube, Twitch and other large video sites do not play yet.** They need `MediaSource`, which the engine does
+  not have. WebM and Ogg files, for example on Wikipedia, films with copy protection, and sound that a page makes
+  itself (Web Audio) do not play either.
+- Tabs have no mute button. At another speed, voices sound higher or lower.
 - Icons that a site cuts out with `mask-image` are colored squares, for example on Wikipedia. CSS columns,
   container queries and vertical text do not work either.
 - A download is recognized by its address (`.zip`, `.pdf` and so on). Files served

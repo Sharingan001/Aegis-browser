@@ -100,7 +100,7 @@ signed in, and only the top of each page was looked at.
 | 2 | Search results hidden | YouTube | `document.all` is missing | Fixed in 0.7.1 |
 | 3 | Icons not drawn | YouTube | `xmlns` written twice (patch 7) | Fixed in 0.7.1 |
 | 4 | Wrong layout, thin titles | Flipkart, Times of India, YouTube | CSS features were off | Fixed in 0.7.1 |
-| 5 | **No sound and no video anywhere** | All | The engine is built with a player that does nothing | Step 1 |
+| 5 | **No sound and no video anywhere** | All | The engine is built with a player that does nothing | Fixed in 0.8.0 for ordinary files (D-052) |
 | 6 | YouTube and Twitch cannot play even with a player | YouTube, probably Twitch | YouTube only sends streams for `MediaSource`, which Servo lacks | Step 2 |
 | 7 | Black squares instead of icons | Wikipedia, MDN | `mask-image` is missing in the engine's layout | Step 3 |
 | 8 | "Performing security verification" was still there after 16 seconds | Stack Overflow | A check against automated programs. Aegis does not get around such checks | Open |
@@ -110,10 +110,10 @@ signed in, and only the top of each page was looked at.
 
 ### Order of work
 
-1. **Sound and video of ordinary files** (MP4, MP3, AAC). Windows' own decoders, called from Rust; no new
+1. **Done in 0.8.0: sound and video of ordinary files** (MP4, MP3, AAC, WAV, FLAC). Windows' own decoders, called from Rust; no new
    program to install and no change of the engine. Tried in the page sandbox on 2026-12-25: the H.264 and AAC
    decoders work there, the speaker does not (0x80070490). So a page decodes, which keeps hostile files inside
-   the sandbox, and hands finished sound to the browser, which plays it. That also gives a mute button per tab.
+   the sandbox, and hands finished sound to its starter process, which plays it.
 2. **`MediaSource`**, a web feature Servo does not have, on top of step 1. YouTube needs it: on 2026-12-25 it
    offered this browser no ordinary file. The largest step, and the one that can fail.
 3. **`mask-image`** for plain icons, as a patch of the engine's layout.

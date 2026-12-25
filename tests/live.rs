@@ -100,6 +100,7 @@ const SCENARIOS: &[Scenario] = &[
         ads_are_blocked("standard+Work", dir)
     }),
     ("pages_have_what_sites_expect", pages_have_what_sites_expect),
+    ("sound_and_video_play", sound_and_video_play),
     ("nothing_crosses_cells", nothing_crosses_cells),
     (
         "disposable_cells_leave_nothing",
@@ -687,6 +688,37 @@ impl Browser {
                 Err(JavaScriptEvaluationError::WebViewNotReady) if Instant::now() < end => {}
                 answer => return answer.unwrap_or_else(|e| panic!("{script}: {e:?}")),
             }
+        }
+    }
+
+    /// Clicks into the page, as the user would.
+    fn click(&mut self, x: f32, y: f32) {
+        for action in [MouseButtonAction::Down, MouseButtonAction::Up] {
+            let at = DevicePoint::new(x, y);
+            let click = MouseButtonEvent::new(action, MouseButton::Primary, at.into());
+            self.tab.notify_input_event(InputEvent::MouseButton(click));
+        }
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            self.turn();
+        }
+    }
+
+    /// What the top left of the page shows.
+    fn color(&mut self) -> &'static str {
+        let (sender, picture) = channel();
+        self.tab.take_screenshot(None, move |p| {
+            let _ = sender.send(p.map(|p| p.get_pixel(20, 20).0));
+        });
+        let mut pixel = None;
+        self.wait("the picture", |_| {
+            pixel = picture.try_recv().ok();
+            pixel.is_some()
+        });
+        match pixel.unwrap().unwrap() {
+            [r, g, b, 255] if r > 200 && g < 60 && b < 60 => "red",
+            [r, g, b, 255] if r < 60 && g < 60 && b > 200 => "blue",
+            _ => "another color",
         }
     }
 
@@ -1466,6 +1498,13 @@ fn pages_have_what_sites_expect(dir: &Path) {
         text("false")
     );
 
+    // Writing an element that contains itself to the console does not end the page.
+    b.js("box.self = box; console.log(box); 0");
+    assert_eq!(
+        b.js("try { document.querySelector('(') } catch (e) { e.name }"),
+        text("SyntaxError")
+    );
+
     // The icon is drawn, and its text is XML with one `xmlns`. As HTML it stays what it was.
     let xml = "new XMLSerializer().serializeToString(document.querySelector('svg'))";
     assert_eq!(
@@ -1492,6 +1531,122 @@ fn pages_have_what_sites_expect(dir: &Path) {
     b.tab = b.opened.remove(0);
     b.wait_title("/new");
     assert_eq!(b.js("String(early)"), text("true"));
+}
+
+/// A film with sound plays, jumps and ends, but makes no sound before the user has clicked (D-052).
+fn sound_and_video_play(dir: &Path) {
+    const CLIP: &[u8] = include_bytes!("media/clip.mp4");
+    let server = Server::listen(|mut stream, seen| {
+        let request = read_request(&mut stream);
+        let path = request.split(' ').nth(1).unwrap_or("").to_owned();
+        let from: usize = request
+            .lines()
+            .find_map(|line| {
+                let line = line.to_lowercase();
+                let range = line.strip_prefix("range: bytes=")?;
+                range.split('-').next()?.parse().ok()
+            })
+            .unwrap_or(0);
+        seen.lock().unwrap().push(request);
+        let answer = match path.as_str() {
+            "/clip.mp4" => {
+                let size = CLIP.len();
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\n\
+                     Content-Length: {}\r\nContent-Range: bytes {from}-{}/{size}\r\n\
+                     Connection: close\r\n\r\n",
+                    size - from,
+                    size - 1,
+                );
+                [head.as_bytes(), &CLIP[from..]].concat()
+            }
+            "/" => page(
+                "",
+                "<title>start</title><body style='margin: 0'>
+                <video id=v src=/clip.mp4 style='display: block'></video>
+                <video id=loud src=/clip.mp4 autoplay></video>
+                <video id=bad src=/bad.mp4></video>
+                <video id=bar src=/clip.mp4 controls muted
+                    style='position: absolute; left: 0; top: 350px; width: 400px; height: 200px'></video>
+                <script>var played = ''; v.volume = 0.02; loud.volume = 0.02;
+                const play = () => v.play().then(() => played = 'yes', e => played = e.name);
+                </script>",
+            ),
+            _ => page("", "this is not a film"),
+        };
+        let _ = stream.write_all(&answer);
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait("the films", |b| {
+        b.js(
+            "String(window.v?.readyState + '' + window.loud?.readyState + window.bad?.error?.code)",
+        ) == text("444")
+    });
+    assert_eq!(b.js("v.videoWidth + 'x' + v.videoHeight"), text("64x64"));
+    assert_eq!(
+        b.js("v.canPlayType('video/webm') + v.canPlayType('video/mp4')"),
+        text("maybe")
+    );
+    let request = server.asked_for("/clip.mp4").unwrap().to_lowercase();
+    assert!(request.contains("range: bytes=0-"), "{request}");
+
+    // Not by itself, and not when the page asks.
+    b.js("play(); 0");
+    b.wait("an answer", |b| b.js("played") != text(""));
+    assert_eq!(
+        b.js("played + v.paused + loud.paused"),
+        text("NotAllowedErrortruetrue")
+    );
+    // A silent film may.
+    b.js("v.muted = true; play(); 0");
+    b.wait("the film", |b| {
+        b.js("String(v.currentTime > 0.3)") == text("true")
+    });
+    // Asking again changes nothing.
+    b.js("play(); 0");
+    b.wait("more of the film", |b| {
+        b.js("String(v.currentTime > 0.7)") == text("true")
+    });
+    b.js("v.pause(); 0");
+    assert_eq!(b.color(), "red");
+
+    // Now with sound. The time comes from the speakers, or from the clock where there are none.
+    b.click(300.0, 300.0);
+    b.js("played = ''; v.muted = false; v.currentTime = 1.8; play(); 0");
+    b.wait("the film", |b| {
+        b.js("String(v.currentTime > 2)") == text("true")
+    });
+    assert_eq!(b.js("played"), text("yes"));
+    assert_eq!(b.color(), "blue");
+    b.wait("the end", |b| b.js("String(v.ended)") == text("true"));
+    assert_eq!(
+        b.js("String(v.currentTime == v.duration && v.duration > 2.9)"),
+        text("true")
+    );
+
+    // The controls of the browser: play, the place in the film, and the full screen.
+    b.click(20.0, 530.0);
+    b.wait("play", |b| b.js("String(bar.paused)") == text("false"));
+    b.click(20.0, 530.0);
+    b.wait("pause", |b| b.js("String(bar.paused)") == text("true"));
+    b.js("bar.currentTime = 0; 0");
+    b.wait("the start", |b| {
+        b.js("String(!bar.seeking && bar.currentTime == 0)") == text("true")
+    });
+    b.click(100.0, 530.0);
+    b.wait("the place", |b| {
+        b.js("String(bar.currentTime > 0.5 && bar.currentTime < 2.5)") == text("true")
+    });
+    b.js("bar.muted = false; bar.volume = 1; 0");
+    b.click(320.0, 530.0);
+    b.wait("the volume", |b| {
+        b.js("String(bar.volume < 0.95)") == text("true")
+    });
+    b.click(376.0, 530.0);
+    b.wait("the full screen", |b| {
+        b.js("String(document.fullscreenElement === bar)") == text("true")
+    });
 }
 
 /// Every kind of request that a page can make to a tracker, and one that is redirected there.

@@ -43,7 +43,7 @@ use crate::dom::document::Document;
 use crate::dom::element::Element;
 use crate::dom::eventtarget::{EventListeners, EventTarget, ListenerPhase};
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::html::form_controls::htmlinputelement::InputActivationState;
+use crate::dom::html::form_controls::htmlinputelement::{HTMLInputElement, InputActivationState};
 use crate::dom::html::htmlslotelement::HTMLSlotElement;
 use crate::dom::mouseevent::MouseEvent;
 use crate::dom::node::virtualmethods::vtable_for;
@@ -706,11 +706,22 @@ impl Event {
                     let vtable = vtable_for(node);
                     vtable.handle_event(cx, self);
                 }
-            } else if let Some(target) = self.GetTarget() &&
-                let Some(node) = target.downcast::<Node>()
-            {
-                let vtable = vtable_for(node);
-                vtable.handle_event(cx, self);
+            } else {
+                // Aegis patch 13: an input inside a shadow tree, such as the sliders of a video,
+                // got no pointer events. They only reached the element around it.
+                let input = original_target.downcast::<Node>().and_then(|node| {
+                    let host = node
+                        .containing_shadow_root()
+                        .map(|root| DomRoot::upcast::<Node>(root.Host()));
+                    [Some(DomRoot::from_ref(node)), host]
+                        .into_iter()
+                        .flatten()
+                        .find(|node| node.is::<HTMLInputElement>())
+                });
+                let target = self.GetTarget().and_then(DomRoot::downcast::<Node>);
+                if let Some(node) = input.or(target) {
+                    vtable_for(&node).handle_event(cx, self);
+                }
             }
         }
 

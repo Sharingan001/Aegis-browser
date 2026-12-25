@@ -497,7 +497,9 @@ impl HTMLMediaElement {
                     error!("Could not play media: {error:?}");
                 }
             }
+        // Aegis patch 12: `play()` on a film that was playing already stopped it for good.
         } else if is_playing &&
+            !self.is_potentially_playing() &&
             let Some(ref player) = *self.player.borrow() &&
             let Err(error) = player.lock().unwrap().pause()
         {
@@ -970,7 +972,13 @@ impl HTMLMediaElement {
 
     /// <https://html.spec.whatwg.org/multipage/#allowed-to-play>
     fn is_allowed_to_play(&self) -> bool {
-        true
+        // Aegis patch 9: a page makes no sound before the user has clicked or typed in it. Upstream
+        // always allows it.
+        self.is_muted() ||
+            self.volume.get() == 0.0 ||
+            self.owner_window().has_sticky_activation() ||
+            (self.ready_state.get() >= ReadyState::HaveMetadata &&
+                self.audio_tracks_list.get().is_none_or(|tracks| tracks.len() == 0))
     }
 
     /// <https://html.spec.whatwg.org/multipage/#notify-about-playing>
@@ -1615,7 +1623,10 @@ impl HTMLMediaElement {
             !document.has_active_sandboxing_flag(
                 SandboxingFlagSet::SANDBOXED_AUTOMATIC_FEATURES_BROWSING_CONTEXT_FLAG,
             )
-        }
+        } &&
+
+        // Aegis patch 9
+        self.is_allowed_to_play()
 
         // its node document is allowed to use the "autoplay" feature.
         // TODO: Feature policy: https://html.spec.whatwg.org/iframe-embed-object.html#allowed-to-use
@@ -3419,8 +3430,18 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
     fn Play(&self, cx: &mut CurrentRealm) -> RootedPromise {
         let promise = Promise::new_in_realm(cx);
 
-        // TODO Step 1. If the media element is not allowed to play, then return a promise rejected
+        // Step 1. If the media element is not allowed to play, then return a promise rejected
         // with a "NotAllowedError" DOMException.
+        // Aegis patch 9: upstream leaves this step out.
+        if !self.is_allowed_to_play() {
+            promise.reject_error(
+                cx,
+                Error::NotAllowed(Some(
+                    "Sound needs a click or a key press in the page first".into(),
+                )),
+            );
+            return promise;
+        }
 
         // Step 2. If the media element's error attribute is not null and its code is
         // MEDIA_ERR_SRC_NOT_SUPPORTED, then return a promise rejected with a "NotSupportedError"

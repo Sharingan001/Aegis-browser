@@ -16,7 +16,7 @@ Parts the current phase needs. Full text: Aegis_Browser_MASTER_Blueprint_A-to-Z.
 2. No custom browser engine, TLS, cryptography, or password vault.
 3. Order of preference: Servo preferences -> Servo's embedding API -> built-in Rust
    modules and Aegis UI -> engine patches (numbered, each with reason + test). They
-   are in `vendor/servo-net` and `vendor/servo-script` (D-035, D-043, D-046, D-051). Search for `Aegis patch`.
+   are in `vendor/servo-net` and `vendor/servo-script` (D-035, D-043, D-046, D-051, D-052). Search for `Aegis patch`.
 4. Web content is untrusted; never expose privileged APIs to it. Services consume
    structured events only.
 5. Fail closed. Never silently fall back (especially in Tor mode).
@@ -47,6 +47,7 @@ are checked against this version. Re-run every check before changing it.
 
 ## Build and test (Windows)
 - Code: `src/`; the window and Aegis's own pages are in `src/window/`. Colors, fonts and icons of the window are in `src/theme.rs` only. Tests against the running engine: `tests/live.rs`.
+- Sound and video: `src/media.rs` decodes in the page sandbox, `src/speaker.rs` plays in the starter process (D-052).
 - Set `CARGO_TARGET_DIR` to a short path first, or linking can fail with LNK1104.
 - Build: `cargo build --release`. Run: `aegis.exe [standard|guarded|banking|research_tor] [address]`.
   A Cell is `"standard+Name"`, a disposable one `standard~` (D-034). `aegis.exe link <address>` is for links of other programs (D-049).

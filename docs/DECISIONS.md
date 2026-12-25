@@ -1255,3 +1255,45 @@ waited for), `OffscreenCanvas` and WebGL 2 (more ways to recognize a device), In
 (storage that Cells and Session Sweeper would have to cover first), clipboard and `execCommand`. No page of the
 audit reported that it missed them.
 **Test:** `pages_have_what_sites_expect`.
+
+## D-052 - 2026-12-25 - Sound and video with the decoders of Windows
+
+**Found:** Servo plays files through GStreamer or not at all. GStreamer is a large set of C libraries that
+Aegis would have to ship, update and check. Aegis was built without it, so nothing played.
+
+**Decision:** Aegis brings its own player (`src/media.rs`), which Servo's interface allows without a change of
+the engine. It uses Media Foundation, the decoders that Windows has and Microsoft updates.
+
+- **Decoding happens in the page sandbox.** A file from the web may attack its decoder, and then holds only
+  a process that can reach nothing.
+- **The sandbox has no speakers.** The starter process of D-032, which runs no page code, plays the sound
+  (`src/speaker.rs`). It has one pipe to ask for samples and one to get them. It never sees a file, reads
+  only as many samples as it asked for, and limits each to the normal range.
+- **The speakers set the pace,** so picture and sound stay together. Silent and muted films use the clock and
+  leave the speakers closed. Without speakers, the starter process asks at the same pace.
+- **Five kinds of files:** MP4, MP3, AAC, WAV and FLAC, recognized by their first bytes, whatever the server
+  claims. Windows knows many more, such as playlists that name other addresses. It never sees those.
+- **No sound before the user has clicked or typed in the page** (**patch 9** in `vendor/servo-script`).
+  Upstream always allows it. Muted films and films without sound may start by themselves.
+- At most about 40 MB of a file is in memory. The download stops there and goes on later.
+- **Aegis turns pictures into red, green and blue itself.** Windows needs 17 ms for that at 1080p, and large
+  films ran at half speed. Aegis asks for the raw picture (NV12) and does it while it copies.
+- **Playing films showed faults of the engine,** which are fixed in `vendor/servo-script`:
+  - **Patch 10:** writing an object that contains itself to the console left an error behind, and the next
+    error ended the whole page. Seen on apple.com.
+  - **Patch 11:** the time slider and the full-screen button of the video controls did nothing.
+  - **Patch 12:** `play()` on a film that was playing already stopped it for good.
+  - **Patch 13:** an `<input>` inside a shadow tree got no pointer events, so sliders in video controls and in
+    web components could not be moved.
+- The library `windows` is a second version on purpose. The one that was already there is part of nearly all
+  of the engine, which would have to be compiled again.
+- `mfplat.dll` and `mfreadwrite.dll` are loaded on first use. The "N" editions of Windows lack them; there,
+  sites hear that nothing can be played.
+
+**Alternatives:** GStreamer (see above); decoders in Rust (none for H.264 that is complete); decoding in the
+browser process (a hostile file would then have the user's rights).
+
+**Left off:** `MediaSource`, which YouTube needs; Web Audio; WebM and Ogg; a mute button for each tab;
+keeping the pitch at another speed.
+**Test:** `sound_and_video_play` (patches 9, 11, 12 and 13), `pages_have_what_sites_expect` (patch 10), and the
+unit tests of `media` and `speaker`.

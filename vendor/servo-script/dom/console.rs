@@ -40,7 +40,7 @@ use script_bindings::codegen::PrototypeList::proto_id_to_name;
 use script_bindings::conversions::get_dom_class;
 use script_bindings::js::{
     GetPropertyKeys, JS_GetOwnPropertyDescriptorById, JS_GetPropertyById, JS_GetPrototype,
-    JS_IdToValue,
+    JS_IdToValue, JS_IsExceptionPending,
 };
 
 use crate::dom::bindings::codegen::Bindings::ConsoleBinding::consoleMethods;
@@ -730,7 +730,14 @@ pub(crate) fn stringify_handle_value(cx: &mut JSContext, message: HandleValue) -
     }
 
     rooted_vec!(let mut parents);
-    stringify_handle_value_inner(cx, message, &mut parents)
+    let was_pending = JS_IsExceptionPending(cx);
+    let string = stringify_handle_value_inner(cx, message, &mut parents);
+    // Aegis patch 10: an object that cannot be written, such as an element that contains itself,
+    // left an error behind. The next error of the page then ended the whole process.
+    if !was_pending {
+        unsafe { JS_ClearPendingException(cx) };
+    }
+    string
 }
 
 #[expect(unsafe_code)]

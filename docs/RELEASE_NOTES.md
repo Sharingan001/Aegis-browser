@@ -1,11 +1,17 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.8.0:**
+
+- **Sound and video play** on sites that use ordinary files: MP4, MP3, AAC, WAV and FLAC.
+- No page makes a sound before you click or type in it.
+- Sliders inside web components can be moved, and some pages no longer close by themselves.
+- **YouTube videos still do not play.** YouTube needs a feature that is the next step.
+
 **New in 0.7.1:**
 
 - YouTube, GitHub, Reddit and other sites no longer stay empty. YouTube shows its search results and icons.
 - Many pages look more like they should, with newer layout features.
-- **Sound and video still do not play**, on YouTube or anywhere else. That is the next step.
 
 **New in 0.7.0:**
 

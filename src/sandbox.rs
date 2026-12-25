@@ -3,15 +3,19 @@
 //! For each group of pages, Servo starts this program again with the user's full rights.
 //! That copy, the starter, runs no page code. It starts one more copy in a Windows
 //! AppContainer without any permission, waits for it, and ends it if the browser is gone.
+//! Until then it also plays the sound that the sandboxed copy sends it (D-052).
 
 use std::ffi::{OsStr, c_void};
+use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::ExitCode;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{HANDLE, WAIT_FAILED};
+use windows_sys::Win32::Foundation::{
+    HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_FAILED,
+};
 use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
 use windows_sys::Win32::Security::{
     FreeSid, GetTokenInformation, PSID, SID_AND_ATTRIBUTES, TOKEN_ALL_ACCESS, TOKEN_QUERY,
@@ -22,12 +26,14 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
+use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOEXW,
-    UpdateProcThreadAttribute, WaitForMultipleObjects,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
+    PROCESS_SYNCHRONIZE, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
+    WaitForMultipleObjects,
 };
 
 #[link(name = "ntdll")]
@@ -62,10 +68,16 @@ pub fn page_process(run_pages: fn(String)) -> Option<ExitCode> {
         "--content-process" => start(&arguments.next()?),
         "--sandboxed-pages" => {
             let token = arguments.next()?;
+            let mut pipe = || arguments.next()?.parse::<usize>().ok();
+            let (asks, sound) = (pipe()?, pipe()?);
             is_sandboxed().and_then(|inside| {
                 if !inside {
                     return Err(io::Error::other("pages only run in the sandbox"));
                 }
+                // SAFETY: `start` made these two for this process, and nothing else uses them.
+                let [asks, sound] =
+                    [asks, sound].map(|p| unsafe { File::from_raw_handle(p as HANDLE) });
+                crate::media::install(asks, sound);
                 run_pages(token);
                 Ok(0)
             })
@@ -182,6 +194,25 @@ fn job() -> io::Result<OwnedHandle> {
     }
 }
 
+/// A pipe whose first end reads what the second one writes. `inherited` picks the end for the page.
+fn pipe(inherited: usize) -> io::Result<[File; 2]> {
+    let (mut read, mut write) = (null_mut(), null_mut());
+    // SAFETY: on success both are new handles that nothing else owns.
+    let ends = unsafe {
+        check(CreatePipe(&mut read, &mut write, null(), 0))?;
+        [File::from_raw_handle(read), File::from_raw_handle(write)]
+    };
+    // SAFETY: the handle is open.
+    check(unsafe {
+        SetHandleInformation(
+            ends[inherited].as_raw_handle(),
+            HANDLE_FLAG_INHERIT,
+            HANDLE_FLAG_INHERIT,
+        )
+    })?;
+    Ok(ends)
+}
+
 /// The process that started this one: the browser.
 fn browser() -> io::Result<OwnedHandle> {
     let mut information = [0usize; 6];
@@ -211,7 +242,14 @@ fn start(id: &str) -> io::Result<u32> {
     let token = sandboxed_token(id)?;
     let job = job()?;
     let program = std::env::current_exe()?;
-    let mut command = wide(format!("\"{}\" --sandboxed-pages {id}", program.display()));
+    let ([page_asks, asks], [sound, page_sound]) = (pipe(0)?, pipe(1)?);
+    let for_page = [page_asks.as_raw_handle(), page_sound.as_raw_handle()];
+    let mut command = wide(format!(
+        "\"{}\" --sandboxed-pages {id} {} {}",
+        program.display(),
+        for_page[0] as usize,
+        for_page[1] as usize
+    ));
     // The rest of the environment holds the user's name and folders.
     let root = std::env::var_os("SystemRoot").ok_or(io::Error::other("SystemRoot is not set"))?;
     let mut environment = wide("SystemRoot=");
@@ -224,10 +262,10 @@ fn start(id: &str) -> io::Result<u32> {
     // SAFETY: the list lives in `space`, which has the size Windows asked for. It, the job
     // handle, and all strings outlive the call that uses them.
     let page = unsafe {
-        InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+        InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut size);
         let mut space = vec![0usize; size.div_ceil(size_of::<usize>())];
         let list = space.as_mut_ptr().cast();
-        check(InitializeProcThreadAttributeList(list, 1, 0, &mut size))?;
+        check(InitializeProcThreadAttributeList(list, 2, 0, &mut size))?;
         check(UpdateProcThreadAttribute(
             list,
             0,
@@ -237,8 +275,20 @@ fn start(id: &str) -> io::Result<u32> {
             null_mut(),
             null(),
         ))?;
+        // The page gets these two handles and no other.
+        check(UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            for_page.as_ptr().cast(),
+            size_of_val(&for_page),
+            null_mut(),
+            null(),
+        ))?;
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of_val(&startup) as u32;
+        // Without any of its own, or it would take the numbers of ours for something else.
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.lpAttributeList = list;
         let mut process = PROCESS_INFORMATION::default();
         let started = check(CreateProcessAsUserW(
@@ -247,7 +297,7 @@ fn start(id: &str) -> io::Result<u32> {
             command.as_mut_ptr(),
             null(),
             null(),
-            0,
+            1,
             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
             environment.as_ptr().cast(),
             wide(&root).as_ptr(),
@@ -259,6 +309,10 @@ fn start(id: &str) -> io::Result<u32> {
         drop(OwnedHandle::from_raw_handle(process.hThread));
         OwnedHandle::from_raw_handle(process.hProcess)
     };
+
+    // Only the page may hold its ends, so that both sides see when the other one is gone.
+    drop((page_asks, page_sound));
+    std::thread::spawn(move || crate::speaker::serve(asks, sound));
 
     let either = [page.as_raw_handle(), browser.as_raw_handle()];
     let mut code = 0;

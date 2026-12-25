@@ -55,6 +55,8 @@ jobs:
             ~/.cargo/registry
             C:\t
           key: ${{ env.CACHE }}-${{ steps.clippy.outcome }}
+      # Servers come without the decoders, and the tests play a film (D-052).
+      - run: Install-WindowsFeature Server-Media-Foundation
       - name: Unit tests
         run: |
           cargo test --release --locked --features angle --lib 2>&1 | Tee-Object log.txt

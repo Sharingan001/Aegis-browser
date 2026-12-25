@@ -31,6 +31,7 @@ version was removed (D-029).
 | Sites inside other sites get no cookies and no storage, `SameSite` is applied, and an exception works at once in open page processes | `other_sites_get_no_cookies`, `links_from_other_sites_carry_fewer_cookies`; need our changed `servo-net` and `servo-script` |
 | Everything a page copies passes `ClipboardDelegate::set_text` | `clipboard_commands_are_held` tests the copy event; the other ways were read in the source |
 | `IntersectionObserver`, `adoptedStyleSheets` and `aspect-ratio` work when their preferences are on (columns, container queries and writing modes did not, 2026-12-25); a user script defines `document.all` before the first script of pages, frames and new tabs; an icon with `xmlns` is drawn | `pages_have_what_sites_expect`; the icon and frames need our changed `servo-script` |
+| `ServoMedia` keeps the first player it gets, so Aegis can bring its own; the H.264, AAC and MP3 decoders of Windows work in the sandbox; the starter process can play what the page sends; no sound starts before a click | `sound_and_video_play`; the last part needs our changed `servo-script`. That the speakers really sound was measured by hand on 2026-12-25 |
 
 ## Read in the source, not tested
 
