@@ -325,6 +325,13 @@ The review from outside the project is still missing, so releases are marked as 
 - A page such as apple.com no longer ends when it writes certain objects to the console.
 - **No page makes a sound before you click or type in it.** Muted films may start by themselves.
 
+## Version 0.9.0: a new interface
+
+The window was drawn anew (D-053): matte colors, a sidebar, a start page of your own, bookmark folders, a reading
+list, 16 groups of settings, and developer tools that show answers, elements and source. The rules of protection are
+the same. New ones: the developer tools hear answers only while they are on and never in Banking, and hide what
+could sign somebody in; experiments of the engine are off, and never on in Banking.
+
 ## Compared with the design
 
 Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13; Part 7 again in phase 6). The phases here are the

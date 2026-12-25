@@ -74,16 +74,18 @@ closes, except files you download.
 
 ## Everyday browsing
 
-- **History and bookmarks** with search, and import and export of bookmarks from other browsers.
-- **Downloads** with progress and cancel. Nothing is requested before you agree.
+- **History, bookmarks and a reading list** with search, folders, and import and export of bookmarks from other browsers.
+- **Downloads** with progress, cancel, retry and filter. Nothing is requested before you agree.
+- **A sidebar** for all of these, closed tabs and Cells. It can be hidden.
+- **A start page** with your own shortcuts, picture and clock. It loads nothing from the internet.
 - **Tabs** that move with the pointer, reopen, duplicate, and come back at the next start if you want.
   Pinned tabs always come back. The address bar finds tabs that are already open.
 - **Default browser:** links in other programs open in Standard, if you choose Aegis in Windows.
-- **Settings** on one page with search: five color themes, each dark and light, accent color, text size, density,
-  animations, search engine, DNS server, start page and shortcuts.
+- **Settings** in 16 groups with search: five matte color themes, each dark and light, accent color, font, text size,
+  density, animations, search engine, DNS server, cache, start page and shortcuts.
 - **Find in page, zoom, right-click menus, site icons and address suggestions.** Suggestions come from
   your own history and bookmarks.
-- **Developer tools** for the console, requests, storage and timing. They are off until you turn them
+- **Developer tools** for the console, elements, requests and answers, storage, timing and source. They are off until you turn them
   on, and never available in Banking.
 
 | Shortcut | Does |

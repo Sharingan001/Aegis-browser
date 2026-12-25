@@ -120,3 +120,32 @@ signed in, and only the top of each page was looked at.
 4. Empty ad places, by the hiding rules of the lists already in the program.
 
 Films behind copy protection (Netflix, Prime Video) are not planned: that needs a licensed, closed module.
+
+## Interface, 2026-12-25
+
+What 0.8.0 lacked before the new interface (D-053), found by reading `src/window/` and using the window.
+
+| Part | Before | Built in 0.9.0 |
+|---|---|---|
+| Colors | Navy, loud mark on each window | Five matte palettes, dark and light |
+| Tabs | No list of all tabs, vanished at once when closed | Searchable list, closing movement, menu with "close others" and more |
+| Toolbar | No home button, no way to copy an address | Both, reading list, list of downloads, lock with plain words |
+| Sidebar | None | Bookmarks, reading list, history, downloads, closed tabs, Cells, site protection |
+| Start page | Fixed | Own shortcuts, picture, lines, clock, and a switch for each part |
+| Settings | One long page | 16 groups with search, each with a description |
+| History | By day only | Also by site, by time span, details of a visit |
+| Bookmarks | A flat list, moved upwards only | Folders, moving both ways, editing name and address |
+| Downloads | List and cancel | Open the file, try again, search, filter by state, ask for the folder |
+| Developer tools | Requests without answers | Answers, elements with style, source, storage, timing, report |
+| Notices | Pushed the page down | Float over it, some with a button |
+| Code | Two very large files, copies of buttons and movements | One file for each part of the window |
+
+Mistakes found while testing it, all fixed:
+
+| Mistake | Found by |
+|---|---|
+| The toolbar was 4 points higher on websites, so everything below jumped | Real window |
+| In a small window, the star, "Remove" and "Export" were outside, and a notice covered the suggestions | Program |
+| In a small window, `https://` left no room for the site | Real window |
+| White text on two colors had too little contrast (4.37 instead of 4.5) | Unit test |
+| A page reached through a redirect never showed its answer in the developer tools | Live test |

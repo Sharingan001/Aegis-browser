@@ -1297,3 +1297,39 @@ browser process (a hostile file would then have the user's rights).
 keeping the pitch at another speed.
 **Test:** `sound_and_video_play` (patches 9, 11, 12 and 13), `pages_have_what_sites_expect` (patch 10), and the
 unit tests of `media` and `speaker`.
+
+## D-053 - 2026-12-25 - A new interface, from one set of parts
+
+**Found:** the interface worked, but its colors were navy with a loud mark on every window, each page drew its
+own buttons, animations were spread over the files, notices pushed the page down, and two files held most of it.
+
+**Decision:** version 0.9.0 replaces how the window looks, not what protects the user.
+
+- **One place for each thing.** Colors, fonts and icon sizes are in `theme.rs`, movements in `window/motion.rs`,
+  and buttons, rows, switches, lists and search fields in `window/widgets.rs`. The window is divided into `tabs`,
+  `bar`, `side`, `start`, `pages`, `prefs` and `dock`. No new interface library.
+- **Matte colors:** Graphite (the usual one), Carbon, Gunmetal, Moss and Stone, each dark and light. Surfaces differ by
+  brightness and thin lines, and only what floats has a shadow. A test measures the contrast of every pair.
+- **The lock in the address bar is gray, not green,** and says only "Encrypted to" the site. It is a fact about the
+  connection, not praise (rule 8). A page without encryption gets words, not only an icon.
+- **A small window shows only the site** instead of the whole address, because the rest pushed the site out of sight.
+- **Notices float** over the top edge of the page and never move it. They belong to Aegis: a page cannot draw there
+  (rule 10), and warnings that need an answer are still panels.
+- **Movements take 0.12 to 0.18 seconds, and none makes the user wait.** They are off when Windows or the settings say so.
+- **Developer tools show answers** (**patch 14** in `vendor/servo-net`). The engine tells a program what it asks for, but
+  what came back only to a debugger over the network, which stays off. The patch reports the status, the headers, the size
+  and whether it came from memory. Aegis listens only while the tools are on and never in Banking. Values that could
+  sign somebody in are replaced by `[hidden]` before they are kept, as in requests, page source and elements.
+- **Settings that the engine cannot change are shown as facts:** the graphics card, camera, location and notifications.
+  Experiments are named as such, are off, and do nothing in Banking.
+- **The picture of the start page** is made smaller, copied into the folder of the window, and read by a decoder in Rust.
+
+**Alternatives:** the interface written as a web page (a hostile page would then share an engine with it); a component
+library for egui (none with keyboard focus and names for every control).
+
+**Left out:** a password store (rule 2); printing and add-ons (the engine has neither); widgets with news or weather
+(they would ask servers).
+**Test:** `no_dead_controls_*` uses every control in four kinds of windows, one of them 480 points wide.
+`answers_are_shown_to_developers` (patch 14), `elements_and_source_hide_secrets`, `pages_are_kept_in_memory`,
+`pages_are_not_kept_in_memory`, `page_text_and_experiments`, `no_experiments_in_banking`, `the_reading_list_is_kept`,
+`no_reading_list_in_disposable_cells`, and unit tests of colors, movements, bookmarks, history and pictures.

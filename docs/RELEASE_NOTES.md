@@ -1,6 +1,15 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.9.0:**
+
+- **A new look:** calm, matte colors in five palettes, dark and light, with short movements that you can turn off.
+- **A sidebar** with bookmarks, reading list, history, downloads and closed tabs, and a searchable list of all tabs.
+- **Your own start page:** shortcuts, a picture, a clock, and a switch for each part.
+- **Bookmark folders**, history by site, and downloads that can be opened, tried again and filtered.
+- **Settings in 16 groups** with search, among them fonts, text size, cache and what happens when a window closes.
+- **Developer tools** show answers, elements and the source of a page.
+
 **New in 0.8.0:**
 
 - **Sound and video play** on sites that use ordinary files: MP4, MP3, AAC, WAV and FLAC.

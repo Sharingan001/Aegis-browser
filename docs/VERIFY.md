@@ -75,3 +75,5 @@ version was removed (D-029).
 | Typing through an input method, such as for Japanese | Built, but tried with a Latin keyboard only | 7 |
 | The file dialogs of backups, bookmarks and history | Reading and writing the files is tested, the dialogs of Windows are not | 7 |
 | Moving tabs with the pointer | Not covered by the tests | 7 |
+| The interface at other scalings than 125%, and with the high contrast mode of Windows | 0.9.0 was looked at in 500, 1400 and 1900 pixels, dark and light, on one screen | 7 |
+| Choosing a picture for the start page through the dialog of Windows | Copying and reading the picture is tested, the dialog is not | 7 |
