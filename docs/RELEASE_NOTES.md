@@ -1,6 +1,16 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.10.0:**
+
+- **The gaps that blocked ads leave are hidden.** They stay on sites where you allow ads.
+- **Lists in pages open at their field,** and questions of Aegis float over the page instead of pushing it down.
+- **Aegis remembers the zoom of each site,** and forgets it when you clear the data of sites.
+- **Save a picture of the page** with Ctrl+Shift+S or a right click.
+- **Right-click the address bar** to copy the address, paste, or paste and go.
+- **Sites that need cryptography work better,** for example LinkedIn's sign-in page.
+- A page that stops working says so, with a button to load it again.
+
 **New in 0.9.0:**
 
 - **A new look:** calm, matte colors in five palettes, dark and light, with short movements that you can turn off.
@@ -28,7 +38,7 @@ has reviewed its security.
   [EasyList authors](https://easylist.to/), which are part of the program.
 - The address bar shows how many were blocked. Click there to see which, or to allow them on a site
   where something is missing.
-- Some ads still get through, and places of blocked ads can stay empty.
+- Some ads still get through.
 
 Aegis is made by Kavryn and was created by Ishan Munday.
 

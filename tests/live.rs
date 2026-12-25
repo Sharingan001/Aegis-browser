@@ -101,6 +101,18 @@ const SCENARIOS: &[Scenario] = &[
     }),
     ("pages_have_what_sites_expect", pages_have_what_sites_expect),
     ("sound_and_video_play", sound_and_video_play),
+    ("places_of_ads_are_hidden", places_of_ads_are_hidden),
+    ("zoom_is_kept_for_a_site", |dir| {
+        zoom_of_sites("standard", dir)
+    }),
+    ("no_zoom_is_kept_in_disposable_cells", |dir| {
+        zoom_of_sites("standard~", dir)
+    }),
+    ("web_cryptography_works", web_cryptography_works),
+    (
+        "crashed_pages_are_noticed_and_drawn_again",
+        crashed_pages_are_noticed_and_drawn_again,
+    ),
     ("nothing_crosses_cells", nothing_crosses_cells),
     (
         "disposable_cells_leave_nothing",
@@ -243,12 +255,13 @@ fn main() -> ExitCode {
         // Skips static destructors of a library that expects to live forever.
         std::process::exit(0);
     }
-    let filter = arguments.iter().find(|a| !a.starts_with('-'));
-    let real_tor = filter.is_some_and(|f| f == REAL_TOR.0).then_some(&REAL_TOR);
+    let filters: Vec<_> = arguments.iter().filter(|a| !a.starts_with('-')).collect();
+    let real_tor = filters.iter().any(|f| *f == REAL_TOR.0);
+    let real_tor = real_tor.then_some(&REAL_TOR);
     let selected: Vec<_> = SCENARIOS
         .iter()
         .chain(real_tor)
-        .filter(|(n, _)| filter.is_none_or(|f| n.contains(f.as_str())))
+        .filter(|(n, _)| filters.is_empty() || filters.iter().any(|f| n.contains(f.as_str())))
         .collect();
     let next = Mutex::new(selected.iter());
     let failed = Mutex::new(0);
@@ -560,6 +573,7 @@ struct Browser {
     sources: Vec<String>,
     controls: Vec<EmbedderControl>,
     icons: usize,
+    pictures: Vec<(u32, u32)>,
 }
 
 /// A trap. The DNS server says this name does not exist, and the engine reads
@@ -628,6 +642,7 @@ impl Browser {
             sources: Vec::new(),
             controls: Vec::new(),
             icons: 0,
+            pictures: Vec::new(),
         };
         browser.wait("the empty tab", |b| {
             b.tab.load_status() == LoadStatus::Complete
@@ -663,6 +678,7 @@ impl Browser {
                 Event::Control(_, EmbedderControl::InputMethod(_)) => {}
                 Event::Control(_, control) => self.controls.push(control),
                 Event::Icon(_) => self.icons += 1,
+                Event::Picture(picture) => self.pictures.push(picture.unwrap().dimensions()),
                 _ => {}
             }
         }
@@ -1792,6 +1808,130 @@ fn ads_are_blocked(id: &str, dir: &Path) {
     b.engine
         .navigate(&b.tab, server.url("third.test", "/again"));
     b.wait("every part", |_| all_asked(&server));
+}
+
+/// The places that ads leave behind go too, also those that a script adds later.
+fn places_of_ads_are_hidden(dir: &Path) {
+    let server = Server::start(|_| {
+        // A page's rules about styles do not bind the user.
+        page(
+            "Content-Security-Policy: style-src 'none'\r\n",
+            "<title>ready</title><div id=ad class=ad-slot>an ad</div><p id=words>words</p>
+            <script>setTimeout(() => {
+                const late = document.createElement('div');
+                late.id = 'late';
+                late.className = 'ad-banners';
+                late.textContent = 'late ad';
+                document.body.append(late);
+            }, 500)</script>",
+        )
+    });
+    let shown =
+        "[window.ad, window.words, window.late].map(e => e ? e.offsetHeight > 0 : '-').join()";
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("top.test", "/"));
+    b.wait("the ads to go", |b| b.js(shown) == text("false,true,false"));
+
+    // Not where the user allows ads.
+    let mut settings = b.engine.with_profile(|p| p.settings.clone());
+    settings.ads_allowed = vec!["other.test".into()];
+    b.engine.set_settings(settings).unwrap();
+    b.engine.navigate(&b.tab, server.url("other.test", "/"));
+    b.wait("the late ad", |b| b.js(shown) == text("true,true,true"));
+    b.settle();
+    assert_eq!(b.js(shown), text("true,true,true"));
+    b.close();
+}
+
+fn zoom_of_sites(id: &str, dir: &Path) {
+    let server = Server::start(|path| page("", &format!("<title>{path}</title>")));
+    let zoom = JSValue::Number;
+    let mut b = Browser::start(id, dir);
+    b.engine.navigate(&b.tab, server.url("one.test", "/a"));
+    b.wait_title("/a");
+    b.tab.set_page_zoom(1.5);
+    b.engine.keep_zoom(&b.tab);
+    b.engine.navigate(&b.tab, server.url("two.test", "/b"));
+    b.wait_title("/b");
+    assert_eq!(b.js("devicePixelRatio"), zoom(1.0));
+    // The usual zoom is not worth remembering.
+    for own in [1.2, 1.0] {
+        b.tab.set_page_zoom(own);
+        b.engine.keep_zoom(&b.tab);
+    }
+    b.engine.navigate(&b.tab, server.url("www.one.test", "/c"));
+    b.wait_title("/c");
+    assert_eq!(b.js("devicePixelRatio"), zoom(1.5));
+    b.close();
+    if id.ends_with('~') {
+        return assert!(!dir.join(id).exists(), "the zoom was left behind");
+    }
+
+    let kept = Cell::parse(id).unwrap().open(dir).unwrap().kept.zoom;
+    assert_eq!(
+        kept.into_iter().collect::<Vec<_>>(),
+        [("one.test".into(), 150)]
+    );
+}
+
+/// Many sign-ins need it. Only pages that arrive safely, or from this computer, get it.
+fn web_cryptography_works(dir: &Path) {
+    let server = Server::start(|path| page("", &format!("<title>{path}</title>")));
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/here"));
+    b.wait_title("/here");
+    b.js("var done = ''; (async () => {
+        const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
+        const words = new TextEncoder().encode('abc');
+        const hash = hex(await crypto.subtle.digest('SHA-256', words));
+        const how = { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' };
+        const keys = await crypto.subtle.generateKey(how, false, ['sign', 'verify']);
+        const signed = await crypto.subtle.sign(how, keys.privateKey, words);
+        const good = await crypto.subtle.verify(how, keys.publicKey, signed, words);
+        const bad = await crypto.subtle.verify(how, keys.publicKey, signed, new Uint8Array(3));
+        done = [hash, good, bad].join();
+    })().catch((e) => done = String(e)); 0");
+    b.wait("the cryptography", |b| b.js("done") != text(""));
+    // The hash of 'abc' that the standard gives as an example.
+    let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(b.js("done"), text(&format!("{hash},true,false")));
+
+    b.engine
+        .navigate(&b.tab, server.url("plain.test", "/plain"));
+    b.wait_title("/plain");
+    assert_eq!(b.js("typeof crypto.subtle"), text("undefined"));
+    b.close();
+}
+
+/// The engine tells of a crash through the delegate. The test does that, because nothing in a
+/// page crashes the engine on demand.
+fn crashed_pages_are_noticed_and_drawn_again(dir: &Path) {
+    let server = Server::start(|path| page("", &format!("<title>{path}</title>")));
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("one.test", "/a"));
+    b.wait_title("/a");
+    assert!(!b.engine.has_crashed(&b.tab));
+    let crash = |b: &Browser| {
+        let delegate = b.tab.delegate();
+        delegate.notify_crashed(b.tab.clone(), "a test".into(), None);
+        // The engine then loads its own page for the same address.
+        delegate.notify_url_changed(b.tab.clone(), b.tab.url().unwrap());
+        delegate.notify_load_status_changed(b.tab.clone(), LoadStatus::Started);
+        assert!(b.engine.has_crashed(&b.tab));
+    };
+    crash(&b);
+    b.tab.reload();
+    b.wait("the page again", |b| !b.engine.has_crashed(&b.tab));
+    b.wait_title("/a");
+    crash(&b);
+    b.engine.navigate(&b.tab, server.url("one.test", "/b"));
+    b.wait_title("/b");
+    assert!(!b.engine.has_crashed(&b.tab));
+
+    b.engine.picture(&b.tab);
+    b.wait("a picture", |b| !b.pictures.is_empty());
+    assert_eq!(b.pictures, [(800, 600)]);
+    b.close();
 }
 
 /// `SameSite`: what a site gets when another one sends the user there.

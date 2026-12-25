@@ -104,7 +104,7 @@ signed in, and only the top of each page was looked at.
 | 6 | YouTube and Twitch cannot play even with a player | YouTube, probably Twitch | YouTube only sends streams for `MediaSource`, which Servo lacks | Step 2 |
 | 7 | Black squares instead of icons | Wikipedia, MDN | `mask-image` is missing in the engine's layout | Step 3 |
 | 8 | "Performing security verification" was still there after 16 seconds | Stack Overflow | A check against automated programs. Aegis does not get around such checks | Open |
-| 9 | Empty gray places where ads were | The Guardian, BBC | The blocker stops requests, not places | Later |
+| 9 | Empty gray places where ads were | The Guardian, BBC | The blocker stops requests, not places | Fixed in 0.10.0 |
 | 10 | Page still empty after 16 seconds, once in 18 loads with the final build | YouTube search | Unknown. It did not happen again, with or without resizing the window | Open, watch |
 | 11 | Some small animations missing, 31 script errors | Reddit | `element.animate` is off: the engine cannot play, stop or wait for one | Wait for Servo |
 
@@ -149,3 +149,19 @@ Mistakes found while testing it, all fixed:
 | In a small window, `https://` left no room for the site | Real window |
 | White text on two colors had too little contrast (4.37 instead of 4.5) | Unit test |
 | A page reached through a redirect never showed its answer in the developer tools | Live test |
+
+## Check of 0.9.0 on 2026-12-26
+
+12 everyday sites were opened, and the window was used by hand. All 12 showed their content within 3 seconds and none
+ended. Fixed in 0.10.0 (D-054):
+
+| Mistake | Found by |
+|---|---|
+| LinkedIn's scripts failed, because `crypto.subtle` was missing | Real sites |
+| Every question of Aegis pushed the page down and drew it anew | Real window |
+| Lists of a page opened at the top of the window instead of at their field | Reading the code |
+| Zoom was forgotten with the tab | Real window |
+| A page that ended left only a short notice and the engine's bare page | Reading the code |
+| Gaps where ads were | Real sites |
+
+Open: Reddit animates with `Element.animate`, which Servo 0.9.0 does not have in full. YouTube videos need `MediaSource`.

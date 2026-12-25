@@ -53,6 +53,8 @@ pub struct Kept {
     pub tiles: Vec<Bookmark>,
     /// Folders for bookmarks, which may still be empty.
     pub folders: Vec<String>,
+    /// Sites with a zoom of their own, in percent.
+    pub zoom: BTreeMap<String, u32>,
 }
 
 pub struct Profile {

@@ -1,5 +1,5 @@
-//! The panels above the page: Aegis's questions, warnings and lists. They push the page
-//! down, so that nobody can take them for a part of it.
+//! The panels above the page: Aegis's questions, warnings and lists. They hang from the toolbar,
+//! so that nobody can take them for a part of the page (`View::panel_window`).
 
 use egui::{Align, Key as EguiKey, Layout, RichText, Sense, TextEdit, Ui, vec2};
 use servo::{SelectElementOptionOrOptgroup, SimpleDialog};
@@ -708,47 +708,99 @@ impl View<'_> {
                 ui.label(format!("{origin} asks to use: {:?}", request.feature()));
                 buttons(ui, actions, Some(("Allow once", Do::Accept)), "Refuse");
             }
-            Panel::Select { select } => {
-                let multiple = select.allow_select_multiple();
-                let mut chosen = select.selected_options();
-                let before = chosen.clone();
-                egui::ScrollArea::vertical()
-                    .max_height(240.0)
-                    .show(ui, |ui| {
-                        let mut row = |ui: &mut Ui, option: &servo::SelectElementOption| {
-                            let on = chosen.contains(&option.id);
-                            let label = option.label.as_str();
-                            let label = ui
-                                .add_enabled_ui(!option.is_disabled, |ui| {
-                                    super::widgets::option(ui, on, label)
-                                })
-                                .inner;
-                            if label.clicked() {
-                                match (multiple, on) {
-                                    (true, true) => chosen.retain(|id| *id != option.id),
-                                    (true, false) => chosen.push(option.id),
-                                    (false, _) => {
-                                        chosen = vec![option.id];
-                                        actions.push(Do::Accept);
-                                    }
-                                }
-                            }
-                        };
-                        for entry in select.options() {
-                            match entry {
-                                SelectElementOptionOrOptgroup::Option(option) => row(ui, option),
-                                SelectElementOptionOrOptgroup::Optgroup { label, options } => {
-                                    ui.strong(label.as_str());
-                                    options.iter().for_each(|option| row(ui, option));
+            Panel::Select { .. } => {} // see `select_list`
+        }
+    }
+
+    /// The choices of a list in a page. They hang from its field, as people expect.
+    pub fn select_list(&mut self, ui: &Ui, page: egui::Rect) {
+        let Some(Panel::Select { select }) = &mut *self.panel else {
+            return;
+        };
+        let window = ui.ctx().content_rect();
+        let points = ui.ctx().pixels_per_point();
+        let at = select.position().to_f32();
+        let field = egui::Rect::from_min_max(
+            page.min + vec2(at.min.x, at.min.y) / points,
+            page.min + vec2(at.max.x, at.max.y) / points,
+        );
+        let (id, mut close) = (select.id(), false);
+        // A click beside the list closes it, and the page does not see it.
+        egui::Area::new(egui::Id::new("beside the list"))
+            .order(egui::Order::Middle)
+            .fixed_pos(window.min)
+            .show(ui.ctx(), |ui| {
+                let (_, beside) = ui.allocate_exact_size(window.size(), Sense::click());
+                close = beside.clicked();
+            });
+        let multiple = select.allow_select_multiple();
+        let mut chosen = select.selected_options();
+        let before = chosen.clone();
+        let (below, above) = (page.bottom() - field.bottom(), field.top() - page.top());
+        let up = below < 200.0 && above > below;
+        let (pivot, y, room) = if up {
+            (egui::Align2::LEFT_BOTTOM, field.top() - 2.0, above)
+        } else {
+            (egui::Align2::LEFT_TOP, field.bottom() + 2.0, below)
+        };
+        egui::Area::new(egui::Id::new("list of the page"))
+            .order(egui::Order::Foreground)
+            .pivot(pivot)
+            .fixed_pos(egui::pos2(field.left(), y))
+            .constrain_to(window)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.set_width(field.width().clamp(140.0, (page.width() - 24.0).max(140.0)));
+                    let mut row = |ui: &mut Ui, option: &servo::SelectElementOption| {
+                        let on = chosen.contains(&option.id);
+                        let label = option.label.trim();
+                        let label = if label.is_empty() { " " } else { label };
+                        let space = vec2(ui.available_width(), 26.0);
+                        let line = ui.add_enabled_ui(!option.is_disabled, |ui| {
+                            super::widgets::row(ui, on, None, label, "", space)
+                        });
+                        let first = ui.id().with("first");
+                        if on && ui.data(|d| d.get_temp(first)) != Some(id) {
+                            ui.data_mut(|d| d.insert_temp(first, id));
+                            line.inner.request_focus();
+                            line.inner.scroll_to_me(Some(Align::Center));
+                        }
+                        if line.inner.clicked() {
+                            match (multiple, on) {
+                                (true, true) => chosen.retain(|id| *id != option.id),
+                                (true, false) => chosen.push(option.id),
+                                (false, _) => {
+                                    chosen = vec![option.id];
+                                    close = true;
                                 }
                             }
                         }
-                    });
-                if chosen != before {
-                    select.select(chosen);
-                }
-                buttons(ui, actions, None, "Done");
-            }
+                    };
+                    let highest = (room - 24.0).clamp(100.0, 360.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(highest)
+                        .min_scrolled_height(highest)
+                        .show(ui, |ui| {
+                            for entry in select.options() {
+                                match entry {
+                                    SelectElementOptionOrOptgroup::Option(option) => {
+                                        row(ui, option)
+                                    }
+                                    SelectElementOptionOrOptgroup::Optgroup { label, options } => {
+                                        ui.strong(label.as_str());
+                                        options.iter().for_each(|option| row(ui, option));
+                                    }
+                                }
+                            }
+                        });
+                });
+            });
+        if chosen != before {
+            select.select(chosen);
+        }
+        if close {
+            self.actions.push(Do::Accept);
         }
     }
 }

@@ -13,7 +13,7 @@ use egui::{
 use servo::{ContextMenuAction, ContextMenuItem, WebView};
 
 use super::pages::Pages;
-use super::widgets::{Look, button, bytes, faded, icon_button, menu_row};
+use super::widgets::{Look, button, bytes, faded, icon_button, menu_row, primary};
 use super::{Do, Find, Menu, Panel, Suggestions, Tab, motion, shorten};
 use crate::cell::{Cell, Kind};
 use crate::downloads::{self, Record, State};
@@ -36,6 +36,8 @@ pub(super) struct View<'a> {
     pub has_signs: bool,
     pub raised: bool,
     pub loading: bool,
+    /// The page in front has ended because of a mistake in the engine.
+    pub crashed: bool,
     pub tabs: &'a [Tab],
     pub active: usize,
     pub maximized: bool,
@@ -142,28 +144,6 @@ impl View<'_> {
             }
             self.progress(ui, bars);
         }
-        // The text fades in. The page below moves only once, because it would be laid out anew.
-        let shown = motion::open(ui.ctx(), "panel shown", self.panel.is_some());
-        if self.panel.is_some() {
-            // Its buttons must stay in reach in a small window.
-            let highest = ui.available_height() * 0.8;
-            egui::Panel::top("panel")
-                .frame(bar(c.surface).inner_margin(Margin::symmetric(20, 14)))
-                .show_inside(ui, |ui| {
-                    ui.multiply_opacity(shown.max(0.05));
-                    // Without the scroll bar, which would come and go as lines wrap around it.
-                    let width = (ui.available_width() - 12.0).min(860.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(highest)
-                        // Or it keeps the height of its first frame, without the buttons.
-                        .min_scrolled_height(highest)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.set_max_width(width);
-                            self.panel(ui);
-                        });
-                });
-        }
         let side = if self.full {
             egui::Rect::NOTHING
         } else {
@@ -182,6 +162,14 @@ impl View<'_> {
 
     /// What floats above the page: menus, suggestions, the find box and addresses of links.
     pub fn show_above(&mut self, ui: &mut Ui, page: egui::Rect, is_site: bool) {
+        if is_site && self.crashed {
+            self.crashed_page(ui, page);
+        }
+        if matches!(self.panel, Some(Panel::Select { .. })) {
+            self.select_list(ui, page);
+        } else {
+            self.panel_window(ui, page);
+        }
         self.suggestions(ui);
         self.find_box(ui, page);
         self.page_menu(ui, page);
@@ -226,6 +214,76 @@ impl View<'_> {
         }
     }
 
+    /// What stands in the place of a page that has ended.
+    fn crashed_page(&mut self, ui: &Ui, page: egui::Rect) {
+        Area::new(Id::new("crashed"))
+            .order(Order::Middle)
+            .fixed_pos(page.min)
+            .show(ui.ctx(), |ui| {
+                ui.painter().rect_filled(page, 0.0, colors().base);
+                ui.set_min_size(page.size());
+                ui.set_max_size(page.size());
+                let text =
+                    "Aegis and your other tabs are not affected. What you typed here is lost.";
+                super::widgets::empty(ui, icon::WARNING, "This page stopped working", text);
+                ui.add_space(12.0);
+                ui.vertical_centered(|ui| {
+                    if primary(ui, "Reload").clicked() {
+                        self.actions.push(Do::Run(Action::Reload));
+                    }
+                });
+            });
+    }
+
+    /// Aegis's questions and lists. The window hangs from the toolbar and lies partly on it,
+    /// where no page can draw. What is below waits, dimmed, and is not laid out anew. Tabs and
+    /// toolbar stay in reach, so that no page can lock them with its questions.
+    fn panel_window(&mut self, ui: &mut Ui, page: egui::Rect) {
+        let shown = motion::open(ui.ctx(), "panel shown", self.panel.is_some());
+        let Some(panel) = &*self.panel else { return };
+        let leaves = !panel.is_question() && !matches!(panel, Panel::Edit { .. });
+        let window = ui.ctx().content_rect();
+        let below = egui::Rect::from_min_max(egui::pos2(window.left(), page.top()), window.max);
+        let dim = Area::new(Id::new("panel dims"))
+            .order(Order::Middle)
+            .fixed_pos(below.min)
+            .show(ui.ctx(), |ui| {
+                let (area, dim) = ui.allocate_exact_size(below.size(), egui::Sense::click());
+                let shade = Color32::from_black_alpha((110.0 * shown) as u8);
+                ui.painter().rect_filled(area, 0.0, shade);
+                dim
+            });
+        if dim.inner.clicked() && leaves {
+            self.actions.push(Do::Dismiss);
+        }
+        let width = (window.width() - 32.0).min(720.0) - 40.0;
+        // Its buttons must stay in reach in a small window.
+        let highest = below.height() * 0.85 - 28.0;
+        Area::new(Id::new("panel"))
+            .order(Order::Foreground)
+            .pivot(Align2::CENTER_TOP)
+            .fixed_pos(egui::pos2(window.center().x, below.top() - 8.0 * shown))
+            .constrain_to(window)
+            .show(ui.ctx(), |ui| {
+                ui.multiply_opacity(shown.max(0.05));
+                Frame::popup(ui.style())
+                    .inner_margin(Margin::symmetric(20, 14))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(highest)
+                            // Or it keeps the height of its first frame, without the buttons.
+                            .min_scrolled_height(highest)
+                            .auto_shrink([false, true])
+                            .max_width(width)
+                            .show(ui, |ui| {
+                                // Without the scroll bar, which would come and go as lines wrap.
+                                ui.set_width(width - 12.0);
+                                self.panel(ui);
+                            });
+                    });
+            });
+    }
+
     /// A short message. It hangs from the toolbar and lies partly on it, where no page can
     /// draw, and it moves nothing.
     fn toast(&mut self, ui: &Ui, page: egui::Rect) {
@@ -241,12 +299,18 @@ impl View<'_> {
         }
         let (text, does) = self.pages.toast.clone();
         let top = ui.ctx().content_rect().top() + size::TITLE_BAR + 30.0;
-        let y = if self.full { page.top() + 16.0 } else { top };
+        // A panel is there already, and dims the page, so nobody takes this for a part of it.
+        let (pivot, y) = if self.panel.is_some() {
+            (Align2::CENTER_BOTTOM, page.bottom() - 16.0)
+        } else {
+            let y = if self.full { page.top() + 16.0 } else { top };
+            (Align2::CENTER_TOP, y - 8.0 * (1.0 - shown))
+        };
         Area::new(Id::new("notice"))
             .order(Order::Foreground)
             .interactable(self.notice.is_some())
-            .pivot(Align2::CENTER_TOP)
-            .fixed_pos(egui::pos2(page.center().x, y - 8.0 * (1.0 - shown)))
+            .pivot(pivot)
+            .fixed_pos(egui::pos2(page.center().x, y))
             .constrain_to(ui.ctx().content_rect())
             .show(ui.ctx(), |ui| {
                 ui.multiply_opacity(shown.max(0.05));
@@ -439,6 +503,7 @@ impl View<'_> {
                     (true, Action::Bookmark),
                     (true, Action::ReadLater),
                     (true, Action::CopyAddress),
+                    (true, Action::Picture),
                     (true, Action::Find),
                     (true, Action::SiteXray),
                     (true, Action::Source),

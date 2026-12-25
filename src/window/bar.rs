@@ -590,6 +590,21 @@ impl View<'_> {
                 .hint_text(hint),
         );
         let field = called(field, "Address");
+        let site = self.has_site();
+        field.context_menu(|ui| {
+            egui::containers::menu::menu_style(ui.style_mut());
+            ui.set_width(200.0);
+            for (can, text, does) in [
+                (site, "Copy the address", Do::Run(Action::CopyAddress)),
+                (true, "Paste", Do::Paste(false)),
+                (true, "Paste and go", Do::Paste(true)),
+            ] {
+                if menu_row(ui, can, text, "") {
+                    self.actions.push(does);
+                    ui.close();
+                }
+            }
+        });
         self.suggestions.below = field.rect;
         if field.changed() {
             let others = self.tabs.iter().enumerate();

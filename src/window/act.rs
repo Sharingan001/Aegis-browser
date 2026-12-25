@@ -296,6 +296,7 @@ impl Browser {
                         new.iter().for_each(|mark| bookmarks::restore(list, mark));
                     }
                     p.kept.tiles.truncate(MAX_TILES);
+                    p.kept.zoom.extend(kept.zoom);
                     for folder in &kept.folders {
                         bookmarks::rename_folder(&mut p.kept.folders, &mut [], "", folder);
                     }
@@ -423,6 +424,21 @@ impl Browser {
                 }
             }
             Do::Copy(text) => self.engine().copy(text),
+            Do::Paste(go) => {
+                let text = self.egui.egui_winit.clipboard_text().unwrap_or_default();
+                // An address has one line. Others may come from what was copied around it.
+                let line = text.lines().map(str::trim).find(|line| !line.is_empty());
+                let line: String = line.unwrap_or_default().chars().take(8_000).collect();
+                if line.is_empty() {
+                    self.tell("There is no text to paste.");
+                } else if go {
+                    self.go(&line);
+                } else {
+                    self.address = line;
+                    self.editing = true;
+                    self.focus_address = true;
+                }
+            }
             Do::ClearCache => {
                 self.engine().clear_cache();
                 self.tell("The cache is empty.");
@@ -706,6 +722,28 @@ impl Browser {
         }
     }
 
+    pub(super) fn save_picture(&mut self, picture: Result<image::RgbaImage, String>) {
+        let picture = match picture {
+            Ok(picture) => picture,
+            Err(e) => return self.tell(format!("The page could not be drawn: {e}")),
+        };
+        let site = self.tab().and_then(Tab::url).and_then(|u| site_of(&u));
+        let dialog = rfd::FileDialog::new()
+            .set_parent(&self.window)
+            .set_file_name(format!("{}.png", site.as_deref().unwrap_or("Page")))
+            .add_filter("Picture", &["png"]);
+        if let Some(path) = dialog.save_file() {
+            let saved = picture.save_with_format(&path, image::ImageFormat::Png);
+            match saved {
+                Ok(()) => {
+                    let text = format!("Saved {}.", path.display());
+                    self.tell_with(text, Some(("Show in folder", Do::ShowFile(path))));
+                }
+                Err(e) => self.tell(format!("Could not save the picture: {e}")),
+            }
+        }
+    }
+
     fn read_file(&mut self, (kind, end): (&str, &str)) -> Option<Vec<u8>> {
         let dialog = rfd::FileDialog::new()
             .set_parent(&self.window)
@@ -763,6 +801,7 @@ impl Browser {
             self.closed.clear();
         }
         if choice.sites {
+            self.engine().with_profile(|p| p.kept.zoom.clear());
             self.engine().clear_sites();
             self.pages.sites = None;
         }
@@ -928,6 +967,7 @@ impl Browser {
         if let Some(tab) = self.tab() {
             let zoom = change(tab.view.page_zoom());
             tab.view.set_page_zoom(zoom.clamp(0.3, 5.0));
+            self.engine().keep_zoom(&tab.view);
         }
     }
 
@@ -1134,6 +1174,11 @@ impl Browser {
                 self.show_panel(Panel::Sweep { sites });
             }
             (Action::PinTab, _) | (_, None) => self.tell("Open a web page first."),
+            (Action::Picture, Some(_)) => {
+                if let Some(tab) = self.tab() {
+                    self.engine().picture(&tab.view);
+                }
+            }
             (Action::SiteInfo, Some(url)) => self.show_panel(Panel::Site { url }),
             (Action::Bookmark, Some(url)) => {
                 let title = self.tab().and_then(Tab::title).unwrap_or_default();

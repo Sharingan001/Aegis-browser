@@ -270,7 +270,7 @@ The review from outside the project is still missing, so releases are marked as 
 | | Standard, Guarded | Banking | Research (Tor), disposable |
 |---|---|---|---|
 | History | Kept, can be turned off | Off, can be turned on | Never |
-| Bookmarks, list of downloads, open tabs | Kept | Kept | Never |
+| Bookmarks, list of downloads, open tabs, zoom of sites | Kept | Kept | Never |
 | Developer tools | Off, can be turned on | Never | Off, can be turned on |
 
 - **Settings that protect more:** HTTPS only, plain scripts (no WebAssembly or script speed-ups),
@@ -332,6 +332,14 @@ list, 16 groups of settings, and developer tools that show answers, elements and
 the same. New ones: the developer tools hear answers only while they are on and never in Banking, and hide what
 could sign somebody in; experiments of the engine are off, and never on in Banking.
 
+## Version 0.10.0: fewer gaps, more sites
+
+- **The places of blocked ads are hidden** by the rules of the same lists, except where you allow ads (D-054).
+- **Pages have `crypto.subtle`,** which many sign-ins need. It runs in the page's sandbox.
+- **Questions float** over the page, and lists of a page open at their field.
+- **The zoom of each site is kept,** a picture of the page can be saved, and the address bar has a right-click menu.
+- A page that stopped working says so. Servo does not notice if the process of a page is ended from outside.
+
 ## Compared with the design
 
 Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13; Part 7 again in phase 6). The phases here are the
@@ -363,7 +371,7 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - **Not ready for real banking or for hostile pages.** The sandbox is new and nobody outside
   the project has reviewed it.
 - **Some ads and trackers get through.** The lists are only as new as the installed version, and miss trackers
-  behind a name of the site itself. Places of blocked ads can stay empty. Some sites refuse to work
+  behind a name of the site itself. Places of some blocked ads stay empty. Some sites refuse to work
   with a blocker, or need one of the blocked parts.
 - **Trackers have other ways than cookies.** The engine's cache is shared by all sites of a window, and a
   sign-in that the browser itself asked for goes along with requests from other sites. In Banking, open

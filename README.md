@@ -83,7 +83,7 @@ closes, except files you download.
 - **Default browser:** links in other programs open in Standard, if you choose Aegis in Windows.
 - **Settings** in 16 groups with search: five matte color themes, each dark and light, accent color, font, text size,
   density, animations, search engine, DNS server, cache, start page and shortcuts.
-- **Find in page, zoom, right-click menus, site icons and address suggestions.** Suggestions come from
+- **Find in page, zoom for each site, pictures of a page, right-click menus, site icons and address suggestions.** Suggestions come from
   your own history and bookmarks.
 - **Developer tools** for the console, elements, requests and answers, storage, timing and source. They are off until you turn them
   on, and never available in Banking.

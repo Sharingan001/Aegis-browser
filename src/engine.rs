@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arti_client::config::{CfgPath, TorClientConfigBuilder};
 use content_security_policy::Destination;
@@ -67,6 +67,8 @@ pub enum Event {
     Inspected(WebViewId, Box<Inspection>),
     /// A page answered [`Engine::elements`], [`Engine::element`] or [`Engine::source`].
     Elements(WebViewId, Box<Elements>),
+    /// A page answered [`Engine::picture`].
+    Picture(Result<image::RgbaImage, String>),
     Element(WebViewId, Option<Box<Element>>),
     Source(WebViewId, String),
     Notice(String),
@@ -175,6 +177,44 @@ const FIND: &str = r"((words, back) => {
     return [current + 1, found.length];
 })";
 
+/// The classes and ids that a page uses.
+const NAMES: &str = r"(() => {
+    const classes = new Set(), ids = new Set();
+    for (const e of document.querySelectorAll('[class], [id]')) {
+        e.classList.forEach((name) => classes.add(name));
+        const id = e.getAttribute('id');
+        if (id) ids.add(id);
+    }
+    return JSON.stringify([[...classes].slice(0, 20000), [...ids].slice(0, 20000)]);
+})()";
+
+/// Hides elements. The rules of the page about its own styles do not apply to this one.
+const HIDE: &str = r"((css) => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+})";
+
+/// When a page is asked for its names, after it has loaded. Some ads come late.
+const HIDE_AFTER: [Duration; 4] = [
+    Duration::ZERO,
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+    Duration::from_secs(8),
+];
+
+/// A page on which the places of ads are hidden.
+struct Hiding {
+    webview: WebView,
+    url: Url,
+    since: Instant,
+    /// How many of `HIDE_AFTER` are done.
+    round: usize,
+    hidden: HashSet<String>,
+    /// CSS that waits to be sent.
+    css: String,
+}
+
 /// What a worker thread sends back. Events can hold tabs, which must stay on the
 /// main thread, so workers have a type of their own.
 enum Finished {
@@ -230,6 +270,10 @@ struct Rules {
     /// Tabs whose page has been asked and has not answered. A script that kept its
     /// own tab would keep the engine from closing.
     looking: RefCell<Vec<WebView>>,
+    hiding: RefCell<Vec<Hiding>>,
+    /// Tabs whose page has ended, and its address. The engine then loads a page of its own for
+    /// the same address, without a request.
+    crashed: RefCell<HashMap<WebViewId, Option<Url>>>,
     /// Sites the user went on to in this session, before or after they opened,
     /// and the level they accepted.
     accepted: RefCell<HashMap<(String, bool), Level>>,
@@ -715,6 +759,74 @@ fn is_websocket(request: &WebResourceRequest) -> bool {
 }
 
 impl Rules {
+    /// Whether ads are blocked on pages of the site of `page`.
+    fn blocks_ads_on(&self, page: Option<&Url>) -> bool {
+        let settings = &self.profile.borrow().settings;
+        let site = page.and_then(site_of);
+        settings.block_ads && !site.is_some_and(|s| settings.ads_allowed.contains(&s))
+    }
+
+    /// Asks a page for its names when it is time, and sends it what to hide.
+    fn hide_places(self: &Rc<Self>) {
+        let mut ask = Vec::new();
+        let mut hiding = self.hiding.borrow_mut();
+        hiding.retain_mut(|h| {
+            let there = h.webview.url().is_some_and(|u| u.host() == h.url.host());
+            if !there {
+                return false;
+            }
+            if !h.css.is_empty() {
+                let css = serde_json::to_string(&mem::take(&mut h.css));
+                let css = css.expect("a string always serializes");
+                ask.push((h.webview.clone(), format!("{HIDE}({css})"), false));
+            }
+            let due = HIDE_AFTER.get(h.round);
+            if due.is_some_and(|after| h.since.elapsed() >= *after) {
+                h.round += 1;
+                ask.push((h.webview.clone(), NAMES.into(), true));
+            }
+            true
+        });
+        drop(hiding);
+        for (webview, script, answers) in ask {
+            let (rules, id) = (Rc::downgrade(self), webview.id());
+            webview.evaluate_javascript(script, move |answer| {
+                if let (true, Some(rules), Ok(JSValue::String(names))) =
+                    (answers, rules.upgrade(), answer)
+                {
+                    rules.named(id, &names);
+                }
+            });
+        }
+    }
+
+    /// Takes in the answer of [`NAMES`], which the page may have falsified.
+    fn named(&self, id: WebViewId, answer: &str) {
+        let mut hiding = self.hiding.borrow_mut();
+        let Some(h) = hiding.iter_mut().find(|h| h.webview.id() == id) else {
+            return;
+        };
+        let Ok((classes, ids)) = serde_json::from_str::<(Vec<String>, Vec<String>)>(answer) else {
+            return;
+        };
+        for selector in blocker::hides(&h.url, &classes, &ids) {
+            if !h.hidden.contains(&selector) {
+                h.css += &format!("{selector}{{display:none!important}}\n");
+                h.hidden.insert(selector);
+            }
+        }
+        if !h.css.is_empty() {
+            self.push(Event::Changed);
+        }
+    }
+
+    /// The zoom that the user chose for the site of `url`, or the usual one.
+    fn zoom_of(&self, url: &Url) -> f32 {
+        let profile = self.profile.borrow();
+        let own = site_of(url).and_then(|site| profile.kept.zoom.get(&site).copied());
+        own.unwrap_or(profile.settings.page_zoom).clamp(30, 500) as f32 / 100.0
+    }
+
     /// Returns `None` after stopping a request for ads or tracking. Pages themselves are
     /// never asked about: the user chose them.
     fn wanted_part(
@@ -738,18 +850,11 @@ impl Rules {
         if pages.is_empty() {
             pages.push(None);
         }
-        let profile = self.profile.borrow();
-        let allowed = &profile.settings.ads_allowed;
-        if !profile.settings.block_ads
-            || !pages.iter().all(|page| {
-                let site = page.as_ref().and_then(site_of);
-                !site.is_some_and(|s| allowed.contains(&s))
-                    && blocker::blocks(&url, kind, page.as_ref())
-            })
-        {
+        if !pages.iter().all(|page| {
+            self.blocks_ads_on(page.as_ref()) && blocker::blocks(&url, kind, page.as_ref())
+        }) {
             return Some(load);
         }
-        drop(profile);
         self.diagnose(|d| d.note("Blocked: ads or tracking"));
         if let Some(webview) = webview {
             let host = url.host_str().unwrap_or_default().to_owned();
@@ -873,6 +978,10 @@ impl WebViewDelegate for Rules {
             self.profile.borrow_mut().history.add(&url, now());
         }
         self.arrived(&webview, &url);
+        let zoom = self.zoom_of(&url);
+        if (webview.page_zoom() - zoom).abs() > 0.001 {
+            webview.set_page_zoom(zoom);
+        }
         self.started(&webview, &url);
         self.progressed(&webview);
     }
@@ -903,6 +1012,20 @@ impl WebViewDelegate for Rules {
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         self.progressed(&webview);
         if status == LoadStatus::Complete {
+            let mut hiding = self.hiding.borrow_mut();
+            hiding.retain(|h| h.webview != webview);
+            let url = webview.url().filter(Url::has_host);
+            if let Some(url) = url.filter(|url| self.blocks_ads_on(Some(url))) {
+                hiding.push(Hiding {
+                    webview: webview.clone(),
+                    url,
+                    since: Instant::now(),
+                    round: 0,
+                    hidden: HashSet::new(),
+                    css: String::new(),
+                });
+            }
+            drop(hiding);
             self.looks.borrow_mut().push(webview);
         }
     }
@@ -919,8 +1042,12 @@ impl WebViewDelegate for Rules {
         self.push(Event::Closed(webview));
     }
 
-    fn notify_crashed(&self, _: WebView, reason: String, _: Option<String>) {
-        self.push(Event::Notice(format!("This page crashed: {reason}")));
+    fn notify_crashed(&self, webview: WebView, reason: String, _: Option<String>) {
+        let id = webview.id();
+        self.crashed.borrow_mut().insert(id, webview.url());
+        let text = format!("The page stopped working: {reason}");
+        self.diagnose(|d| d.message(id, ConsoleLogLevel::Error, &text, false));
+        self.push(Event::Changed);
     }
 
     fn request_navigation(&self, webview: WebView, request: NavigationRequest) {
@@ -954,6 +1081,7 @@ impl WebViewDelegate for Rules {
         let url = request.url.as_url().clone();
         if request.is_for_main_frame {
             self.started(&webview, &url);
+            self.crashed.borrow_mut().remove(&webview.id());
             let warning = if url.scheme() == "data" {
                 // Its site has no name, so there is nothing the user could recognise.
                 let site = webview.url().and_then(|u| site_of(&u)).unwrap_or_default();
@@ -1126,6 +1254,8 @@ impl Engine {
             watches: RefCell::default(),
             looks: RefCell::default(),
             looking: RefCell::default(),
+            hiding: RefCell::default(),
+            crashed: RefCell::default(),
             accepted: RefCell::default(),
             diagnostics: RefCell::default(),
             https_only,
@@ -1217,8 +1347,28 @@ impl Engine {
         self.forget(webview);
         self.rules.looks.borrow_mut().retain(|w| w != webview);
         self.rules.looking.borrow_mut().retain(|w| w != webview);
+        let mut hiding = self.rules.hiding.borrow_mut();
+        hiding.retain(|h| h.webview != *webview);
+        self.rules.crashed.borrow_mut().remove(&webview.id());
         self.rules.watches.borrow_mut().remove(&webview.id());
         self.rules.used.borrow_mut().remove(&webview.id());
+    }
+
+    /// Whether the page in this tab has ended because of a mistake in the engine.
+    // shortcut: a page process that is killed from outside is not reported by Servo 0.9.0, add
+    // that when it is.
+    pub fn has_crashed(&self, webview: &WebView) -> bool {
+        let crashed = self.rules.crashed.borrow();
+        crashed
+            .get(&webview.id())
+            .is_some_and(|url| *url == webview.url())
+    }
+
+    /// When `pump` has to be called next, even if nothing happens.
+    pub fn next_work(&self) -> Option<Instant> {
+        let hiding = self.rules.hiding.borrow();
+        let due = |h: &Hiding| Some(h.since + *HIDE_AFTER.get(h.round)?);
+        hiding.iter().filter_map(due).min()
     }
 
     /// Whether nothing was ever opened in this tab.
@@ -1332,6 +1482,7 @@ impl Engine {
                 rules.looked(id, &url, &answer);
             });
         }
+        self.rules.hide_places();
         for finished in self.receiver.try_iter() {
             let event = match finished {
                 Finished::Download(id, result) => {
@@ -1787,6 +1938,32 @@ impl Engine {
         });
     }
 
+    /// Draws the part of a page that is in view. Ends in [`Event::Picture`].
+    pub fn picture(&self, webview: &WebView) {
+        let rules = Rc::downgrade(&self.rules);
+        webview.take_screenshot(None, move |picture| {
+            if let Some(rules) = rules.upgrade() {
+                rules.push(Event::Picture(picture.map_err(|e| format!("{e:?}"))));
+            }
+        });
+    }
+
+    /// Remembers the zoom of the page in front for its site, or forgets it if it is the usual one.
+    pub fn keep_zoom(&self, webview: &WebView) {
+        let Some(site) = webview.url().and_then(|u| site_of(&u)) else {
+            return;
+        };
+        let percent = (webview.page_zoom() * 100.0).round() as u32;
+        self.with_profile(|p| {
+            if percent == p.settings.page_zoom {
+                p.kept.zoom.remove(&site);
+            } else if p.kept.zoom.len() < 1_000 || p.kept.zoom.contains_key(&site) {
+                p.kept.zoom.insert(site, percent);
+            }
+        });
+        self.save_lists();
+    }
+
     /// Asks a page for its timing and storage. Ends in [`Event::Inspected`].
     pub fn inspect(&self, webview: &WebView) {
         self.question(webview, diagnostics::INSPECT.into(), |id, text| {
@@ -1875,6 +2052,7 @@ impl Engine {
         self.rules.wanted.take();
         self.rules.looks.take();
         self.rules.looking.take();
+        self.rules.hiding.take();
         for progress in self.downloads.values() {
             progress.cancel();
         }
@@ -1885,6 +2063,7 @@ impl Engine {
                 p.history.unsaved = true;
                 p.downloads.clear();
                 p.last_tabs = Default::default();
+                p.kept.zoom.clear();
             });
             self.clear_sites();
             self.rules.events.take();

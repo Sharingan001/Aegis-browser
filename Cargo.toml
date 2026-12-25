@@ -1,6 +1,6 @@
 [package]
 name = "aegis"
-version = "0.9.0"
+version = "0.10.0"
 authors = ["Ishan Munday"]
 edition = "2024"
 license = "MPL-2.0"
@@ -27,7 +27,8 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # WebGL, WebGPU, WebXR, Bluetooth, gamepads and developer tools are left out on
-# purpose: code that is not built in cannot be attacked.
+# purpose: code that is not built in cannot be attacked. `subtlecrypto` is in, because many
+# sign-ins do not work without it (D-054).
 servo = { version = "=0.9.0", default-features = false, features = [
     "aws-lc-rs",
     "bundled",
@@ -35,6 +36,7 @@ servo = { version = "=0.9.0", default-features = false, features = [
     "harfrust",
     "js_jit",
     "multiprocess",
+    "subtlecrypto",
 ] }
 # Tells the developer tools what sites answered (D-053).
 servo-net = { version = "=0.9.0", default-features = false }

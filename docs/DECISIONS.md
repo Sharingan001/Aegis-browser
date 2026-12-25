@@ -1221,7 +1221,7 @@ every preset, as Part 5 asks for on each identity level. The owner agreed to the
 - A blocked frame becomes an empty page. Anything else fails, as if the server could not be reached.
 
 **Cost:** 3.7 MB in the program. Reading the lists took 0.06 s, in the background, and one request 3.5 µs.
-**Not done:** hiding the empty places of ads; lists for cookie notices or single languages; trackers that hide
+**Not done:** hiding the empty places of ads (done in D-054); lists for cookie notices or single languages; trackers that hide
 behind a name of the site itself.
 **Alternatives:** a set of host names only, without a library: it misses the scripts named above. Fetching
 newer lists: a server would learn who uses Aegis and when.
@@ -1333,3 +1333,35 @@ library for egui (none with keyboard focus and names for every control).
 `answers_are_shown_to_developers` (patch 14), `elements_and_source_hide_secrets`, `pages_are_kept_in_memory`,
 `pages_are_not_kept_in_memory`, `page_text_and_experiments`, `no_experiments_in_banking`, `the_reading_list_is_kept`,
 `no_reading_list_in_disposable_cells`, and unit tests of colors, movements, bookmarks, history and pictures.
+
+## D-054 - 2026-12-26 - Cryptography for pages, hidden places of ads, and floating questions
+
+**Found** by opening 12 everyday sites and by using the window: LinkedIn failed because `crypto.subtle` was missing;
+every question of Aegis pushed the page down; lists of a page (`<select>`) opened as such a question, far from their
+field; blocked ads left gaps; the zoom was lost with the tab.
+
+**Decision:** version 0.10.0.
+
+- **`crypto.subtle`** is switched on by building Servo with its own feature `subtlecrypto`. It adds 45 crates of the
+  RustCrypto project, which Servo chose; Aegis writes no cryptography (rule 2). It runs in the sandboxed page process
+  with keys of the page only. Pages without encryption do not get it, except those of this computer. The
+  `rsa` crate is version 0.10.0 here, whose authors say that it closes the known way to learn a key by measuring time
+  (RUSTSEC-2023-0071). The Tor library Arti still brings 0.9.10, as before this decision.
+- **Places of ads** are hidden by the rules for hiding in the same two lists. After a page has loaded, and three more
+  times within 8 seconds, it is asked for its classes and ids; the lists answer with selectors, and a style sheet hides them. The page
+  can lie, but then only hides or keeps a part of itself. Selectors come from the lists, never from the page. Rules that need more
+  than CSS are left out. Off where the user allows ads.
+- **Questions float** over the top of the page, which is dimmed and keeps its place. Tabs and toolbar stay usable. A click
+  beside closes what is not a question. Lists of a page hang from their field, above it when there is no room below.
+- **Zoom** is kept for each site in `kept.bin`, which is locked to the Windows account, for at most 1,000 sites. It goes with the
+  data of sites, and is never written in Research (Tor) and disposable Cells.
+- **A page that stopped working** is covered by a page of Aegis with a button. Servo 0.9.0 reports mistakes in its own code, but not
+  a page process that is ended from outside; such a page just stops answering.
+
+**Alternatives:** a user style sheet of the engine for the hiding rules (it is the same for all sites, but the lists have exceptions for
+each); `egui::Modal` for questions (it would lock the toolbar).
+
+**Left out:** a mute button for each tab (Servo has no way to reach the sound of one tab); a passkey store.
+**Test:** `web_cryptography_works`, `places_of_ads_are_hidden`, `hides_what_the_lists_name`, `zoom_is_kept_for_a_site`,
+`no_zoom_is_kept_in_disposable_cells`, `crashed_pages_are_noticed_and_drawn_again` (with a pretended report, and it also takes a
+picture), and `no_dead_controls_*`.

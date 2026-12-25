@@ -489,6 +489,8 @@ enum Do {
     Element(usize, String),
     Profiler,
     Copy(String),
+    /// Puts the text of the clipboard in the address bar, and may go there.
+    Paste(bool),
     ClearCache,
     /// Opens this part of the sidebar, or closes it.
     Side(String),
@@ -748,6 +750,13 @@ impl ApplicationHandler<Wake> for App {
         let mut at = None;
         if let Some(browser) = &mut self.browser {
             at = browser.draw_at.lock().ok().and_then(|at| *at);
+            if let Some(work_at) = browser.engine().next_work() {
+                if work_at <= Instant::now() {
+                    browser.pump();
+                }
+                let next = browser.engine().next_work();
+                at = at.into_iter().chain(next).min();
+            }
             if browser.engine().with_profile(|p| p.history.unsaved) {
                 let save_at = browser.saved_at + SAVE_EVERY;
                 if save_at <= Instant::now() {
@@ -984,6 +993,11 @@ impl Browser {
 
     fn show_tab(&mut self, index: usize) {
         self.active = index.min(self.tabs.len().saturating_sub(1));
+        self.waiting.retain(|p| !matches!(p, Panel::Select { .. }));
+        if matches!(self.panel, Some(Panel::Select { .. })) {
+            self.panel = None;
+            self.next_question();
+        }
         for (i, tab) in self.tabs.iter().enumerate() {
             if i == self.active {
                 tab.view.show();
@@ -1207,6 +1221,7 @@ impl Browser {
                 Event::Source(id, text) if self.is_front(id) => {
                     self.pages.dock.set_source(text);
                 }
+                Event::Picture(picture) => self.save_picture(picture),
                 Event::Elements(..) | Event::Element(..) | Event::Source(..) => {}
                 Event::Notice(text) => self.tell(text),
                 Event::Downloaded(id, _) => self.say_downloaded(id),
@@ -1388,7 +1403,8 @@ impl Browser {
                     dialog,
                 });
             }
-            EmbedderControl::SelectElement(select) => self.ask(Panel::Select { select }),
+            // Its list hangs from a field of the page in front.
+            EmbedderControl::SelectElement(select) if front => self.ask(Panel::Select { select }),
             EmbedderControl::ColorPicker(picker) => {
                 let color = picker
                     .current_color()
@@ -1427,7 +1443,8 @@ impl Browser {
             }
             EmbedderControl::InputMethod(field) if front => self.ime = Some(field),
             EmbedderControl::Tooltip(tip) if front => self.tooltip = Some((tip.id, tip.text)),
-            EmbedderControl::ContextMenu(_)
+            EmbedderControl::SelectElement(_)
+            | EmbedderControl::ContextMenu(_)
             | EmbedderControl::InputMethod(_)
             | EmbedderControl::Tooltip(_) => {}
         }
@@ -1546,6 +1563,9 @@ impl Browser {
         let mut view = View {
             has_signs: level(&signs, false) >= Level::Notice,
             loading: self.tab().is_some_and(|t| self.is_loading(t)),
+            crashed: self
+                .tab()
+                .is_some_and(|t| self.engine().has_crashed(&t.view)),
             raised: site.is_some_and(|s| self.engine().with_profile(|p| p.ledger.is_raised(&s))),
             preset: cell.preset,
             cell,

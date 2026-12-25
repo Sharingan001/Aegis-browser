@@ -49,6 +49,7 @@ struct Stage<'a> {
     notices: VecDeque<(u64, String)>,
     shown_downloads: Vec<usize>,
     closed: Vec<LastTab>,
+    crashed: bool,
 }
 
 /// Every control on screen, with what a screen reader is told about it.
@@ -78,6 +79,7 @@ impl Stage<'_> {
             has_signs: true,
             raised: false,
             loading: false,
+            crashed: self.crashed,
             tabs: &self.tabs,
             active: self.active,
             maximized: false,
@@ -345,6 +347,7 @@ fn fill(engine: &Engine) {
             reading: p.bookmarks.clone(),
             tiles: p.bookmarks[..2].to_vec(),
             folders: vec!["Work".into()],
+            ..Kept::default()
         };
     });
 }
@@ -702,6 +705,7 @@ pub fn check_controls(
             title: "Closed".into(),
             pinned: false,
         }],
+        crashed: false,
     };
     let clean = |stage: &mut Stage| {
         talk(engine, webview);
@@ -712,6 +716,7 @@ pub fn check_controls(
         stage.panel = None;
         stage.pages = Pages::default();
         stage.dock = false;
+        stage.crashed = false;
         stage.find = None;
         stage.menu = None;
         stage.suggestions.found.clear();
@@ -725,10 +730,19 @@ pub fn check_controls(
         }
     };
     let cell = engine.cell().clone();
-    let mut scenes = vec![Scene {
-        name: "window".into(),
-        set: Box::new(clean),
-    }];
+    let mut scenes = vec![
+        Scene {
+            name: "window".into(),
+            set: Box::new(clean),
+        },
+        Scene {
+            name: "page that stopped".into(),
+            set: Box::new(move |stage| {
+                clean(stage);
+                stage.crashed = true;
+            }),
+        },
+    ];
     for page in [Page::Start, Page::History, Page::Bookmarks, Page::Downloads] {
         if page.is_for(&cell) {
             scenes.push(Scene {
