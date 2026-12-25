@@ -69,7 +69,9 @@ fn window_button(ui: &mut Ui, icon: char, name: &str) -> egui::Response {
 impl View<'_> {
     /// Its empty part moves the window.
     pub fn tabs(&mut self, ui: &mut Ui) {
-        let empty = ui.interact(ui.max_rect(), Id::new("title bar"), Sense::click_and_drag());
+        // Not for the keyboard or a screen reader, which have the buttons beside it.
+        let sense = Sense::CLICK | Sense::DRAG;
+        let empty = ui.interact(ui.max_rect(), Id::new("title bar"), sense);
         if empty.double_clicked() {
             self.actions.push(Do::Maximize);
         } else if empty.drag_started_by(egui::PointerButton::Primary) {

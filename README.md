@@ -107,8 +107,8 @@ closes, except files you download.
   encrypted page is not a trustworthy page, and no warning does not mean safe.
 - **Nothing here makes you anonymous.** Pages learn little about your computer, but they can tell that it is Aegis,
   and few people use it.
-- **Blocking does not stop all tracking.** The lists are only as new as your version of Aegis, some ads and
-  trackers get through, and others can still recognise the browser in other ways.
+- **Blocking does not stop all tracking.** The lists are as old as your version of Aegis until you ask for new
+  ones in the settings, some ads and trackers get through, and others can still recognise the browser in other ways.
   Some sign-in and payment fields inside other sites need your permission first. In Banking, open only the bank.
 - Research (Tor) hides your IP address, but it is not Tor Browser: sites may recognise this
   browser, and a site you sign in to knows who you are.
@@ -116,7 +116,7 @@ closes, except files you download.
   sees the names you look up, and your network can still see the sites you connect to.
 - **YouTube and other large video sites do not play yet.** Ordinary sound and video files do.
 - Servo is young: some sites look wrong or do not work, and live chats often do not connect.
-- Screen readers cannot read Aegis's own interface yet, and every text is English.
+- Screen readers can read Aegis's own interface, but not the pages. Every text is English.
 - There are no add-ons.
 
 [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md) has the exact rules, the measurements and all known limits.

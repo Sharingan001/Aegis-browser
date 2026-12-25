@@ -5,6 +5,10 @@ has reviewed its security.
 
 - **Pages learn less about your computer:** always the same number of processors, screen and fonts, and canvas pictures that
   differ for each site. Research (Tor) no longer shows your time zone and language.
+- **New block lists without a new Aegis:** Settings, Privacy, "Get new ones". They come from easylist.to, which then sees your IP
+  address. A switch asks every four days. It is off at first.
+- **Each site has its own cache,** so no site can find out which others you visited.
+- **Screen readers can read the window of Aegis.** They cannot read the pages in it yet.
 - **Lists in pages open with one click,** every time.
 
 **New in 0.10.0:**

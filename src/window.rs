@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui_glow::EguiGlow;
+use egui_winit::accesskit_winit;
 use euclid::{Point2D, Rect, Size2D};
 use servo::{
     AuthenticationRequest, ColorPicker, ContextMenu, ContextMenuAction, Cursor, DevicePoint,
@@ -73,7 +74,18 @@ const SAVE_EVERY: Duration = Duration::from_secs(30);
 const FULL_SCREEN_HINT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
-struct Wake;
+enum Wake {
+    /// The engine has something to do.
+    Engine,
+    /// A screen reader, or another program that reads windows, wants something.
+    Reader(accesskit_winit::WindowEvent),
+}
+
+impl From<accesskit_winit::Event> for Wake {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::Reader(event.window_event)
+    }
+}
 
 #[derive(Clone)]
 struct Waker(EventLoopProxy<Wake>);
@@ -85,7 +97,7 @@ impl servo::EventLoopWaker for Waker {
 
     fn wake(&self) {
         // Fails only once the window has closed.
-        let _ = self.0.send_event(Wake);
+        let _ = self.0.send_event(Wake::Engine);
     }
 }
 
@@ -608,6 +620,8 @@ impl App {
                 // Aegis draws its own title bar, which holds the tabs.
                 .with_decorations(false)
                 .with_undecorated_shadow(true)
+                // Screen readers must be told of it before it is there.
+                .with_visible(false)
                 .with_corner_preference(CornerPreference::Round),
         )?;
         let size = window.inner_size();
@@ -623,7 +637,10 @@ impl App {
             .make_current()
             .map_err(|e| format!("Could not start graphics: {e:?}"))?;
         let page_context = Rc::new(window_context.offscreen_context(size));
-        let egui = EguiGlow::new(event_loop, page_context.glow_gl_api(), None, None, false);
+        let mut egui = EguiGlow::new(event_loop, page_context.glow_gl_api(), None, None, false);
+        let reader = self.proxy.clone();
+        egui.egui_winit.init_accesskit(event_loop, &window, reader);
+        window.set_visible(true);
         egui.egui_ctx
             .options_mut(|options| options.zoom_with_keyboard = false);
         let draw_at = Arc::new(Mutex::new(None));
@@ -652,6 +669,9 @@ impl App {
             engine.with_profile(|p| (p.settings.clone(), mem::take(&mut p.last_tabs)));
         if settings.check_updates {
             engine.check_updates();
+        }
+        if settings.renew_lists && engine.cell().keeps_data() {
+            engine.renew_lists(false);
         }
         let mut browser = Browser {
             egui,
@@ -766,8 +786,11 @@ impl ApplicationHandler<Wake> for App {
         event_loop.set_control_flow(at.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, _: Wake) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
         if let Some(browser) = &mut self.browser {
+            if let Wake::Reader(event) = wake {
+                browser.on_reader(event);
+            }
             browser.pump();
             if browser.tabs.is_empty() {
                 event_loop.exit();
@@ -1082,6 +1105,17 @@ impl Browser {
             self.waiting.push_back(panel);
         }
         self.next_question();
+    }
+
+    /// Describes the window to a screen reader only while there is one, and does what it asks for.
+    fn on_reader(&mut self, event: accesskit_winit::WindowEvent) {
+        use accesskit_winit::WindowEvent::*;
+        match event {
+            InitialTreeRequested => self.egui.egui_ctx.enable_accesskit(),
+            ActionRequested(action) => self.egui.egui_winit.on_accesskit_action_request(action),
+            AccessibilityDeactivated => self.egui.egui_ctx.disable_accesskit(),
+        }
+        self.window.request_redraw();
     }
 
     /// Whether a warning about the page in front is on screen. Until it is

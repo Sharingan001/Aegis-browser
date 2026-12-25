@@ -248,7 +248,7 @@ impl View<'_> {
             .order(Order::Middle)
             .fixed_pos(below.min)
             .show(ui.ctx(), |ui| {
-                let (area, dim) = ui.allocate_exact_size(below.size(), egui::Sense::click());
+                let (area, dim) = ui.allocate_exact_size(below.size(), egui::Sense::CLICK);
                 let shade = Color32::from_black_alpha((110.0 * shown) as u8);
                 ui.painter().rect_filled(area, 0.0, shade);
                 dim

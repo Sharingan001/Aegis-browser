@@ -112,6 +112,7 @@ impl Cell {
                 cell_color: named(base).len().saturating_sub(1),
                 // The user agreed to these for the other window only.
                 check_updates: false,
+                renew_lists: false,
                 developer: false,
                 home: String::new(),
                 downloads_dir: None,

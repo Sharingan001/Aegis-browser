@@ -981,10 +981,26 @@ impl View<'_> {
         }
         rows.switch(
             "Block ads and trackers",
-            "Stops requests that EasyList and EasyPrivacy name. The lists, by the EasyList authors, are part of Aegis and as old as this version. Some ads and trackers still get through.",
+            "Stops requests that EasyList and EasyPrivacy name. The lists are made by the EasyList authors. Some ads and trackers still get through.",
             &mut new.block_ads,
             usual.block_ads,
         );
+        if self.cell.keeps_data() {
+            rows.item(
+                "Block lists",
+                &format!(
+                    "This window uses those of {}. New ones work from the next start.",
+                    crate::blocker::day()
+                ),
+                |ui| self.command(ui, "Get new ones", Action::BlockLists),
+            );
+            rows.switch(
+                "Keep the lists new",
+                "Asks easylist.to when this window opens, every four days. It then sees your IP address, but nothing about your visits.",
+                &mut new.renew_lists,
+                false,
+            );
+        }
         rows.item(
             "Exceptions for single sites",
             "Where ads or cookies of other sites are allowed.",

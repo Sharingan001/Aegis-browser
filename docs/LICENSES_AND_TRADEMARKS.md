@@ -11,7 +11,7 @@ An engineering summary, not legal advice.
 | `derive_more` 2.1.1 (`vendor/`) | MIT | One feature changed (D-031); its license is in the folder |
 | `ipc-channel` 0.23.2 (`vendor/`) | MIT or Apache 2.0 | Made by the Servo project, changed for the sandbox (D-032); its licenses are in the folder |
 | `adblock` 0.14.0 (`vendor/`) | MPL 2.0 | Made by Brave Software. One feature of another library is off (D-050) |
-| EasyList and EasyPrivacy (`src/lists/`) | CC BY-SA 3.0 or later | By the EasyList authors, https://easylist.to/. Unchanged, and named in `LICENSES.txt` and in the settings |
+| EasyList and EasyPrivacy (`src/lists/`) | CC BY-SA 3.0 or later | By the EasyList authors, https://easylist.to/. Unchanged, and named in `LICENSES.txt` and in the settings. Newer ones come from the authors themselves (D-056) |
 | Other Rust libraries | Listed in `LICENSES.txt` | Mostly MIT and Apache 2.0; not reviewed one by one |
 | Segoe fonts and icons | Part of Windows | Read from the user's Windows, never shipped with Aegis |
 | Microsoft's C++ runtime (three files, installer only) | Visual Studio license terms | Copied from the Visual Studio that built Aegis |

@@ -17,7 +17,7 @@ Parts the current phase needs. Full text: Aegis_Browser_MASTER_Blueprint_A-to-Z.
 2. No custom browser engine, TLS, cryptography, or password vault.
 3. Order of preference: Servo preferences -> Servo's embedding API -> built-in Rust
    modules and Aegis UI -> engine patches (numbered, each with reason + test). They
-   are in `vendor/servo-net`, `vendor/servo-script` and `vendor/servo-fonts` (D-035, D-043, D-046, D-051, D-052, D-053, D-055). Search for `Aegis patch`.
+   are in `vendor/servo-net`, `vendor/servo-script` and `vendor/servo-fonts` (D-035, D-043, D-046, D-051, D-052, D-053, D-055, D-056). Search for `Aegis patch`.
 4. Web content is untrusted; never expose privileged APIs to it. Services consume
    structured events only.
 5. Fail closed. Never silently fall back (especially in Tor mode).
@@ -61,7 +61,7 @@ are checked against this version. Re-run every check before changing it.
 - Release: replace both files in `src/lists/` with new ones (D-050), then raise the version in Cargo.toml (and `Cargo.lock`) on `main`. GitHub then builds, signs and
   publishes it (D-039). Never commit, print or read the private update key.
 - Tests use servers on this computer only, except `real_tor`, which runs only when named.
-- `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032), `vendor/adblock` (D-050), `vendor/servo-net` (D-035, D-043, D-046, D-053)
+- `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032), `vendor/adblock` (D-050), `vendor/servo-net` (D-035, D-043, D-046, D-053, D-056),
   `vendor/servo-script` (D-046) and `vendor/servo-fonts` (D-055) are changed copies. Check them when updating Servo or Arti. GitHub compiles them again only through `.github/changed-libraries.ps1` (D-045). Test the second with `cargo test -p ipc-channel --lib`.
 - `cargo run --release --example site -- <folder> on 12 <address>` opens a real site and prints its errors. For looking by hand.
 - `main` is the main branch and must stay green in `.github/workflows/windows.yml`.

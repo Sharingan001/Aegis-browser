@@ -350,7 +350,7 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 | Presets and their order of strictness | Four of eight run; the others refuse to start |
 | S1 and S2 | Done for cookies in 0.5.0, and for sound that starts by itself in 0.8.0 |
 | S3 and S4 | Not offered. Script engine speed-ups and WebAssembly can be turned off; the rest is not built |
-| Tracker blocking, level "standard" | Done in 0.7.0, with lists as old as the release |
+| Tracker blocking, level "standard" | Done in 0.7.0. New lists on request since 0.11.0 |
 | Fingerprint levels I2 to I4 | I3 in part since 0.11.0 (D-055). I2 and I4 not built |
 | N1 encrypted DNS, N2 Tor | Done, except WebSockets |
 | N3 bridges, a check of the real route | Not built |
@@ -370,10 +370,10 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 
 - **Not ready for real banking or for hostile pages.** The sandbox is new and nobody outside
   the project has reviewed it.
-- **Some ads and trackers get through.** The lists are only as new as the installed version, and miss trackers
-  behind a name of the site itself. Places of some blocked ads stay empty. Some sites refuse to work
+- **Some ads and trackers get through.** The lists are as old as the installed version until you ask for new ones, and miss trackers
+  behind a name of the site itself. Some sites refuse to work
   with a blocker, or need one of the blocked parts.
-- **Trackers have other ways than cookies.** The engine's cache is shared by all sites of a window, and a
+- **Trackers have other ways than cookies.** The sites of a window share connections, and a
   sign-in that the browser itself asked for goes along with requests from other sites. In Banking, open
   only the bank.
 - Sign-in or payment fields inside another site may not work until you allow that site's cookies. Then
@@ -427,9 +427,7 @@ Windows ones; the roadmap in Part 13 numbers them differently.
   what a signed-in visitor receives.
 - Session Sweeper clears cookies, local storage and session storage. IndexedDB, service
   workers and the cache store are off in this version of Servo, so some sites do not work.
-- **Screen readers cannot read Aegis's own interface yet.** Every control has a name, but the library
-  that passes the names to Windows is not included.
-- Servo does not report answers, so the developer tools show no status, size or duration of requests.
-  It reports only the `alt` text of images as a tooltip, not `title`.
+- **Screen readers can read Aegis's own interface, but not the pages** (D-056). Narrator and NVDA were not tried.
+- Servo reports only the `alt` text of images as a tooltip, not `title`.
 - Site icons in SVG do not appear.
 - Every text is English.

@@ -98,7 +98,8 @@ pub fn folder(base: &Path) -> PathBuf {
     base.with_file_name("update")
 }
 
-fn get(fetch: &Fetch, address: &str, limit: u64) -> Result<Vec<u8>, String> {
+/// Requests a file for Aegis itself, not for a page.
+pub(crate) fn get(fetch: &Fetch, address: &str, limit: u64) -> Result<Vec<u8>, String> {
     let url = Url::parse(address).map_err(|e| e.to_string())?;
     let (_, response) = Fetch {
         url,

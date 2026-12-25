@@ -109,6 +109,8 @@ const SCENARIOS: &[Scenario] = &[
         zoom_of_sites("standard~", dir)
     }),
     ("web_cryptography_works", web_cryptography_works),
+    ("block_lists_are_renewed", block_lists_are_renewed),
+    ("sites_do_not_share_the_cache", sites_do_not_share_the_cache),
     (
         "pages_learn_little_about_the_computer",
         pages_learn_little_about_the_computer,
@@ -1886,6 +1888,79 @@ fn zoom_of_sites(id: &str, dir: &Path) {
     );
 }
 
+/// Newer lists count from the next start. Damaged and older ones never do.
+fn block_lists_are_renewed(dir: &Path) {
+    let built_in = include_str!("../src/lists/easylist.txt");
+    let other = include_str!("../src/lists/easyprivacy.txt");
+    let dated = |list: &str, version: &str| {
+        let line = list.lines().find(|l| l.starts_with("! Version: "));
+        list.replacen(line.unwrap(), &format!("! Version: {version}"), 1)
+    };
+    // What an earlier window fetched. The second file is only a part of a list.
+    let folder = dir.join("lists");
+    fs::create_dir(&folder).unwrap();
+    let kept = dated(built_in, "209901010000") + "\n||new-ads.test^\n";
+    fs::write(folder.join("easylist.txt"), &kept).unwrap();
+    let part = "[Adblock Plus 2.0]\n! Version: 209901010000\n";
+    fs::write(folder.join("easyprivacy.txt"), part).unwrap();
+
+    let answer = Arc::new(Mutex::new((String::new(), String::new())));
+    let answers = answer.clone();
+    let server = Server::start(move |path| match path {
+        "/easylist.txt" => page("", &answers.lock().unwrap().0),
+        "/easyprivacy.txt" => page("", &answers.lock().unwrap().1),
+        path => page("", &format!("<title>{path}</title>")),
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("top.test", "/a"));
+    b.wait_title("/a");
+    b.js(&format!(
+        "var ended = ''; for (const host of ['new-ads.test', 'fine.test'])
+            fetch('http://' + host + ':{}/' + host, {{mode: 'no-cors'}})
+                .then(() => ended += '+', () => ended += '-'); 0",
+        server.port
+    ));
+    b.wait(
+        "both requests",
+        |b| matches!(b.js("ended"), JSValue::String(t) if t.len() == 2),
+    );
+    assert!(server.asked_for("/fine.test").is_some());
+    assert_eq!(server.asked_for("/new-ads.test"), None);
+    // The older of both lists counts, and that is the built-in one instead of the part.
+    assert!(aegis::blocker::day() < "2099", "{}", aegis::blocker::day());
+    assert_eq!(server.asked_for("/easylist.txt"), None, "nobody asked");
+
+    b.engine.lists = format!("http://127.0.0.1:{}", server.port);
+    let mut renew = |first: &str, second: &str| {
+        *answer.lock().unwrap() = (first.into(), second.into());
+        b.notices.clear();
+        b.engine.renew_lists(true);
+        b.wait("the lists", |b| !b.notices.is_empty());
+        b.notices.remove(0)
+    };
+    let on_disk = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
+    for bad in [
+        "<html>Sign in</html>",
+        &dated(built_in, "202001010000"),
+        &dated(built_in, "209901020000")[..9000],
+    ] {
+        let told = renew(bad, other);
+        assert!(told.contains("not used"), "{told}");
+        assert_eq!(on_disk("easylist.txt"), kept);
+    }
+    assert!(aegis::blocker::is_due(&folder));
+    let first = dated(built_in, "209901020000");
+    let second = dated(other, "209901020000");
+    let told = renew(&first, &second);
+    assert!(told.starts_with("New block lists"), "{told}");
+    assert_eq!(on_disk("easylist.txt"), first);
+    assert_eq!(on_disk("easyprivacy.txt"), second);
+    assert!(!aegis::blocker::is_due(&folder));
+    let told = renew(&first, &second);
+    assert!(told.contains("the newest"), "{told}");
+    b.close();
+}
+
 /// Draws words, a curve and a flat area, and reads them back in each way there is.
 const DRAW: &str = "var answer = ''; (async () => {
     const canvas = document.createElement('canvas');
@@ -1944,10 +2019,13 @@ fn pages_learn_little_about_the_computer(dir: &Path) {
         assert_eq!(found["flat"], "255,0,0,255", "{answer}");
         prints.push(found["prints"].clone());
     }
+    let [one, two, again] = &prints[..] else {
+        panic!("three pages")
+    };
     for way in 0..3 {
-        assert_ne!(prints[0][way], prints[1][way], "two sites, way {way}");
+        assert_ne!(one[way], two[way], "two sites, way {way}");
     }
-    assert_eq!(prints[0], prints[2], "one site");
+    assert_eq!(one, again, "one site");
 
     assert_eq!(b.js("navigator.hardwareConcurrency"), JSValue::Number(4.0));
     assert_eq!(
@@ -3515,6 +3593,50 @@ fn cache_setting(on: bool, dir: &Path) {
     assert_eq!(ask(&mut b), if on { 1 } else { 2 });
     b.engine.clear_cache();
     assert_eq!(ask(&mut b), if on { 2 } else { 3 });
+}
+
+/// A file that one site loaded is not there yet for another, but still for the first.
+fn sites_do_not_share_the_cache(dir: &Path) {
+    let server = Server::start(|path| match path {
+        "/part" | "/frame" => page(
+            "Cache-Control: max-age=600\r\nAccess-Control-Allow-Origin: *\r\n",
+            "<title>part</title>",
+        ),
+        path => page(
+            "Cache-Control: no-store\r\n",
+            &format!("<title>{path}</title>"),
+        ),
+    });
+    let mut b = Browser::start("standard", dir);
+    let part = server.url("other.test", "/part");
+    let frame = server.url("other.test", "/frame");
+    let mut visit = |host: &str, path: &str| {
+        b.engine.navigate(&b.tab, server.url(host, path));
+        b.wait_title(path);
+        b.js(&format!(
+            "fetch('{part}').then(r => r.text()).then(() => {{
+                const f = document.createElement('iframe');
+                f.onload = () => document.title = 'done';
+                f.src = '{frame}';
+                document.body.append(f);
+            }}); 0"
+        ));
+        b.wait_title("done");
+        let all = server.requests();
+        let asked = |start: &str| all.iter().filter(|r| r.starts_with(start)).count();
+        (asked("GET /part "), asked("GET /frame "))
+    };
+    assert_eq!(visit("top.test", "/a"), (1, 1));
+    assert_eq!(visit("top.test", "/b"), (1, 1), "not kept at all");
+    assert_eq!(visit("next.test", "/c"), (2, 2));
+    assert_eq!(visit("top.test", "/d"), (2, 2));
+    // Opened as a page, it belongs to its own site.
+    b.engine.navigate(&b.tab, frame);
+    b.wait_title("part");
+    let all = server.requests();
+    let asked = all.iter().filter(|r| r.starts_with("GET /frame ")).count();
+    assert_eq!(asked, 3);
+    b.close();
 }
 
 fn engine_choices(id: &str, dir: &Path) {

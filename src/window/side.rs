@@ -154,7 +154,7 @@ impl View<'_> {
         );
         ui.set_clip_rect(area);
         // What lies below gets no clicks.
-        ui.interact(whole, ui.id().with("behind"), Sense::click_and_drag());
+        ui.interact(whole, ui.id().with("behind"), Sense::CLICK | Sense::DRAG);
         ui.painter().rect_filled(whole, 0.0, c.surface);
         let edge = theme::line(c.edge);
         ui.painter().vline(whole.max.x - 0.5, whole.y_range(), edge);

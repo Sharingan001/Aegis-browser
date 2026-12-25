@@ -177,6 +177,8 @@ pub struct Settings {
     pub cell_color: usize,
     /// Off until the user turns it on, because it contacts a server.
     pub check_updates: bool,
+    /// The same, for newer block lists.
+    pub renew_lists: bool,
 
     pub theme: Theme,
     pub palette: Palette,
@@ -265,6 +267,7 @@ impl Default for Settings {
             dns_resolver: DEFAULT_RESOLVER.into(),
             cell_color: 0,
             check_updates: false,
+            renew_lists: false,
             theme: Theme::default(),
             palette: Palette::default(),
             accent: ACCENTS[0].1,
@@ -396,6 +399,7 @@ impl Settings {
         );
         switch("Developer tools", self.developer, old.developer);
         switch("Update checks", self.check_updates, old.check_updates);
+        switch("New block lists", self.renew_lists, old.renew_lists);
         if self.keep_history != old.keep_history {
             changes.push("History setting changed".into());
         }

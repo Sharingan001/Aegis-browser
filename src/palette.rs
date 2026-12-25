@@ -48,6 +48,7 @@ pub enum Action {
     Trust,
     AuditLog,
     Updates,
+    BlockLists,
     About,
     Quit,
 }
@@ -192,6 +193,8 @@ pub const COMMANDS: &[Command] = &[
         keywords: &["link", "guard", "phishing", "warnings", "lower", "raised", "site"], category: "Security", needs: Needs::Nothing },
     Command { action: Action::AuditLog, id: "audit-log", title: "View Audit Log", description: "Show what Aegis blocked, handed over or changed in this preset", keys: "",
         keywords: &["events", "record", "flight", "recorder"], category: "Security", needs: Needs::Nothing },
+    Command { action: Action::BlockLists, id: "block-lists", title: "Get New Block Lists", description: "Ask easylist.to for newer lists of ads and trackers. Like any website, it sees your IP address", keys: "",
+        keywords: &["easylist", "ads", "trackers", "filter"], category: "Privacy", needs: Needs::Memory },
     Command { action: Action::Updates, id: "updates", title: "Check for Updates", description: "Ask GitHub for a newer Aegis. Like any website, it sees your IP address", keys: "",
         keywords: &["version", "upgrade", "release"], category: "Aegis", needs: Needs::Nothing },
     Command { action: Action::About, id: "about", title: "About Aegis", description: "Show the version and who makes Aegis", keys: "",

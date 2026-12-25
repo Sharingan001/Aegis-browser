@@ -1390,3 +1390,27 @@ In Research (Tor) it got the real time zone and language. The screen had the siz
 hiding the time zone and language outside Tor. The presets that promise a uniform fingerprint (I2) still refuse to start.
 **Cost:** pictures that a site edits on a canvas change by at most one step in 255 for each color.
 **Test:** `pages_learn_little_about_the_computer`, `tor_pages_do_not_learn_the_place`, `lists_open_with_one_click`.
+
+## D-056 - 2026-12-26 - Screen readers, new block lists, and a cache for each site
+
+Steps 2, 4 and 5 of [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md).
+
+**Screen readers:** the window now describes itself to Windows through `accesskit_winit`, which `egui` supports and whose
+other parts were in the engine already. It does so only while a program asks. **Pages are not described.** Servo can
+do it in part, but knows no buttons and no form fields yet, and its library ends the program at any mistake in a description.
+Many computers have programs that ask, so a mistake would end Aegis for people who use no screen reader at all.
+
+**New block lists:** the design had a file signed by the project. That would need a release every few days, and somebody to sign it.
+Instead Aegis asks the authors (`https://easylist.to/easylist/`) when the user says so: once with a button, or every four
+days with a switch that is off at first. easylist.to then sees the IP address and the time. A file counts only if it is a list, newer than
+the one in use and at least half as long. The rules decide what is blocked and hidden, they are no programs. So the worst that a wrong
+list can do is to let ads through or to break pages, and deleting the folder `lists` beside the Cells undoes it.
+All Cells use the same lists, from their next start. Disposable Cells never ask by themselves.
+
+**Cache (patch 18, `vendor/servo-net/http_cache.rs`):** the key of a kept file starts with the site in the address bar. Before, a site could
+tell from the time a file took whether another site had loaded it. **Cost:** a file that several sites use is loaded once for each.
+
+**Not done:** connections to a server are still shared by the sites of a window.
+**Test:** `block_lists_are_renewed`, `sites_do_not_share_the_cache`, `only_whole_and_newer_lists_replace_one`. The names of all
+controls are tested as before (D-044). That Windows gets them was checked by hand, with Windows' own interface for screen readers: 57 elements on
+the start page, and a button pressed through it. Narrator and NVDA themselves were not tried.

@@ -69,7 +69,7 @@ version was removed (D-029).
 | Clearing one site's IndexedDB | Servo 0.9.0 offers no way. It is off now | 5 |
 | False alarms of Link Guard on whole addresses, free hosting and page texts | The measured ordinary addresses are front pages only (D-036) | 7 |
 | Everyday sites work well enough | Only simple pages were tried | 7 |
-| The window on Windows 10, on several screens with different scaling, and with a screen reader | Aegis draws its own title bar since D-040. One screen at 125% was tried | 7 |
+| The window on Windows 10, on several screens with different scaling, and with Narrator or NVDA | Aegis draws its own title bar since D-040. One screen at 125% was tried | 7 |
 | How many everyday sites need an exception for cookies | Only test pages were tried (D-046) | 7 |
 | All keyboard shortcuts, by hand | Not covered by the tests. Changing one was tried | 7 |
 | Typing through an input method, such as for Japanese | Built, but tried with a Latin keyboard only | 7 |

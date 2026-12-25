@@ -55,12 +55,12 @@ The others, in the order of how much they help and how sure they are:
 | # | Limit | Design | State |
 |---|---|---|---|
 | 1 | Sites recognise the browser (fingerprinting) | Give all users the same answers where possible, and pictures that differ for each site where not. See below | 0.11.0 |
-| 2 | Screen readers cannot read the window | The names exist already, and `controls.rs` tests them. Pass them to Windows with `accesskit_winit`, the library made for this | Next |
+| 2 | Screen readers cannot read the window | The names exist already, and `controls.rs` tests them. Pass them to Windows with `accesskit_winit`, the library made for this | 0.11.0. Pages wait for Servo (D-056) |
 | 3 | YouTube and large video sites | `MediaSource` in `vendor/servo-script`: the page appends pieces of MP4, and `media.rs` gets them as one growing file. Ask only for H.264 and AAC, which Windows decodes | Planned, the largest step |
-| 4 | Block lists are as old as the release | Lists as a signed file next to `update.json`, checked with the same key, fetched when the user agrees | Planned |
-| 5 | The cache is shared by all sites | Put the site in the address bar into the key of the cache in `vendor/servo-net`, as cookies already have it | Planned |
-| 6 | Link Guard misses most phishing | A list of known fraud, asked on this computer only. The measurement and the plan are in `FRAUD_LIST_PLAN.md`; it uses the way of step 4 | Planned |
-| 7 | Revoked certificates are not noticed | Certificate lists in the way of step 4 | Planned |
+| 4 | Block lists are as old as the release | From their authors, when the user agrees. Whole and newer lists only (D-056) | 0.11.0 |
+| 5 | The cache is shared by all sites | Put the site in the address bar into the key of the cache in `vendor/servo-net`, as cookies already have it | 0.11.0 |
+| 6 | Link Guard misses most phishing | The free lists were measured and found 19 of 4,894 later cases, none of them useful, so they are not built in (D-037, `FRAUD_LIST_PLAN.md`). What is left is Google Safe Browsing: a key, its terms, and Google sees part of a hash at a possible match | The owner decides |
+| 7 | Revoked certificates are not noticed | Lists of revoked certificates, fetched like the block lists and checked in `vendor/servo-net`. Mozilla publishes compact ones. To check first: their terms, size, and how to read them without new cryptography | Planned |
 | 8 | Every text is English | All texts in one table, then translations by people who speak the language | Open: which languages |
 | 9 | No add-ons | They would run other people's code on every page | The owner decides |
 | 10 | Some sites look wrong or do not work | Case by case, with patches as before. `mask-image`, columns and `:has()` need work on Servo's layout | Goes on |

@@ -22,7 +22,8 @@ use log::{debug, error, info};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use malloc_size_of_derive::MallocSizeOf;
 use net_traits::http_status::HttpStatus;
-use net_traits::request::{CacheMode, Request};
+use net_traits::pub_domains::Site;
+use net_traits::request::{CacheMode, Request, RequestMode};
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{CacheEntryDescriptor, Metadata, ResourceFetchTiming};
 use parking_lot::{Mutex as ParkingLotMutex, RwLock as ParkingLotRwLock};
@@ -105,28 +106,51 @@ impl std::ops::Div<u64> for ApproxDuration {
 }
 
 /// The key used to differentiate requests in the cache.
+///
+/// Aegis patch 18: it starts with the site in the address bar. Upstream has only the address of
+/// the file, so a site could tell from the time a file takes whether another site had loaded it,
+/// and a file with an own number for each visitor worked like a cookie for all sites.
 #[derive(Clone, Debug, Eq, Hash, MallocSizeOf, PartialEq)]
 pub struct CacheKey {
-    url: ServoUrl,
+    /// The site, a space, and the address, which has no space.
+    key: String,
 }
 
 impl AsRef<str> for CacheKey {
     fn as_ref(&self) -> &str {
-        self.url.as_str()
+        &self.key
     }
 }
 
 impl CacheKey {
     /// Create a cache-key from a request.
     pub fn new(request: &Request) -> CacheKey {
+        Self::at(request, request.current_url())
+    }
+
+    /// The key of `url` for the site in the address bar when `request` was made.
+    fn at(request: &Request, url: ServoUrl) -> CacheKey {
+        let client = request.client.as_ref();
+        // For a new page the client is the site that sent the user there, if any.
+        let is_page = matches!(request.mode, RequestMode::Navigate) &&
+            client.is_none_or(|client| !client.is_nested_browsing_context);
+        let top = if is_page {
+            Some(Site::from_origin(&url.origin()))
+        } else {
+            client.and_then(|client| client.network_partition_key.clone())
+        };
         CacheKey {
-            url: request.current_url(),
+            key: format!("{top:?} {url}"),
         }
     }
 
-    /// Create a cache-key from a resolved URL.
-    pub fn from_url(url: ServoUrl) -> CacheKey {
-        CacheKey { url }
+    /// The key as the disk cache kept it.
+    pub(crate) fn from_disk(key: String) -> CacheKey {
+        CacheKey { key }
+    }
+
+    fn url(&self) -> &str {
+        self.key.rsplit_once(' ').map_or("", |(_, url)| url)
     }
 }
 
@@ -1077,7 +1101,7 @@ impl HttpCache {
     pub(crate) fn cache_entry_descriptors(&self) -> Vec<CacheEntryDescriptor> {
         self.entries
             .iter()
-            .map(|(key, _)| CacheEntryDescriptor::new(key.url.to_string()))
+            .map(|(key, _)| CacheEntryDescriptor::new(key.url().to_owned()))
             .collect()
     }
 
@@ -1131,7 +1155,7 @@ impl HttpCache {
         for header_name in &[header::LOCATION, header::CONTENT_LOCATION] {
             if let Some(location_url) = resolve_location_url(request, response, header_name.clone())
             {
-                let location_key = CacheKey::from_url(location_url);
+                let location_key = CacheKey::at(request, location_url);
                 if &location_key != skip_key {
                     self.invalidate_entry(&location_key).await;
                 }

@@ -1162,6 +1162,7 @@ impl Browser {
                 let panel = self.audit_panel();
                 self.show_panel(panel);
             }
+            (Action::BlockLists, _) => self.engine().renew_lists(true),
             (Action::Updates, _) => {
                 self.engine().check_updates();
                 self.show_panel(Panel::Updates {

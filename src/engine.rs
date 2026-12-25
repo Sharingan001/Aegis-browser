@@ -227,6 +227,8 @@ enum Finished {
     Answer(Box<net::Answer>),
     UpdateChecked(Result<Option<Update>, String>),
     UpdateReady(Result<PathBuf, String>),
+    /// Whether the user asked, and whether a list was new.
+    Lists(bool, Result<bool, String>),
 }
 
 const MAX_DOWNLOADS: usize = 1_000;
@@ -304,6 +306,8 @@ pub struct Engine {
     downloads: HashMap<usize, Arc<Progress>>,
     /// The tests put their own server here.
     pub updates: update::Source,
+    /// Where the newest block lists are. The tests put their own server here.
+    pub lists: String,
 }
 
 /// Runs in every page before its own scripts, with the rights of the page. YouTube compares
@@ -373,6 +377,11 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     prefs.dom_web_animations_enabled = tries("animations");
     prefs.mathml_core_enabled = tries("mathml");
     prefs
+}
+
+/// Beside the folders of all Cells, given that of one.
+fn lists_folder(profile: &Path) -> PathBuf {
+    profile.with_file_name("lists")
 }
 
 /// The address without a name and password in it, for everything that shows or keeps it.
@@ -1185,7 +1194,7 @@ impl Engine {
         config.profile.forgets = !config.cell.keeps_data();
         // An error means a provider is already installed, which is just as good.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        blocker::prepare();
+        blocker::prepare(lists_folder(&config.profile.dir));
         let (sender, receiver) = channel();
         let told = (Mutex::new(config.waker.clone_box()), sender.clone());
         let preset = config.cell.preset;
@@ -1291,6 +1300,7 @@ impl Engine {
             receiver,
             downloads: HashMap::new(),
             updates: update::Source::default(),
+            lists: blocker::AUTHORS.into(),
         };
         engine.listen_for_answers();
         Ok(engine)
@@ -1520,6 +1530,16 @@ impl Engine {
                 Finished::Xray(url, result) => Event::Xray(url, result),
                 Finished::UpdateChecked(result) => Event::UpdateChecked(result),
                 Finished::UpdateReady(result) => Event::UpdateReady(result),
+                Finished::Lists(_, Ok(true)) => {
+                    Event::Notice("New block lists are here. They work from the next start.".into())
+                }
+                Finished::Lists(true, Ok(false)) => {
+                    Event::Notice("The block lists are the newest.".into())
+                }
+                Finished::Lists(false, Ok(false)) => continue,
+                Finished::Lists(_, Err(e)) => {
+                    Event::Notice(format!("The block lists are the same as before. {e}"))
+                }
                 Finished::Arrived(arrival) => Event::Arrived(arrival),
                 Finished::Answer(answer) => {
                     self.rules.diagnose(|d| d.answer(*answer));
@@ -1698,6 +1718,15 @@ impl Engine {
     pub fn check_updates(&self) {
         let (source, fetch) = (self.updates.clone(), self.fetch_updates());
         self.spawn(move || Finished::UpdateChecked(update::check(&source, &fetch)));
+    }
+
+    /// Asks the authors of the block lists for newer ones, now or when it is time.
+    pub fn renew_lists(&self, asked: bool) {
+        let folder = lists_folder(&self.with_profile(|p| p.dir.clone()));
+        if asked || blocker::is_due(&folder) {
+            let (source, fetch) = (self.lists.clone(), self.fetch_updates());
+            self.spawn(move || Finished::Lists(asked, blocker::renew(&source, &fetch, &folder)));
+        }
     }
 
     /// Downloads the installer of `update`. Ends in [`Event::UpdateReady`].

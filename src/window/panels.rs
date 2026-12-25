@@ -730,7 +730,7 @@ impl View<'_> {
             .order(egui::Order::Middle)
             .fixed_pos(window.min)
             .show(ui.ctx(), |ui| {
-                let (_, beside) = ui.allocate_exact_size(window.size(), Sense::click());
+                let (_, beside) = ui.allocate_exact_size(window.size(), Sense::CLICK);
                 close = beside.clicked();
             });
         let multiple = select.allow_select_multiple();
