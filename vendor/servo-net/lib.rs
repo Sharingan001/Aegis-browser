@@ -27,6 +27,25 @@ pub mod subresource_integrity;
 pub mod test_util;
 mod websocket_loader;
 
+/// Aegis patch 14: what became of a request, for the developer tools of the browser itself.
+/// Upstream tells it only to a debugger that connects over the network, which Aegis leaves out.
+pub struct Answer {
+    pub tab: Option<servo_base::id::WebViewId>,
+    /// All addresses on the way, the last one being the one that answered.
+    pub urls: Vec<servo_url::ServoUrl>,
+    pub method: http::Method,
+    /// The number of the answer, or why there is none.
+    pub status: Result<u16, String>,
+    pub headers: http::HeaderMap,
+    pub size: usize,
+    pub cached: bool,
+}
+
+type Listener = Box<dyn Fn(Answer) + Send>;
+
+/// Gets every answer. Nothing is collected while nobody listens.
+pub static LISTENER: parking_lot::Mutex<Option<Listener>> = parking_lot::Mutex::new(None);
+
 /// An implementation of the [Fetch specification](https://fetch.spec.whatwg.org/)
 pub mod fetch {
     pub mod cors_cache;

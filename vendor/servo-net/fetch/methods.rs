@@ -85,6 +85,35 @@ impl WebSocketChannel {
     }
 }
 
+/// Aegis patch 14: reports the answer to the developer tools of the browser, if they are on.
+pub(crate) fn tell_listener(request: &Request, response: &Response) {
+    if let Some(tell) = &*crate::LISTENER.lock() {
+        let answered = response.actual_response();
+        tell(crate::Answer {
+            tab: request.target_webview_id,
+            urls: request
+                .url_list
+                .iter()
+                .map(|url| url.url())
+                .collect(),
+            method: request.method.clone(),
+            status: match response.get_network_error() {
+                Some(error) => Err(format!("{error:?}")),
+                None => Ok(answered.status.try_code().map_or(0, |code| code.as_u16())),
+            },
+            headers: answered.headers.clone(),
+            size: match &*answered.body.lock() {
+                ResponseBody::Empty => 0,
+                ResponseBody::Receiving(bytes) | ResponseBody::Done(bytes) => bytes.len(),
+            },
+            cached: !matches!(
+                answered.cache_state,
+                net_traits::response::CacheState::None
+            ),
+        });
+    }
+}
+
 /// Used to keep track of keep-alive requests
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct InFlightKeepAliveRecord {
@@ -284,6 +313,9 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
 
     // Step 17: Run main fetch given fetchParams.
     let response = main_fetch(&mut fetch_params, false, target, &mut None, context).await;
+
+    // Aegis patch 14
+    tell_listener(&fetch_params.request, &response);
 
     if transfers_request_body_stream_to_later_manual_redirect(&fetch_params.request, &response) {
         request_body_stream_closer.disarm();
