@@ -1570,6 +1570,8 @@ installs, checks and removes the two new files. By hand: title bar, text, toolti
 maximized window and back, and pictures of the screen in full screen, which are not black. YouTube's own
 full screen with its menu, and back with Escape.
 
-**Not tested:** a computer that really has no driver, one with Intel or AMD graphics alone, a real 4K screen, and several
-screens. GitHub's computers have no driver, so the first run there with this version is the real test of drawing without one, though not of
-the window.
+**On computers without a driver:** GitHub's have none, and all unit and live tests passed there on 2026-12-27. They draw pages with the
+engine, but open no window of Aegis.
+
+**Not tested:** the window on a computer that really has no driver, a computer with Intel or AMD graphics alone, a real 4K screen, and several
+screens.

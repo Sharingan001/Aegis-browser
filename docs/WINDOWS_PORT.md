@@ -420,7 +420,7 @@ Windows ones; the roadmap in Part 13 numbers them differently.
   with 60 are smooth there too. Measured on the author's computer, without a real 4K screen.
 - Without a graphics card that decodes VP9, or with fewer than eight processors for AV1, sites offer films up to 1080p.
 - **Without the driver of the graphics card**, as in some virtual machines, Aegis draws with the processor (D-059), which is
-  slower. This was tried in the tests and in a trial on a computer with a card, not on one that really has no driver.
+  slower. The tests pass on computers without one, but the window was only tried on a computer with a card that it could not use.
 - While another window is in front, films sometimes lose about half of their pictures.
 - Surround sound was tested with six channels up to the place of each speaker, but this project has no computer with more
   than two speakers. Dolby Digital was not tested at all: there was no file.

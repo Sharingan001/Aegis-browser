@@ -1,6 +1,14 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.13.0:**
+
+- **Aegis also starts without a driver for the graphics card,** for example in virtual machines. It then draws with the
+  processor, which is slower. Its window was not tried on such a computer yet, only on one whose card it was not allowed to use.
+- **One Aegis for everybody:** it now draws with Windows' own Direct3D on every computer, through ANGLE, which Firefox uses too.
+- **Films need less memory:** in our test, a film in 4K took about 350 MB instead of 480.
+- While another window is in front, films sometimes still lose some of their pictures.
+
 **New in 0.12.0:**
 
 - **YouTube plays, up to 4K at 60 pictures a second.** Choose the quality in YouTube's own menu. Above 1080p Windows needs its
