@@ -115,7 +115,7 @@ signed in, and only the top of each page was looked at.
    decoders work there, the speaker does not (0x80070490). So a page decodes, which keeps hostile files inside
    the sandbox, and hands finished sound to its starter process, which plays it.
 2. **`MediaSource`**, a web feature Servo does not have, on top of step 1. YouTube needs it: on 2026-12-25 it
-   offered this browser no ordinary file. The largest step, and the one that can fail.
+   offered this browser no ordinary file. The largest step. The trial of 2026-12-27 passed (D-057).
 3. **`mask-image`** for plain icons, as a patch of the engine's layout.
 4. Empty ad places, by the hiding rules of the lists already in the program.
 

@@ -1414,3 +1414,28 @@ tell from the time a file took whether another site had loaded it. **Cost:** a f
 **Test:** `block_lists_are_renewed`, `sites_do_not_share_the_cache`, `only_whole_and_newer_lists_replace_one`. The names of all
 controls are tested as before (D-044). That Windows gets them was checked by hand, with Windows' own interface for screen readers: 57 elements on
 the start page, and a button pressed through it. Narrator and NVDA themselves were not tried.
+
+## D-057 - 2026-12-27 - YouTube can work: result of the trial
+
+**Asked by the owner:** a trial before the largest step. Nothing of it is in Aegis. The programs were thrown-away ones.
+
+**Question 1: can Windows play a film that arrives in pieces, picture and sound apart?**
+
+| Way | Result |
+|---|---|
+| A. Give Windows the pieces as one growing file | Failed at opening (`E_UNEXPECTED`). Not looked into further, because B works |
+| B. Take the single pictures out of the pieces and give them to the decoder | Works. 300 of 300 pictures and 431 of 431 parts of sound came out |
+
+Way B also passed a start in the middle, as after a jump, and another picture size on the way, as when the quality changes. A new decoder gave its first
+picture after 4 to 130 milliseconds. It holds back up to 35 pictures, so the player must be about a second ahead. **In the page sandbox** the same test passed.
+
+**Question 2: does YouTube send Aegis its videos?** Yes. A script in the page stood in for `MediaSource` and only counted what came.
+
+- YouTube asked for H.264 and AAC in MP4 when VP9, AV1 and Opus were refused, and sent a short film of 19 seconds up to its end.
+- Of a film of ten minutes it had sent 170 seconds when the test stopped, always about 50 seconds ahead. It did not stop after the first minute.
+- It hands over parts of 16 KB that end anywhere, also in the middle of a picture.
+
+**Decision:** build it, in the way that [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) describes, in steps that can be tested one by one.
+
+**Not tested:** a picture of YouTube on the screen, live streams, 1080p at 60 pictures in a second, Twitch and other sites, and signing in.
+YouTube can change what it sends at any time.
