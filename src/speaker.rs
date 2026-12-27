@@ -2,7 +2,8 @@
 //!
 //! This runs in the starter process of `sandbox`, one for each group of pages. It only takes
 //! finished samples from the page, never a file. The page sends a 1 when it has something to
-//! play. From then on this side asks for as many samples as the speakers need, and the page
+//! play. From then on this side asks for as many samples as the speakers need, for how many
+//! channels, and says how long they wait until they are heard. The page
 //! answers each time with a 1 and the samples, or with a 0 when it is done.
 
 use std::fs::File;
@@ -13,28 +14,38 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::Audio::{
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient,
-    IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eConsole,
-    eRender,
+    IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
+    WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0, eConsole, eRender,
 };
+use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
+use windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+    WaitForSingleObject,
+};
 
-/// Samples per second, for each of the two channels.
+/// Samples per second, for each channel.
 pub const RATE: u32 = 48_000;
-/// Two channels of `f32`.
-pub const FRAME: usize = 8;
 /// How much sound waits in the speakers, in units of 100 nanoseconds.
 const BUFFER: i64 = 600_000;
-const FLOAT_SAMPLES: u16 = 3;
 
 /// Serves one page process until it ends.
 pub fn serve(mut asks: File, mut sound: File) {
+    hurry();
     // SAFETY: once for this thread, before any other use of COM on it.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let mut start = [0];
     while sound.read_exact(&mut start).is_ok() && play(&mut asks, &mut sound).is_ok() {}
+}
+
+/// For a thread that has to be in time also when a film keeps every core busy. Otherwise the
+/// sound has holes. It only ever works for a moment.
+pub fn hurry() {
+    // SAFETY: plain calls about this thread.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
 }
 
 fn play(asks: &mut impl Write, sound: &mut impl Read) -> io::Result<()> {
@@ -71,13 +82,15 @@ fn play(asks: &mut impl Write, sound: &mut impl Read) -> io::Result<()> {
         }
         let mut ask = frames.to_le_bytes().to_vec();
         ask.extend(waiting.to_le_bytes());
+        let channels = speakers.as_ref().map_or(2, |open| open.channels);
+        ask.extend(u32::from(channels).to_le_bytes());
         asks.write_all(&ask)?;
         let mut more = [0];
         sound.read_exact(&mut more)?;
         if more == [0] {
             return Ok(());
         }
-        let mut samples = vec![0; frames as usize * FRAME];
+        let mut samples = vec![0; frames as usize * usize::from(channels) * 4];
         sound.read_exact(&mut samples)?;
         if let Some(open) = &speakers
             && open.write(&samples).is_err()
@@ -105,6 +118,7 @@ struct Speakers {
     render: IAudioRenderClient,
     wanted: HANDLE,
     size: u32,
+    channels: u16,
 }
 
 fn id(device: &IMMDevice) -> windows::core::Result<String> {
@@ -124,14 +138,30 @@ impl Speakers {
             let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
             let device = all.GetDefaultAudioEndpoint(eRender, eConsole)?;
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-            let format = WAVEFORMATEX {
-                wFormatTag: FLOAT_SAMPLES,
-                nChannels: 2,
-                nSamplesPerSec: RATE,
-                nAvgBytesPerSec: RATE * FRAME as u32,
-                nBlockAlign: FRAME as u16,
-                wBitsPerSample: 32,
-                cbSize: 0,
+            // As many as Windows mixes for. That is 7.1 when it makes surround sound for
+            // headphones out of it, as with Dolby Atmos or Windows Sonic.
+            let mixes = client.GetMixFormat()?;
+            let (channels, mask) = match (*mixes).nChannels {
+                8.. => (8, 0x63f),
+                6.. => (6, 0x3f),
+                _ => (2, 0x3),
+            };
+            CoTaskMemFree(Some(mixes.cast()));
+            let format = WAVEFORMATEXTENSIBLE {
+                Format: WAVEFORMATEX {
+                    wFormatTag: WAVE_FORMAT_EXTENSIBLE as u16,
+                    nChannels: channels,
+                    nSamplesPerSec: RATE,
+                    nAvgBytesPerSec: RATE * u32::from(channels) * 4,
+                    nBlockAlign: channels * 4,
+                    wBitsPerSample: 32,
+                    cbSize: (size_of::<WAVEFORMATEXTENSIBLE>() - size_of::<WAVEFORMATEX>()) as u16,
+                },
+                Samples: WAVEFORMATEXTENSIBLE_0 {
+                    wValidBitsPerSample: 32,
+                },
+                dwChannelMask: mask,
+                SubFormat: KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
             };
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
@@ -140,13 +170,14 @@ impl Speakers {
                     | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
                 BUFFER,
                 0,
-                &format,
+                &format.Format,
                 None,
             )?;
             let speakers = Self {
                 id: id(&device)?,
                 render: client.GetService()?,
                 size: client.GetBufferSize()?,
+                channels,
                 wanted: CreateEventW(None, false, false, None)?,
                 all,
                 client,
@@ -175,8 +206,8 @@ impl Speakers {
     }
 
     fn write(&self, samples: &[u8]) -> windows::core::Result<()> {
-        let frames = (samples.len() / FRAME) as u32;
-        // SAFETY: Windows gives room for `frames` pairs of `f32`, which is what is written.
+        let frames = (samples.len() / usize::from(self.channels) / 4) as u32;
+        // SAFETY: Windows gives room for `frames` times `channels` of `f32`, which is what is written.
         unsafe {
             let room = self.render.GetBuffer(frames)?.cast::<f32>();
             for (n, sample) in samples.as_chunks().0.iter().enumerate() {
@@ -226,10 +257,12 @@ mod tests {
             fn write(&mut self, ask: &[u8]) -> io::Result<usize> {
                 let mut page = self.0.borrow_mut();
                 let frames = u32::from_le_bytes(ask[..4].try_into().unwrap());
+                let channels = u32::from_le_bytes(ask[8..].try_into().unwrap());
+                assert!([2, 6, 8].contains(&channels));
                 if page.asked.is_empty() {
                     page.answers.push(1);
                     page.answers
-                        .extend(std::iter::repeat_n(0, frames as usize * FRAME));
+                        .extend(std::iter::repeat_n(0, (frames * channels) as usize * 4));
                 } else {
                     page.answers.push(0);
                 }
@@ -253,7 +286,7 @@ mod tests {
         // SAFETY: once for this thread.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         play(&mut Asks(&page), &mut Sound(&page)).unwrap();
-        assert_eq!(page.borrow().asked.len(), 16);
+        assert_eq!(page.borrow().asked.len(), 24);
         assert!(page.borrow().answers.is_empty());
     }
 }

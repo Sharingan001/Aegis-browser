@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::error::Error;
+use std::fmt::Debug;
 use std::mem;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -523,6 +524,8 @@ struct Browser {
     // Tabs must go before the engine, and both before the window.
     tabs: Vec<Tab>,
     full: Option<Full>,
+    /// Before it filled the whole screen.
+    was_maximized: bool,
     full_at: Instant,
     engine: Option<Engine>,
     page_context: Rc<OffscreenRenderingContext>,
@@ -584,6 +587,14 @@ struct App {
     failure: Option<String>,
 }
 
+fn no_graphics(e: impl Debug) -> String {
+    format!(
+        "Aegis cannot draw on this computer ({e:?}). It needs the driver of the graphics card. Look \
+         for it in Windows Update, under Advanced options > Optional updates, or on the website of \
+         the computer's maker."
+    )
+}
+
 /// Opens the browser and returns when its window closes.
 pub fn run(
     cell: Cell,
@@ -631,11 +642,9 @@ impl App {
                 window.window_handle()?,
                 size,
             )
-            .map_err(|e| format!("Could not start graphics: {e:?}"))?,
+            .map_err(no_graphics)?,
         );
-        window_context
-            .make_current()
-            .map_err(|e| format!("Could not start graphics: {e:?}"))?;
+        window_context.make_current().map_err(no_graphics)?;
         let page_context = Rc::new(window_context.offscreen_context(size));
         let mut egui = EguiGlow::new(event_loop, page_context.glow_gl_api(), None, None, false);
         let reader = self.proxy.clone();
@@ -677,6 +686,7 @@ impl App {
             egui,
             tabs: Vec::new(),
             full: None,
+            was_maximized: false,
             full_at: Instant::now(),
             engine: Some(engine),
             page_context,
@@ -1345,7 +1355,7 @@ impl Browser {
         if !on {
             if matches!(&self.full, Some(Full::Page(view)) if *view == webview) {
                 self.full = None;
-                self.window.set_fullscreen(None);
+                self.leave_full_screen();
             }
             return;
         }

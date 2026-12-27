@@ -180,9 +180,10 @@ dependencies = [
 
 [[package]]
 name = "aegis"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "adblock",
+ "aegis-pieces",
  "arti-client",
  "aws-lc-rs",
  "base64 0.22.1",
@@ -224,6 +225,10 @@ dependencies = [
  "winit",
  "winresource",
 ]
+
+[[package]]
+name = "aegis-pieces"
+version = "0.1.0"
 
 [[package]]
 name = "aes"
@@ -9250,6 +9255,7 @@ name = "servo-script"
 version = "0.9.0"
 dependencies = [
  "accesskit",
+ "aegis-pieces",
  "app_units",
  "arrayvec",
  "atomic_refcell",
@@ -9357,8 +9363,6 @@ dependencies = [
 [[package]]
 name = "servo-script-bindings"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09ad82fec7474c9eb617084276fa3e85ea10bbe33cd50e76b7c57f11b37eb423"
 dependencies = [
  "atomic_refcell",
  "bitflags 2.13.2",
@@ -10314,8 +10318,6 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "surfman"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fe194717def845ecb64e7aeda3e2108c4b3b1584a01aa6e545e702cedca2a00"
 dependencies = [
  "bitflags 2.13.2",
  "cfg_aliases",

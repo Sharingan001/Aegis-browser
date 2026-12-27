@@ -11,7 +11,13 @@ pub(crate) mod mediametadata;
 pub(crate) mod mediaquerylist;
 pub(crate) mod mediaquerylistevent;
 pub(crate) mod mediasession;
+pub(crate) mod mediasource;
 pub(crate) mod mediastream;
 pub(crate) mod mediastreamtrack;
+pub(crate) mod videoplaybackquality;
 pub(crate) mod videotrack;
 pub(crate) mod videotracklist;
+
+// The generated code looks for each interface in a module of its name.
+pub(crate) use self::mediasource as sourcebuffer;
+pub(crate) use self::mediasource as sourcebufferlist;

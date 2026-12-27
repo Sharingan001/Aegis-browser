@@ -8,6 +8,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use aegis_pieces::Seen;
 use atomic_refcell::AtomicRefCell;
 use bytes::Bytes;
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
@@ -86,6 +87,7 @@ use crate::dom::html::htmlvideoelement::HTMLVideoElement;
 use crate::dom::mediaerror::MediaError;
 use crate::dom::mediafragmentparser::MediaFragmentParser;
 use crate::dom::medialist::MediaList;
+use crate::dom::mediasource::MediaSource;
 use crate::dom::mediastream::MediaStream;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{Node, NodeDamage, NodeTraits, UnbindContext};
@@ -188,6 +190,8 @@ pub(crate) struct HTMLMediaElement {
     ready_state: Cell<ReadyState>,
     /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
     src_object: DomRefCell<Option<SrcObject>>,
+    /// Aegis patch 19: brings the film in pieces, instead of one file.
+    media_source: MutNullableDom<MediaSource>,
     /// <https://html.spec.whatwg.org/multipage/#dom-media-currentsrc>
     #[no_trace]
     current_src: AtomicRefCell<String>,
@@ -411,6 +415,7 @@ impl HTMLMediaElement {
             network_state: Cell::new(NetworkState::Empty),
             ready_state: Cell::new(ReadyState::HaveNothing),
             src_object: Default::default(),
+            media_source: Default::default(),
             current_src: Default::default(),
             generation_id: Cell::new(0),
             fired_loadeddata_event: Cell::new(false),
@@ -1088,7 +1093,8 @@ impl HTMLMediaElement {
                 // > to fire an event named waiting at the element.
                 if was_potentially_playing &&
                     !self.ended_playback(LoopCondition::Included) &&
-                    !self.error.get().is_none() &&
+                    // Aegis patch 19: upstream asks for the opposite, and never says `waiting`.
+                    self.error.get().is_none() &&
                     !self.is_paused_for_user_interaction() &&
                     !self.is_paused_for_in_band_content()
                 {
@@ -1634,9 +1640,19 @@ impl HTMLMediaElement {
 
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-resource>
     fn resource_fetch_algorithm(&self, cx: &JSContext, resource: Resource) {
+        // Aegis patch 19 (D-058).
+        let media_source = match &resource {
+            Resource::Url(url) => self.owner_window().media_source(url),
+            Resource::Object => None,
+        };
         if let Err(e) = self.create_media_player(&resource) {
             error!("Create media player error {:?}", e);
             self.resource_selection_algorithm_failure_steps(cx);
+            return;
+        }
+
+        if let Some(media_source) = media_source {
+            self.play_media_source(cx, &media_source);
             return;
         }
 
@@ -1700,7 +1716,7 @@ impl HTMLMediaElement {
                 if let Some(ref src_object) = *self.src_object.borrow() {
                     match src_object {
                         SrcObject::Blob(blob) => {
-                            let blob_url = URL::CreateObjectURL(&self.global(), blob);
+                            let blob_url = URL::create_for_blob(&self.global(), blob);
                             *self.blob_url.borrow_mut() =
                                 Some(ServoUrl::parse(&blob_url.str()).expect("infallible"));
                             self.fetch_request(cx, None, None);
@@ -1725,6 +1741,64 @@ impl HTMLMediaElement {
                     }
                 }
             },
+        }
+    }
+
+    /// Aegis patch 19: the player takes the film from the page instead of from the network.
+    /// <https://w3c.github.io/media-source/#mediasource-attach>
+    fn play_media_source(&self, cx: &JSContext, media_source: &MediaSource) {
+        *self.current_fetch_context.borrow_mut() = None;
+        *self.resource_url.borrow_mut() = None;
+        let id = media_source.id();
+        let player = self.player.borrow().clone();
+        if !media_source.attach(self) {
+            self.resource_selection_algorithm_failure_steps(cx);
+            return;
+        }
+        self.media_source.set(Some(media_source));
+        if player.is_none_or(|player| player.lock().unwrap().set_stream(&id, true).is_err()) {
+            self.resource_selection_algorithm_failure_steps(cx);
+            return;
+        }
+        // The page decides when the film comes, so its own loading does not wait for it.
+        let this = Trusted::new(self);
+        let generation_id = self.generation_id.get();
+        self.owner_global()
+            .task_manager()
+            .media_element_task_source()
+            .queue(task!(media_source_delays_nothing: move |cx| {
+                let this = this.root();
+                if generation_id == this.generation_id.get() {
+                    this.delay_load_event(cx, false);
+                }
+            }));
+    }
+
+    pub(crate) fn seen(&self) -> Option<Seen> {
+        self.media_source.get().map(|source| source.seen())
+    }
+
+    pub(crate) fn position(&self) -> f64 {
+        self.current_playback_position.get()
+    }
+
+    pub(crate) fn duration_of_pieces_changed(&self, duration: f64) {
+        if self.ready_state.get() != ReadyState::HaveNothing {
+            self.change_duration(duration);
+        }
+    }
+
+    /// <https://w3c.github.io/media-source/#end-of-stream-algorithm>
+    pub(crate) fn pieces_failed(&self, cx: &mut JSContext, network: bool) {
+        if self.ready_state.get() == ReadyState::HaveNothing {
+            self.media_data_processing_failure_steps(cx);
+        } else {
+            let error = if network {
+                MEDIA_ERR_NETWORK
+            } else {
+                MEDIA_ERR_DECODE
+            };
+            self.media_data_processing_fatal_steps(cx, error);
         }
     }
 
@@ -1786,7 +1860,7 @@ impl HTMLMediaElement {
             }));
     }
 
-    fn in_error_state(&self) -> bool {
+    pub(crate) fn in_error_state(&self) -> bool {
         self.error.get().is_some()
     }
 
@@ -1877,8 +1951,12 @@ impl HTMLMediaElement {
                 current_fetch_context.cancel(CancelReason::Abort);
             }
 
-            // TODO Step 7.3. If the media element's assigned media provider object is a MediaSource
+            // Step 7.3. If the media element's assigned media provider object is a MediaSource
             // object, then detach it.
+            // Aegis patch 19.
+            if let Some(media_source) = self.media_source.take() {
+                media_source.detach();
+            }
 
             // Step 7.4. Forget the media element's media-resource-specific tracks.
             self.AudioTracks(cx).clear();
@@ -2189,6 +2267,16 @@ impl HTMLMediaElement {
         // seeking at the element.
         self.queue_media_element_task_to_fire_event(atom!("seeking"));
 
+        // Aegis patch 19: the page may have to bring this place first.
+        if let Some(media_source) = self.media_source.get() &&
+            !media_source.can_play(time)
+        {
+            if self.is_potentially_playing() {
+                self.queue_media_element_task_to_fire_event(atom!("waiting"));
+            }
+            self.ready_state.set(ReadyState::HaveMetadata);
+        }
+
         // Step 11. Set the current playback position to the new playback position.
         self.current_playback_position.set(time);
 
@@ -2218,6 +2306,9 @@ impl HTMLMediaElement {
         self.seeking.set(false);
 
         self.current_seek_position.set(f64::NAN);
+
+        // Aegis patch 19: the player only says so when it can go on from here.
+        self.change_ready_state(cx, ReadyState::HaveEnoughData);
 
         // Step 15. Run the time marches on steps.
         self.time_marches_on(cx, PlaybackPositionWasMoved::ExplicitMove);
@@ -2719,9 +2810,13 @@ impl HTMLMediaElement {
         // Note: The user agent will queue a media element task given the media element to fire an
         // event named durationchange at the element at this point.
         self.duration.set(
-            metadata
-                .duration
-                .map_or(f64::INFINITY, |duration| duration.as_secs_f64()),
+            // Aegis patch 19.
+            match self.media_source.get() {
+                Some(media_source) => media_source.length(),
+                None => metadata
+                    .duration
+                    .map_or(f64::INFINITY, |duration| duration.as_secs_f64()),
+            },
         );
         self.queue_media_element_task_to_fire_event(atom!("durationchange"));
 
@@ -2793,8 +2888,10 @@ impl HTMLMediaElement {
     }
 
     fn playback_duration_changed(&self, duration: Option<Duration>) {
-        let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
+        self.change_duration(duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64()));
+    }
 
+    fn change_duration(&self, duration: f64) {
         if self.duration.get() == duration {
             return;
         }
@@ -2833,14 +2930,18 @@ impl HTMLMediaElement {
             return;
         }
 
-        if let Some(frame) = self.video_renderer.lock().unwrap().current_frame() {
-            if video_element.set_natural_dimensions(
-                no_gc,
-                Some(frame.width as u32),
-                Some(frame.height as u32),
-            ) {
+        let (frame, is_shown) = {
+            let renderer = self.video_renderer.lock().unwrap();
+            (renderer.current_frame(), renderer.is_shown())
+        };
+        if let Some(frame) = frame {
+            // Aegis patch 19: the player may make the picture smaller for the screen.
+            let size = self.seen().map(|seen| seen.size).filter(|size| size.0 > 0);
+            let (width, height) = size.unwrap_or((frame.width as u32, frame.height as u32));
+            if video_element.set_natural_dimensions(no_gc, Some(width), Some(height)) {
                 self.queue_media_element_task_to_fire_event(atom!("resize"));
-            } else {
+            } else if !is_shown {
+                // Aegis patch 21: a picture that is shown already draws itself.
                 // If the natural dimensions have not been changed, the node should be marked as
                 // damaged to force a repaint with the new frame contents.
                 self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
@@ -2957,17 +3058,21 @@ impl HTMLMediaElement {
         match *state {
             PlaybackState::Paused => {
                 media_session_playback_state = MediaSessionPlaybackState::Paused;
-                if self.ready_state.get() == ReadyState::HaveMetadata {
+                if self.waits_for_player() {
                     self.change_ready_state(cx, ReadyState::HaveEnoughData);
                 }
             },
             PlaybackState::Playing => {
                 media_session_playback_state = MediaSessionPlaybackState::Playing;
-                if self.ready_state.get() == ReadyState::HaveMetadata {
+                if self.waits_for_player() {
                     self.change_ready_state(cx, ReadyState::HaveEnoughData);
                 }
             },
             PlaybackState::Buffering => {
+                // Aegis patch 19: the next piece is not there yet.
+                if self.media_source.get().is_some() && !self.seeking.get() {
+                    self.change_ready_state(cx, ReadyState::HaveCurrentData);
+                }
                 // Do not send the media session playback state change event
                 // in this case as a None_ state is expected to clean up the
                 // session.
@@ -2985,7 +3090,19 @@ impl HTMLMediaElement {
         );
     }
 
+    /// Aegis patch 19: a film in pieces can stop between two of them.
+    fn waits_for_player(&self) -> bool {
+        match self.ready_state.get() {
+            ReadyState::HaveMetadata => true,
+            ReadyState::HaveCurrentData => self.media_source.get().is_some(),
+            _ => false,
+        }
+    }
+
     fn seekable(&self) -> TimeRangesContainer {
+        if let Some(media_source) = self.media_source.get() {
+            return media_source.seekable();
+        }
         let mut seekable = TimeRangesContainer::default();
         if let Some(ref player) = *self.player.borrow() {
             let ranges = player.lock().unwrap().seekable();
@@ -3061,18 +3178,18 @@ impl HTMLMediaElement {
     /// Gets the current frame of the video element to present, if any.
     /// <https://html.spec.whatwg.org/multipage/#the-video-element:the-video-element-7>
     pub(crate) fn get_current_frame_to_present(&self) -> Option<MediaFrame> {
-        let (current_frame, poster_frame) = {
-            let renderer = self.video_renderer.lock().unwrap();
-            (renderer.current_frame(), renderer.poster_frame())
-        };
+        let mut renderer = self.video_renderer.lock().unwrap();
+        let (current_frame, poster_frame) = (renderer.current_frame(), renderer.poster_frame());
 
         // If the show poster flag is set (or there is no current video frame to
         // present) AND there is a poster frame, present that.
-        if (self.show_poster.get() || current_frame.is_none()) && poster_frame.is_some() {
-            return poster_frame;
-        }
-
-        current_frame
+        let frame = if (self.show_poster.get() || current_frame.is_none()) && poster_frame.is_some() {
+            poster_frame
+        } else {
+            current_frame
+        };
+        renderer.set_shown(frame);
+        frame
     }
 
     pub(crate) fn show_poster(&self) -> bool {
@@ -3616,7 +3733,9 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
     /// <https://html.spec.whatwg.org/multipage/#dom-media-buffered>
     fn Buffered(&self, cx: &mut JSContext) -> DomRoot<TimeRanges> {
         let mut buffered = TimeRangesContainer::default();
-        if let Some(ref player) = *self.player.borrow() {
+        if let Some(media_source) = self.media_source.get() {
+            buffered = media_source.buffered();
+        } else if let Some(ref player) = *self.player.borrow() {
             let ranges = player.lock().unwrap().buffered();
             for range in ranges {
                 let _ = buffered.add(range.start, range.end);

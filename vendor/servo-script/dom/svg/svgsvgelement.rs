@@ -171,6 +171,13 @@ impl SVGSVGElement {
         let _ = root_node.AppendChild(cx, &cloned_node);
     }
 
+    /// Aegis patch 20. Without a kept picture there is nothing to renew.
+    pub(crate) fn contents_changed(&self, no_gc: &NoGC) {
+        if self.cached_serialized_data_url.borrow().is_some() {
+            self.invalidate_cached_serialized_subtree_and_rasterization_result(no_gc);
+        }
+    }
+
     fn invalidate_cached_serialized_subtree_and_rasterization_result(&self, no_gc: &NoGC) {
         let owner_window = self.owner_window();
         owner_window

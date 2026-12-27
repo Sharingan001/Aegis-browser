@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use aegis_pieces::{Codec, Film, Kind};
 use servo_base::generic_channel::{self, GenericCallback};
 use servo_malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
 use servo_media::audio::context::{AudioContext, AudioContextOptions};
@@ -34,16 +35,21 @@ use servo_media::{
 };
 use servo_media_dummy::DummyBackend;
 use windows::Win32::Foundation::{E_ABORT, E_NOTIMPL, S_FALSE, S_OK, STG_E_ACCESSDENIED};
+use windows::Win32::Graphics::Gdi::{
+    DEVMODEW, DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
+};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{
-    COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, ISequentialStream_Impl, IStream,
-    IStream_Impl, LOCKTYPE, STATFLAG, STATSTG, STGC, STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR,
-    STREAM_SEEK_END, STREAM_SEEK_SET,
+    COINIT_MULTITHREADED, CoInitializeEx, ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE,
+    STATFLAG, STATSTG, STGC, STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END,
+    STREAM_SEEK_SET,
 };
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
-use windows::core::{Error, GUID, HRESULT, HSTRING, Interface, Ref, Result, implement, w};
+use windows::core::{Error, GUID, HRESULT, HSTRING, Interface, PCWSTR, Ref, Result, implement, w};
 
-use crate::speaker::{FRAME, RATE};
+use crate::decoder::{Data, Pieces, has_card, known_as, open};
+use crate::sound::{ALL, Frame, LEAST, Limiter, SILENCE, Stretcher, fold, spread};
+use crate::speaker::{RATE, hurry};
 
 /// How much of a file is kept in memory, before and behind the place that is being read.
 const AHEAD: u64 = 32 << 20;
@@ -56,6 +62,19 @@ const PICTURE: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 /// Makes the engine of this page process use the player below. `asks` and `sound` lead to
 /// `speaker::serve`. Call it before the engine starts: it keeps the first player it gets.
 pub fn install(asks: fs::File, sound: fs::File) {
+    let _ = aegis_pieces::CAN_DECODE.set(|codec, large| {
+        let (kind, format) = known_as(codec);
+        // Where the largest films would be too slow, sites send smaller ones. In 4K one processor
+        // needs 46 ms for a picture in VP9, and AV1 keeps four busy.
+        let is_fast = match codec {
+            Codec::Vp9 => !large || has_card(),
+            Codec::Av1 => {
+                !large || std::thread::available_parallelism().is_ok_and(|n| n.get() >= 8)
+            }
+            _ => true,
+        };
+        windows_can_play() && is_fast && has_decoder(kind, format)
+    });
     std::thread::spawn(move || speak(asks, sound));
     ServoMedia::init_with_backend(|| Box::new(Media));
     // Waits until it is there.
@@ -215,30 +234,7 @@ fn has_decoder(kind: GUID, format: GUID) -> bool {
         .lock()
         .unwrap()
         .entry(format.to_u128())
-        .or_insert_with(|| {
-            let category = if kind == MFMediaType_Video {
-                MFT_CATEGORY_VIDEO_DECODER
-            } else {
-                MFT_CATEGORY_AUDIO_DECODER
-            };
-            let input = MFT_REGISTER_TYPE_INFO {
-                guidMajorType: kind,
-                guidSubtype: format,
-            };
-            let (mut found, mut count) = (std::ptr::null_mut(), 0);
-            // SAFETY: the list of `count` objects belongs to the caller, who frees both.
-            unsafe {
-                let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;
-                if MFTEnumEx(category, flags, Some(&input), None, &mut found, &mut count).is_err() {
-                    return false;
-                }
-                for n in 0..count as usize {
-                    drop(found.add(n).read());
-                }
-                CoTaskMemFree(Some(found.cast()));
-            }
-            count > 0
-        })
+        .or_insert_with(|| open(kind, format).is_ok())
 }
 
 /// The kinds of files that Windows gets to see, by their first bytes. It knows many more, old
@@ -467,7 +463,21 @@ impl IStream_Impl for Reading_Impl {
 
 // ---- The decoder --------------------------------------------------------------------------
 
-struct Source {
+/// What a source answers when it is asked for the next sample.
+pub enum Got {
+    Sample(Data),
+    /// The page has not brought it yet. Files wait themselves.
+    Wait,
+    End,
+}
+
+/// A film from the web: one file, or pieces that the page hands over.
+enum Source {
+    File(File),
+    Pieces(Box<Pieces>),
+}
+
+struct File {
     reader: IMFSourceReader,
     sound: bool,
     picture: Option<Picture>,
@@ -476,7 +486,7 @@ struct Source {
 
 /// Where the picture is in what the decoder gives.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Picture {
+pub struct Picture {
     /// Bytes from one row to the next.
     stride: u32,
     rows: u32,
@@ -533,7 +543,7 @@ impl Colors {
     }
 }
 
-impl Source {
+impl File {
     fn open(player: &Arc<Shared>) -> Result<Self> {
         let mut start = [0; 12];
         let read = player.download.read(0, &mut start);
@@ -562,7 +572,11 @@ impl Source {
             samples.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
             samples.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
             samples.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)?;
-            samples.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+            let own = reader.GetNativeMediaType(SOUND, 0);
+            let own = own.and_then(|own| own.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS));
+            // Files in stereo or mono come as stereo.
+            let own = own.map_or(2, |own| own.clamp(2, ALL as u32));
+            samples.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, own)?;
             samples.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32)?;
             let sound = reader.SetCurrentMediaType(SOUND, None, &samples).is_ok()
                 && reader.SetStreamSelection(SOUND, true).is_ok();
@@ -596,9 +610,129 @@ impl Source {
     }
 
     fn look(&self) -> Result<Picture> {
-        // SAFETY: plain questions. The size of `area` is passed with it.
+        // SAFETY: plain questions.
         unsafe {
             let format = self.reader.GetCurrentMediaType(PICTURE)?;
+            Picture::look(&format, &self.reader.GetNativeMediaType(PICTURE, 0)?)
+        }
+    }
+
+    /// The next piece of one stream.
+    fn next(&mut self, stream: u32) -> Result<Got> {
+        loop {
+            let (mut flags, mut time, mut sample) = (0, 0, None);
+            // SAFETY: the three places live longer than the call.
+            unsafe {
+                self.reader.ReadSample(
+                    stream,
+                    0,
+                    None,
+                    Some(&mut flags),
+                    Some(&mut time),
+                    Some(&mut sample),
+                )?;
+            }
+            if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 && stream == PICTURE
+            {
+                self.picture = Some(self.look()?);
+            }
+            if let Some(sample) = sample {
+                // SAFETY: a plain call. The reader says the time beside the sample.
+                unsafe { sample.SetSampleTime(time)? };
+                return Ok(Got::Sample(Data::Sample(sample)));
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                return Ok(Got::End);
+            }
+        }
+    }
+
+    fn go_to(&self, time: f64) -> Result<()> {
+        let time = ((time * 1e7) as i64).into();
+        // SAFETY: both values live longer than the call. The first means "in time units".
+        unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &time) }
+    }
+}
+
+impl Source {
+    fn next(&mut self, kind: Kind) -> Result<Got> {
+        match self {
+            Self::File(file) => file.next(match kind {
+                Kind::Picture => PICTURE,
+                Kind::Sound => SOUND,
+            }),
+            Self::Pieces(pieces) => pieces.next(kind),
+        }
+    }
+
+    fn go_to(&mut self, time: f64) -> Result<()> {
+        match self {
+            Self::File(file) => file.go_to(time),
+            Self::Pieces(pieces) => {
+                pieces.go_to(time);
+                Ok(())
+            }
+        }
+    }
+
+    fn has_sound(&self) -> bool {
+        match self {
+            Self::File(file) => file.sound,
+            Self::Pieces(pieces) => pieces.formats[1].is_some(),
+        }
+    }
+
+    /// Width and height, if there is a picture.
+    fn size(&self) -> Option<(u32, u32)> {
+        match self {
+            Self::File(file) => file.picture.map(|p| match p.turn % 180 {
+                90 => (p.height, p.width),
+                _ => (p.width, p.height),
+            }),
+            Self::Pieces(pieces) => pieces.formats[0].as_ref().map(|f| (f.width, f.height)),
+        }
+    }
+
+    /// How many channels the last sound had, and which.
+    fn channels(&self) -> Result<(u32, u32)> {
+        // SAFETY: plain questions.
+        let format = match self {
+            Self::File(file) => unsafe { file.reader.GetCurrentMediaType(SOUND)? },
+            Self::Pieces(pieces) => return pieces.channels(),
+        };
+        channels_of(&format)
+    }
+
+    /// Where the picture is in the last sample.
+    fn picture(&self) -> Result<Picture> {
+        match self {
+            Self::File(file) => file.picture.ok_or(MF_E_INVALID_STREAM_DATA.into()),
+            Self::Pieces(pieces) => pieces.look(),
+        }
+    }
+
+    fn duration(&self) -> Option<f64> {
+        match self {
+            Self::File(file) => file.duration,
+            Self::Pieces(_) => None,
+        }
+    }
+}
+
+impl Picture {
+    fn at(self, place: Option<(u32, u32)>) -> Self {
+        let (stride, rows) = place.unwrap_or((self.stride, self.rows));
+        Self {
+            stride,
+            rows,
+            ..self
+        }
+    }
+
+    /// From the format of the samples, and that of the film.
+    pub fn look(format: &IMFMediaType, native: &IMFMediaType) -> Result<Self> {
+        // SAFETY: plain questions. The size of `area` is passed with it.
+        unsafe {
             let size = format.GetUINT64(&MF_MT_FRAME_SIZE)?;
             let (width, height) = ((size >> 32) as u32, size as u32);
             let mut area = MFVideoArea::default();
@@ -612,7 +746,6 @@ impl Source {
                     None,
                 )
                 .is_ok();
-            let native = self.reader.GetNativeMediaType(PICTURE, 0)?;
             let number = |key| {
                 format
                     .GetUINT32(key)
@@ -645,69 +778,52 @@ impl Source {
             })
         }
     }
+}
 
-    /// The next piece of one stream with its time, or nothing at the end.
-    fn next(&mut self, stream: u32) -> Result<Option<(f64, IMFSample)>> {
-        loop {
-            let (mut flags, mut time, mut sample) = (0, 0, None);
-            // SAFETY: the three places live longer than the call.
-            unsafe {
-                self.reader.ReadSample(
-                    stream,
-                    0,
-                    None,
-                    Some(&mut flags),
-                    Some(&mut time),
-                    Some(&mut sample),
-                )?;
+/// How many channels, and which, if the format says so.
+pub fn channels_of(format: &IMFMediaType) -> Result<(u32, u32)> {
+    // SAFETY: plain questions.
+    unsafe {
+        let channels = format.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?;
+        let mask = format.GetUINT32(&MF_MT_AUDIO_CHANNEL_MASK).unwrap_or(0);
+        Ok((channels, mask))
+    }
+}
+
+/// Whether every screen is so small that a picture is shown at half its size at most. Then the
+/// rest of its pixels are not worth the time to carry them there.
+/// shortcut: also when the user makes a part of the page larger, until somebody misses it there.
+fn is_twice_the_screen(width: u32, height: u32) -> bool {
+    let mut screens = Vec::new();
+    for n in 0.. {
+        let mut device = DISPLAY_DEVICEW {
+            cb: size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        // SAFETY: both places say how large they are, and live longer than the calls.
+        unsafe {
+            if !EnumDisplayDevicesW(None, n, &mut device, 0).as_bool() {
+                break;
             }
-            if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 && stream == PICTURE
-            {
-                self.picture = Some(self.look()?);
-            }
-            if let Some(sample) = sample {
-                return Ok(Some((time as f64 / 1e7, sample)));
-            }
-            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                return Ok(None);
+            let name = PCWSTR(device.DeviceName.as_ptr());
+            if EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mut mode).as_bool() {
+                screens.push((mode.dmPelsWidth, mode.dmPelsHeight));
             }
         }
     }
-
-    fn go_to(&self, time: f64) -> Result<()> {
-        let time = ((time * 1e7) as i64).into();
-        // SAFETY: both values live longer than the call. The first means "in time units".
-        unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &time) }
-    }
-}
-
-fn with_data<T>(sample: &IMFSample, read: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
-    // SAFETY: the bytes stay where they are until `Unlock`, and `read` cannot keep them.
-    unsafe {
-        let buffer = sample.ConvertToContiguousBuffer()?;
-        let (mut data, mut size) = (std::ptr::null_mut(), 0);
-        buffer.Lock(&mut data, None, Some(&mut size))?;
-        let result = read(std::slice::from_raw_parts(data, size as usize));
-        buffer.Unlock()?;
-        result
-    }
-}
-
-fn samples_of(data: &[u8]) -> impl Iterator<Item = [f32; 2]> {
-    data.as_chunks::<FRAME>().0.iter().map(|pair| {
-        let [a, b, c, d, e, f, g, h] = *pair;
-        [
-            f32::from_le_bytes([a, b, c, d]),
-            f32::from_le_bytes([e, f, g, h]),
-        ]
-    })
+    let small = |(w, h): &(u32, u32)| width >= 2 * w || height >= 2 * h;
+    !screens.is_empty() && screens.iter().all(small)
 }
 
 /// Cuts out the visible part of an NV12 picture, turns it upright and gives it its colors.
 /// Returns its size too.
-fn pixels_of(data: &[u8], picture: Picture) -> Option<(u32, u32, Vec<u8>)> {
+fn pixels_of(data: &[u8], picture: Picture, half: bool) -> Option<(u32, u32, Vec<u8>)> {
     let Picture { width, height, .. } = picture;
-    let [stride, rows, top, wide, high] =
+    let [stride, rows, top, mut wide, mut high] =
         [picture.stride, picture.rows, picture.top, width, height].map(|n| n as usize);
     // Two pixels share their color.
     let left = picture.left as usize & !1;
@@ -716,25 +832,75 @@ fn pixels_of(data: &[u8], picture: Picture) -> Option<(u32, u32, Vec<u8>)> {
         return None;
     }
     let colors = picture.colors;
+    let half = half && wide > 1 && high > 1;
+    if half {
+        (wide, high) = (wide / 2, high / 2);
+    }
     let mut out = vec![0; wide * high * 4];
-    for (y, out) in out.chunks_exact_mut((wide * 4).max(1)).enumerate() {
+    let color = |light: i32, add: [i32; 3]| {
+        let light = (light - colors.black) * colors.light + 32768;
+        let [b, g, r] = add.map(|add| ((light + add) >> 16).clamp(0, 255) as u8);
+        [b, g, r, 255]
+    };
+    let tint = |tint: [u8; 2]| {
+        let [u, v] = tint.map(|tint| i32::from(tint) - 128);
+        [
+            u * colors.blue,
+            -u * colors.green[0] - v * colors.green[1],
+            v * colors.red,
+        ]
+    };
+    let paint = |y: usize, out: &mut [u8]| {
+        let out = out.as_chunks_mut::<4>().0;
+        if half {
+            // Four pixels become one. They share their color already.
+            let row = |y: usize| {
+                lights[(top + y) * stride + left..][..wide * 2]
+                    .as_chunks::<2>()
+                    .0
+            };
+            let tints = tints.get((top / 2 + y) * stride + left..)?;
+            let tints = tints.get(..wide * 2)?.as_chunks::<2>().0;
+            let pairs = row(2 * y).iter().zip(row(2 * y + 1)).zip(tints);
+            for (out, (([a, b], [c, d]), tints)) in out.iter_mut().zip(pairs) {
+                let light = [a, b, c, d].map(|light| i32::from(*light));
+                *out = color((light.iter().sum::<i32>() + 2) / 4, tint(*tints));
+            }
+            return Some(());
+        }
         let lights = &lights[(top + y) * stride + left..][..wide];
         let tints = tints.get((top + y) / 2 * stride + left..)?;
         let tints = tints.get(..wide.next_multiple_of(2))?.as_chunks::<2>().0;
-        for ((out, lights), tint) in out.chunks_mut(8).zip(lights.chunks(2)).zip(tints) {
-            let [u, v] = tint.map(|tint| i32::from(tint) - 128);
-            let add = [
-                u * colors.blue,
-                -u * colors.green[0] - v * colors.green[1],
-                v * colors.red,
-            ];
-            for (out, light) in out.as_chunks_mut::<4>().0.iter_mut().zip(lights) {
-                let light = (i32::from(*light) - colors.black) * colors.light + 32768;
-                let [b, g, r] = add.map(|add| ((light + add) >> 16).clamp(0, 255) as u8);
-                *out = [b, g, r, 255];
+        for ((out, lights), tints) in out.chunks_mut(2).zip(lights.chunks(2)).zip(tints) {
+            let add = tint(*tints);
+            for (out, light) in out.iter_mut().zip(lights) {
+                *out = color(i32::from(*light), add);
             }
         }
+        Some(())
+    };
+    // One core is not enough for 4K. Small pictures are done before the others have started.
+    let part = high
+        .div_ceil(if wide * high > 1 << 20 { 6 } else { 1 })
+        .max(1);
+    let row = (wide * 4).max(1);
+    let done = std::thread::scope(|cores| {
+        let parts = out.chunks_mut(part * row).enumerate().map(|(n, out)| {
+            let paint = &paint;
+            cores.spawn(move || {
+                let mut rows = out.chunks_exact_mut(row).enumerate();
+                rows.try_for_each(|(y, out)| paint(n * part + y, out))
+            })
+        });
+        let parts: Vec<_> = parts.collect();
+        parts
+            .into_iter()
+            .all(|part| matches!(part.join(), Ok(Some(()))))
+    });
+    if !done {
+        return None;
     }
+    let (width, height) = (wide as u32, high as u32);
     if picture.turn == 0 {
         return Some((width, height, out));
     }
@@ -781,10 +947,11 @@ struct State {
     seek: Option<f64>,
     /// There is a picture and sound for the current place.
     ready: bool,
-    sound: VecDeque<[f32; 2]>,
-    /// The time of the first sample in `sound`, and how much of that one is over.
+    sound: VecDeque<Frame>,
+    /// For another speed than the usual one.
+    stretcher: Stretcher,
+    /// The time of the first sample in `sound`.
     sound_at: f64,
-    step: f64,
     /// The decoder has no more. Also true for files without sound.
     sound_ended: bool,
     /// Seconds until a sample that was just taken can be heard.
@@ -818,7 +985,8 @@ impl State {
         if !self.runs() {
             self.base
         } else if self.is_heard() {
-            (self.sound_at - self.delay * self.rate).max(self.base)
+            let ready = self.stretcher.ready.len() as f64 / f64::from(RATE);
+            (self.sound_at - (self.delay + ready) * self.rate).max(self.base)
         } else {
             self.base + self.since.elapsed().as_secs_f64() * self.rate
         }
@@ -843,26 +1011,36 @@ impl State {
     }
 
     /// Adds this player's sound to `out`. False when it has nothing to say.
-    fn mix(&mut self, out: &mut [[f32; 2]], delay: f64) -> bool {
+    fn mix(&mut self, out: &mut [Frame], delay: f64) -> bool {
         if !self.runs() || !self.is_heard() {
             return false;
         }
         self.delay = delay;
         let gain = self.gain();
         for frame in out {
-            let Some(&now) = self.sound.front() else {
+            let over = if self.rate == 1.0 {
+                self.stretcher.clear();
+                1
+            } else if !self.stretcher.ready.is_empty() {
+                0
+            } else if let Some(over) = self.stretcher.fill(&self.sound, self.rate) {
+                over
+            } else if self.sound_ended {
+                // The last moment of a film, at its own pace.
+                1
+            } else {
                 break;
             };
-            let next = self.sound.get(1).copied().unwrap_or(now);
-            // shortcut: another speed changes the pitch, a time stretcher would keep it.
-            for (out, (now, next)) in frame.iter_mut().zip(now.into_iter().zip(next)) {
-                *out += (now + (next - now) * self.step as f32) * gain;
+            let next = self.stretcher.ready.pop_front();
+            let Some(next) = next.or_else(|| self.sound.front().copied()) else {
+                break;
+            };
+            for (out, next) in frame.iter_mut().zip(next) {
+                *out += next * gain;
             }
-            self.step += self.rate;
-            let whole = (self.step as usize).min(self.sound.len());
-            self.step -= whole as f64;
-            self.sound.drain(..whole);
-            self.sound_at += whole as f64 / f64::from(RATE);
+            let over = over.min(self.sound.len());
+            self.sound.drain(..over);
+            self.sound_at += over as f64 / f64::from(RATE);
         }
         if !self.is_heard() {
             // From here on the picture goes on alone.
@@ -874,6 +1052,8 @@ impl State {
 }
 
 struct Shared {
+    /// Set when the page brings the film itself.
+    film: OnceLock<Arc<Film>>,
     id: usize,
     context: ClientContextId,
     download: Download,
@@ -921,35 +1101,49 @@ impl Shared {
     }
 
     fn play_file(self: &Arc<Self>) -> Result<()> {
-        let mut source = Source::open(self)?;
-        let (width, height) = match source.picture {
-            Some(p) if p.turn % 180 == 90 => (p.height, p.width),
-            Some(p) => (p.width, p.height),
-            None => (0, 0),
+        let mut source = match self.film.get() {
+            None => Source::File(File::open(self)?),
+            Some(film) => match self.wait_for_start(film) {
+                Some(pieces) => Source::Pieces(Box::new(pieces)),
+                None => return Ok(()),
+            },
         };
+        let size = source.size();
+        let (width, height) = size.unwrap_or((0, 0));
         {
             let mut state = self.state.lock().unwrap();
-            state.sound_ended = !source.sound;
-            state.duration = source.duration;
+            state.sound_ended = !source.has_sound();
+            state.duration = source.duration();
         }
+        let duration = source.duration();
         self.tell(PlayerEvent::MetadataUpdated(Metadata {
-            duration: source.duration.map(Duration::from_secs_f64),
+            duration: duration.map(Duration::from_secs_f64),
             width,
             height,
             format: String::new(),
-            is_seekable: source.duration.is_some(),
-            video_tracks: source.picture.iter().map(|_| "video".into()).collect(),
-            audio_tracks: source.sound.then(|| "audio".into()).into_iter().collect(),
-            is_live: source.duration.is_none(),
+            is_seekable: duration.is_some(),
+            video_tracks: size.iter().map(|_| "video".into()).collect(),
+            audio_tracks: source
+                .has_sound()
+                .then(|| "audio".into())
+                .into_iter()
+                .collect(),
+            is_live: duration.is_none(),
             title: None,
         }));
 
         let mut frames: VecDeque<(f64, VideoFrame)> = VecDeque::new();
-        let mut frames_ended = source.picture.is_none();
+        let mut film_size = (0, 0);
+        let mut half = false;
+        // The time after the last picture that was shown, or waits to be.
+        let mut pictures_until: f64 = 0.0;
+        let mut frames_ended = size.is_none();
         // Where to start showing. After a jump the decoder begins a little earlier.
         let mut target = 0.0;
         let mut seeking = false;
         let mut announced = false;
+        let mut stalled = false;
+        let mut shown = Instant::now();
         // The time after the last piece so far, and whether the page knows that it was reached.
         let mut end: f64 = 0.0;
         let mut over = false;
@@ -962,13 +1156,14 @@ impl Shared {
             if let Some(time) = state.seek.take() {
                 state.ready = false;
                 state.sound.clear();
-                state.step = 0.0;
-                state.sound_ended = !source.sound;
+                state.stretcher.clear();
+                state.sound_ended = !source.has_sound();
                 drop(state);
                 frames.clear();
-                frames_ended = source.picture.is_none();
+                frames_ended = size.is_none();
                 (target, seeking) = (time, true);
                 (end, over) = (time, false);
+                pictures_until = time;
                 source.go_to(time)?;
                 continue;
             }
@@ -990,8 +1185,8 @@ impl Shared {
                     self.tell(PlayerEvent::SeekDone(target));
                     seeking = false;
                 }
-                if !announced {
-                    announced = true;
+                if !announced || stalled {
+                    (announced, stalled) = (true, false);
                     self.tell(PlayerEvent::StateChanged(if playing {
                         PlaybackState::Playing
                     } else {
@@ -1009,6 +1204,9 @@ impl Shared {
             }
             let mut due = None;
             while runs && frames.front().is_some_and(|(time, _)| *time <= now) {
+                if due.is_some() {
+                    self.dropped();
+                }
                 due = frames.pop_front();
             }
             if let Some((time, frame)) = due {
@@ -1019,6 +1217,7 @@ impl Shared {
                 }
                 drop(state);
                 self.show(frame);
+                shown = Instant::now();
                 continue;
             }
             if runs && told.elapsed() > Duration::from_millis(50) {
@@ -1027,7 +1226,9 @@ impl Shared {
             }
             if runs && frames_ended && frames.is_empty() && state.sound_ended && now >= end - 0.01 {
                 state.ready = false;
-                let duration = state.duration;
+                // For a film in pieces the page says how long it is.
+                let film_end = |film: &Arc<Film>| film.end() as f64 / aegis_pieces::SECOND as f64;
+                let duration = state.duration.or_else(|| self.film.get().map(film_end));
                 state.base = duration.unwrap_or(end);
                 drop(state);
                 if duration.is_none() {
@@ -1043,31 +1244,69 @@ impl Shared {
 
             let wants_sound = !state.sound_ended && state.sound.len() < RATE as usize / 2;
             let wants_frame = !frames_ended && frames.len() < 3;
+            // What is not there yet: sound, a picture.
+            let mut missing = [false; 2];
             if wants_sound && (!wants_frame || state.sound.len() < RATE as usize / 4) {
                 drop(state);
-                self.read_sound(&mut source, target, &mut end)?;
-            } else if wants_frame {
-                drop(state);
-                let Some((time, sample)) = source.next(PICTURE)? else {
-                    frames_ended = true;
+                missing[0] = !self.read_sound(&mut source, target, &mut end)?;
+                if !missing[0] {
                     continue;
+                }
+                state = self.state.lock().unwrap();
+            }
+            if wants_frame {
+                drop(state);
+                let data = match source.next(Kind::Picture)? {
+                    Got::Sample(data) => data,
+                    Got::End => {
+                        frames_ended = true;
+                        continue;
+                    }
+                    Got::Wait => {
+                        missing[1] = true;
+                        self.wait_for_pieces(
+                            missing,
+                            pictures_until,
+                            &frames,
+                            &mut stalled,
+                            &mut target,
+                        );
+                        continue;
+                    }
                 };
-                // SAFETY: a plain question.
-                let length = unsafe { sample.GetSampleDuration() }.unwrap_or(0) as f64 / 1e7;
+                let (time, length) = (data.time(), data.length());
                 end = end.max(time + length);
+                pictures_until = time + length;
                 if time + length <= target && target > 0.0 {
                     continue;
                 }
-                let Some(picture) = source.picture else {
+                // Too slow for this film: decode it all, but draw only some of it.
+                if runs
+                    && time + length < now - 0.05
+                    && shown.elapsed() < Duration::from_millis(200)
+                {
+                    self.dropped();
                     continue;
-                };
-                let (width, height, pixels) =
-                    with_data(&sample, |data| Ok(pixels_of(data, picture)))?
-                        .ok_or(Error::from(MF_E_INVALID_STREAM_DATA))?;
+                }
+                let picture = source.picture()?;
+                if film_size != (picture.width, picture.height) {
+                    film_size = (picture.width, picture.height);
+                    half =
+                        self.film.get().is_some() && is_twice_the_screen(film_size.0, film_size.1);
+                    if let Some(film) = self.film.get() {
+                        film.see(|seen| seen.size = film_size);
+                    }
+                }
+                let (width, height, pixels) = data
+                    .read(|data, place| Ok(pixels_of(data, picture.at(place), half)))?
+                    .ok_or(Error::from(MF_E_INVALID_STREAM_DATA))?;
                 let pixels = Arc::new(Pixels(Arc::new(pixels)));
                 if let Some(frame) = VideoFrame::new(width as i32, height as i32, pixels) {
                     frames.push_back((time, frame));
                 }
+            } else if missing[0] {
+                drop(state);
+                self.wait_for_pieces(missing, pictures_until, &frames, &mut stalled, &mut target);
             } else if runs {
                 drop(state);
                 let next = frames.front().map_or(0.005, |(time, _)| time - now);
@@ -1078,28 +1317,104 @@ impl Shared {
         }
     }
 
-    fn read_sound(&self, source: &mut Source, target: f64, end: &mut f64) -> Result<()> {
-        let Some((time, sample)) = source.next(SOUND)? else {
-            self.state.lock().unwrap().sound_ended = true;
-            return Ok(());
+    /// Until the page brought the start of each of its tracks. `None` if the player was stopped.
+    fn wait_for_start(self: &Arc<Self>, film: &Arc<Film>) -> Option<Pieces> {
+        let me = Arc::downgrade(self);
+        film.watch(Some(Box::new(move || {
+            if let Some(me) = me.upgrade() {
+                // With the lock, so that the player cannot miss it between looking and waiting.
+                let _state = me.state.lock().unwrap();
+                me.changed.notify_all();
+            }
+        })));
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if state.stopped {
+                return None;
+            }
+            if let Some(formats) = film.formats() {
+                return Some(Pieces::new(film.clone(), formats));
+            }
+            state = self.changed.wait(state).unwrap();
+        }
+    }
+
+    /// Nothing more to decode at the moment. Stops the clock when what is there is over.
+    fn wait_for_pieces(
+        &self,
+        missing: [bool; 2],
+        pictures_until: f64,
+        frames: &VecDeque<(f64, VideoFrame)>,
+        stalled: &mut bool,
+        target: &mut f64,
+    ) {
+        let mut state = self.state.lock().unwrap();
+        let now = state.clock();
+        // At another speed the last bit cannot be used until more comes.
+        let least = if state.rate == 1.0 { 1 } else { LEAST };
+        let silent = missing[0] && state.sound.len() < least;
+        let still = missing[1] && frames.is_empty() && now >= pictures_until;
+        if state.runs() && (silent || still) {
+            state.change(|state| state.ready = false);
+            *target = state.base;
+            *stalled = true;
+            drop(state);
+            self.tell(PlayerEvent::StateChanged(PlaybackState::Buffering));
+            return;
+        }
+        let mut pause = Duration::from_millis(if state.runs() { 5 } else { 500 });
+        if let (true, Some((time, _))) = (state.runs(), frames.front()) {
+            pause = pause.min(Duration::from_secs_f64((time - now).clamp(0.0, 1.0)));
+        }
+        drop(self.changed.wait_timeout(state, pause).unwrap());
+    }
+
+    /// False when the page has not brought it yet.
+    fn read_sound(&self, source: &mut Source, target: f64, end: &mut f64) -> Result<bool> {
+        let sample = match source.next(Kind::Sound)? {
+            Got::Sample(sample) => sample,
+            Got::Wait => return Ok(false),
+            Got::End => {
+                self.state.lock().unwrap().sound_ended = true;
+                return Ok(true);
+            }
         };
-        with_data(&sample, |data| {
+        let channels = source.channels()?;
+        let time = sample.time();
+        sample.read(|data, _| {
             let mut state = self.state.lock().unwrap();
             // Another place is wanted by now.
             if state.seek.is_some() {
-                return Ok(());
+                return Ok(true);
             }
             if state.sound.is_empty() {
                 state.sound_at = time;
             }
-            state.sound.extend(samples_of(data));
-            *end = end.max(time + (data.len() / FRAME) as f64 / f64::from(RATE));
+            let (channels, mask) = channels;
+            let samples = data
+                .as_chunks()
+                .0
+                .iter()
+                .map(|sample| f32::from_le_bytes(*sample));
+            let samples: Vec<f32> = samples.collect();
+            let frames = samples.chunks_exact(channels.max(1) as usize);
+            *end = end.max(time + frames.len() as f64 / f64::from(RATE));
+            state.sound.extend(frames.map(|frame| spread(frame, mask)));
             state.skip_sound_to(target);
-            Ok(())
+            Ok(true)
         })
     }
 
+    fn dropped(&self) {
+        if let Some(film) = self.film.get() {
+            film.see(|seen| seen.dropped += 1);
+        }
+    }
+
     fn show(&self, frame: VideoFrame) {
+        if let Some(film) = self.film.get() {
+            film.see(|seen| seen.shown += 1);
+        }
         if let Some(renderer) = &self.renderer {
             renderer.lock().unwrap().render(frame);
         }
@@ -1120,6 +1435,7 @@ impl FilePlayer {
     ) -> Self {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
         let shared = Arc::new(Shared {
+            film: OnceLock::new(),
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             context,
             download: Download {
@@ -1139,7 +1455,7 @@ impl FilePlayer {
                 ready: false,
                 sound: VecDeque::new(),
                 sound_at: 0.0,
-                step: 0.0,
+                stretcher: Stretcher::default(),
                 sound_ended: false,
                 delay: 0.0,
                 base: 0.0,
@@ -1318,8 +1634,15 @@ impl Player for FilePlayer {
             .collect()
     }
 
-    fn set_stream(&self, _: &MediaStreamId, _: bool) -> Done {
-        Err(PlayerError::SetStreamFailed)
+    /// The page brings the film itself, piece by piece.
+    fn set_stream(&self, id: &MediaStreamId, _: bool) -> Done {
+        let film = aegis_pieces::find(id.id().as_u128()).ok_or(PlayerError::SetStreamFailed)?;
+        let _ = self.shared.film.set(film);
+        self.started.get_or_init(|| {
+            let shared = self.shared.clone();
+            std::thread::spawn(move || shared.run());
+        });
+        Ok(())
     }
 
     fn render_use_gl(&self) -> bool {
@@ -1375,8 +1698,8 @@ fn wake_speakers() {
     WAKE.notify_all();
 }
 
-fn mix(frames: usize, delay: f64) -> Option<Vec<[f32; 2]>> {
-    let mut out = vec![[0.0; 2]; frames];
+fn mix(frames: usize, delay: f64) -> Option<Vec<Frame>> {
+    let mut out = vec![SILENCE; frames];
     let players: Vec<_> = PLAYERS
         .lock()
         .unwrap()
@@ -1392,6 +1715,8 @@ fn mix(frames: usize, delay: f64) -> Option<Vec<[f32; 2]>> {
 
 /// The page's side of `speaker::serve`.
 fn speak(mut asks: impl Read, mut sound: impl Write) -> io::Result<()> {
+    hurry();
+    let mut limiter = Limiter::new();
     let is_heard = |player: &Weak<Shared>| {
         player.upgrade().is_some_and(|player| {
             let state = player.state.lock().unwrap();
@@ -1407,9 +1732,9 @@ fn speak(mut asks: impl Read, mut sound: impl Write) -> io::Result<()> {
         sound.write_all(&[1])?;
         let mut quiet = 0;
         loop {
-            let mut ask = [[0; 4]; 2];
+            let mut ask = [[0; 4]; 3];
             asks.read_exact(ask.as_flattened_mut())?;
-            let [frames, waiting] = ask.map(u32::from_le_bytes);
+            let [frames, waiting, channels] = ask.map(u32::from_le_bytes);
             let mixed = mix(frames as usize, f64::from(waiting) / f64::from(RATE));
             // Short pauses do not close the speakers.
             quiet = if mixed.is_some() { 0 } else { quiet + frames };
@@ -1417,10 +1742,13 @@ fn speak(mut asks: impl Read, mut sound: impl Write) -> io::Result<()> {
                 sound.write_all(&[0])?;
                 break;
             }
-            let mut answer = vec![1];
-            for frame in mixed.unwrap_or_else(|| vec![[0.0; 2]; frames as usize]) {
-                answer.extend(frame.into_iter().flat_map(f32::to_le_bytes));
+            let mut samples = Vec::new();
+            for frame in mixed.unwrap_or_else(|| vec![SILENCE; frames as usize]) {
+                fold(&frame, channels as usize, &mut samples);
             }
+            limiter.apply(&mut samples, channels.max(1) as usize);
+            let mut answer = vec![1];
+            answer.extend(samples.into_iter().flat_map(f32::to_le_bytes));
             sound.write_all(&answer)?;
         }
     }
@@ -1446,7 +1774,10 @@ mod tests {
 
     impl VideoFrameRenderer for Screen {
         fn render(&mut self, frame: VideoFrame) {
-            assert_eq!((frame.get_width(), frame.get_height()), (64, 64));
+            assert!(matches!(
+                (frame.get_width(), frame.get_height()),
+                (64, 64) | (320, 240)
+            ));
             self.0.lock().unwrap().push(frame.get_data()[..4].to_vec());
         }
     }
@@ -1501,7 +1832,7 @@ mod tests {
         let started = Instant::now();
         while !ended {
             assert!(started.elapsed() < Duration::from_secs(30));
-            let mut out = [[0.0; 2]; 480];
+            let mut out = [SILENCE; 480];
             let taken = {
                 let mut state = player.state();
                 let before = state.sound_at;
@@ -1544,6 +1875,308 @@ mod tests {
         wait(&events, |event| {
             matches!(event, PlayerEvent::EndOfStream).then_some(())
         });
+    }
+
+    /// Four seconds each. The top of the picture is brighter in each second: 40, 55, 70, 85.
+    const PICTURES: &[u8] = include_bytes!("../tests/media/pieces-h264.mp4");
+    const PICTURES_VP9: &[u8] = include_bytes!("../tests/media/pieces-vp9.webm");
+    const PICTURES_AV1: &[u8] = include_bytes!("../tests/media/pieces-av1.mp4");
+    const TONE: &[u8] = include_bytes!("../tests/media/pieces-aac.mp4");
+
+    /// The start of a film, and its pieces of about one second each.
+    fn cut(data: &[u8]) -> Vec<&[u8]> {
+        let is_piece = |n: &usize| &data[*n..n + 4] == b"moof";
+        let places = (4..data.len() - 4).filter(is_piece).map(|n| n - 4);
+        let places: Vec<usize> = [0].into_iter().chain(places).chain([data.len()]).collect();
+        places.windows(2).map(|w| &data[w[0]..w[1]]).collect()
+    }
+
+    fn as_it_is() -> aegis_pieces::Placing {
+        aegis_pieces::Placing {
+            offset: 0,
+            window: 0..i64::MAX,
+            in_a_row: false,
+        }
+    }
+
+    /// Which second of the test film a picture is from.
+    fn second_of(pixel: &[u8]) -> usize {
+        let light = |second: i32| ((40 + 15 * second - 16) * 255 / 219) as u8;
+        (0..4)
+            .find(|n| pixel[..3].iter().all(|p| p.abs_diff(light(*n as i32)) < 8))
+            .unwrap_or_else(|| panic!("{pixel:?}"))
+    }
+
+    #[test]
+    fn a_film_in_pieces_plays_waits_and_jumps() {
+        let (callback, events) = events();
+        let screen = Screen::default();
+        let renderer = Arc::new(Mutex::new(screen.clone()));
+        let player = FilePlayer::new(ClientContextId::build(1, 1), callback, Some(renderer));
+        let id = MediaStreamId::new();
+        assert!(
+            player.set_stream(&id, true).is_err(),
+            "nobody brings this one"
+        );
+        let film = Film::new(id.id().as_u128());
+        player.set_stream(&id, true).unwrap();
+        let (picture, sound) = (
+            film.add_buffer(aegis_pieces::Container::Mp4),
+            film.add_buffer(aegis_pieces::Container::Mp4),
+        );
+        let (pictures, tones) = (cut(PICTURES), cut(TONE));
+        let bring = |buffer, data: &[u8]| film.add(buffer, data, &mut as_it_is()).unwrap();
+        for part in &pictures[..3] {
+            bring(picture, part);
+        }
+        for part in &tones[..3] {
+            bring(sound, part);
+        }
+        let about = wait(&events, |event| match event {
+            PlayerEvent::MetadataUpdated(about) => Some(about),
+            _ => None,
+        });
+        assert_eq!((about.width, about.height), (320, 240));
+        assert_eq!((about.video_tracks.len(), about.audio_tracks.len()), (1, 1));
+        let paused =
+            |event| matches!(event, PlayerEvent::StateChanged(PlaybackState::Paused)).then_some(());
+        wait(&events, paused);
+        player.play().unwrap();
+
+        // The speakers, but faster, until the film stops by itself.
+        let listen = |until: &dyn Fn(PlayerEvent) -> bool| {
+            let (mut heard, started) = (Vec::new(), Instant::now());
+            loop {
+                assert!(started.elapsed() < Duration::from_secs(20));
+                let mut out = [SILENCE; 480];
+                let before = player.state().sound_at;
+                player.state().mix(&mut out, 0.0);
+                let taken = (player.state().sound_at - before) * f64::from(RATE);
+                heard.extend(
+                    out.iter()
+                        .take(taken.round().max(0.0) as usize)
+                        .map(|f| f[0]),
+                );
+                std::thread::sleep(Duration::from_millis(3));
+                if events.try_iter().any(until) {
+                    return heard;
+                }
+            }
+        };
+        let mut heard =
+            listen(&|e| matches!(e, PlayerEvent::StateChanged(PlaybackState::Buffering)));
+        let at = player.state().base;
+        assert!((1.6..2.1).contains(&at), "it stopped at {at}");
+        let seconds = |from: usize| -> Vec<usize> {
+            let shown = screen.0.lock().unwrap();
+            let mut all: Vec<_> = shown[from..].iter().map(|p| second_of(p)).collect();
+            all.dedup();
+            all
+        };
+        assert_eq!(seconds(0), [0, 1]);
+        assert!(
+            events.recv_timeout(Duration::from_millis(100)).is_err(),
+            "it must wait"
+        );
+
+        // The rest comes, and it goes on by itself up to the end.
+        for part in &pictures[3..] {
+            bring(picture, part);
+        }
+        for part in &tones[3..] {
+            bring(sound, part);
+        }
+        film.set_ended(true);
+        heard.extend(listen(&|e| matches!(e, PlayerEvent::EndOfStream)));
+        assert_eq!(seconds(0), [0, 1, 2, 3]);
+        assert!(
+            (3.8..4.2).contains(&(heard.len() as f64 / f64::from(RATE))),
+            "{}",
+            heard.len()
+        );
+        let waves = heard
+            .windows(2)
+            .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+            .count();
+        assert!((425..450).contains(&(waves / 4)), "{waves} waves");
+
+        // Back, and to a place that is not there yet.
+        let shown = screen.0.lock().unwrap().len();
+        player.pause().unwrap();
+        player.seek(1.5).unwrap();
+        let sought = |event| match event {
+            PlayerEvent::SeekDone(at) => Some(at),
+            _ => None,
+        };
+        assert_eq!(wait(&events, sought), 1.5);
+        assert_eq!(seconds(shown), [1]);
+        film.remove(picture, 0..i64::MAX);
+        film.set_ended(false);
+        player.seek(2.5).unwrap();
+        assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+        bring(picture, pictures[3]);
+        assert_eq!(wait(&events, sought), 2.5);
+        assert_eq!(second_of(screen.0.lock().unwrap().last().unwrap()), 2);
+        player.stop().unwrap();
+    }
+
+    /// Only where Windows has these decoders, which it gets from its store.
+    #[test]
+    fn films_of_other_kinds_are_decoded() {
+        for (name, format, container, data) in [
+            (
+                "H.264",
+                MFVideoFormat_H264,
+                aegis_pieces::Container::Mp4,
+                PICTURES,
+            ),
+            (
+                "VP9",
+                MFVideoFormat_VP90,
+                aegis_pieces::Container::WebM,
+                PICTURES_VP9,
+            ),
+            (
+                "AV1",
+                MFVideoFormat_AV1,
+                aegis_pieces::Container::Mp4,
+                PICTURES_AV1,
+            ),
+        ] {
+            assert!(windows_can_play());
+            if !has_decoder(MFMediaType_Video, format) {
+                assert_ne!(name, "H.264");
+                println!("{name}: not on this computer");
+                continue;
+            }
+            let film = Film::new(MediaStreamId::new().id().as_u128());
+            let buffer = film.add_buffer(container);
+            film.add(buffer, data, &mut as_it_is()).unwrap();
+            film.set_ended(true);
+            let mut pieces = Pieces::new(film.clone(), film.formats().unwrap());
+            let mut times = Vec::new();
+            while let Got::Sample(sample) = pieces.next(Kind::Picture).unwrap() {
+                let time = sample.time();
+                let picture = pieces.look().unwrap();
+                let (width, height, pixels) = sample
+                    .read(|data, place| Ok(pixels_of(data, picture.at(place), false)))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!((width, height), (320, 240), "{name}");
+                assert_eq!(
+                    second_of(&pixels),
+                    (time + 0.001) as usize,
+                    "{name} at {time}"
+                );
+                times.push(time);
+            }
+            assert_eq!(times.len(), 120, "{name}");
+            assert!(times.windows(2).all(|t| t[0] < t[1]), "{name}");
+        }
+        // Ten seconds, stored in another order than they are shown.
+        let film = Film::new(MediaStreamId::new().id().as_u128());
+        let buffer = film.add_buffer(aegis_pieces::Container::Mp4);
+        let data = include_bytes!("../tests/media/pieces-order.mp4");
+        film.add(buffer, data, &mut as_it_is()).unwrap();
+        film.set_ended(true);
+        let mut pieces = Pieces::new(film.clone(), film.formats().unwrap());
+        let mut times = Vec::new();
+        while let Got::Sample(sample) = pieces.next(Kind::Picture).unwrap() {
+            let time = sample.time();
+            times.push(time);
+        }
+        assert_eq!(times.len(), 300);
+        assert!(times.windows(2).all(|t| t[0] < t[1]), "{times:?}");
+    }
+
+    /// A film for six speakers, each with its own tone.
+    #[test]
+    fn surround_sound_comes_from_the_right_speakers() {
+        assert!(windows_can_play());
+        let film = Film::new(MediaStreamId::new().id().as_u128());
+        let buffer = film.add_buffer(aegis_pieces::Container::Mp4);
+        let data = include_bytes!("../tests/media/pieces-surround.mp4");
+        film.add(buffer, data, &mut as_it_is()).unwrap();
+        film.set_ended(true);
+        let mut pieces = Pieces::new(film.clone(), film.formats().unwrap());
+        let mut heard = Vec::new();
+        while let Got::Sample(sample) = pieces.next(Kind::Sound).unwrap() {
+            let (channels, mask) = pieces.channels().unwrap();
+            assert_eq!(channels, 6);
+            let read = |data: &[u8], _| {
+                let samples = data.as_chunks().0.iter().map(|s| f32::from_le_bytes(*s));
+                let samples: Vec<f32> = samples.collect();
+                let frames = samples.as_chunks::<6>().0.iter();
+                heard.extend(frames.map(|frame| spread(frame, mask)));
+                Ok(())
+            };
+            sample.read(read).unwrap();
+        }
+        // The first and the last moment have the start and the end of the tones.
+        let second = &heard[4800..][..RATE as usize / 2];
+        let tones: [f64; ALL] = std::array::from_fn(|place| {
+            let waves = second
+                .windows(2)
+                .filter(|w| w[0][place] < 0.0 && w[1][place] >= 0.0);
+            waves.count() as f64 * 2.0
+        });
+        let right = [440.0, 660.0, 880.0, 55.0, 0.0, 0.0, 1320.0, 1540.0];
+        for (tone, right) in tones.iter().zip(right) {
+            assert!((tone - right).abs() <= 4.0, "{tones:?}");
+        }
+    }
+
+    /// How long one picture takes. Run it by hand, with a film in pieces:
+    /// `AEGIS_FILM=<file> cargo test --release --lib -- measure_a_film --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a film"]
+    fn measure_a_film() {
+        assert!(windows_can_play());
+        let path = std::env::var("AEGIS_FILM").unwrap();
+        let container = if path.ends_with("webm") {
+            aegis_pieces::Container::WebM
+        } else {
+            aegis_pieces::Container::Mp4
+        };
+        let film = Film::new(MediaStreamId::new().id().as_u128());
+        let buffer = film.add_buffer(container);
+        let data = std::fs::read(&path).unwrap();
+        film.add(buffer, &data, &mut as_it_is()).unwrap();
+        film.set_ended(true);
+        let mut pieces = Pieces::new(film.clone(), film.formats().unwrap());
+        let (mut decode, mut paint, mut worst) = (Vec::new(), Vec::new(), 0.0f64);
+        let mut fetch = Vec::new();
+        loop {
+            let start = Instant::now();
+            let Got::Sample(sample) = pieces.next(Kind::Picture).unwrap() else {
+                break;
+            };
+            let decoded = start.elapsed().as_secs_f64() * 1e3;
+            let picture = pieces.look().unwrap();
+            let start = Instant::now();
+            sample
+                .read(|data, place| {
+                    let picture = picture.at(place);
+                    fetch.push(start.elapsed().as_secs_f64() * 1e3);
+                    Ok(pixels_of(
+                        data,
+                        picture,
+                        is_twice_the_screen(picture.width, picture.height),
+                    ))
+                })
+                .unwrap();
+            decode.push(decoded);
+            paint.push(start.elapsed().as_secs_f64() * 1e3);
+            worst = worst.max(decoded);
+        }
+        let mean = |all: &[f64]| all.iter().sum::<f64>() / all.len() as f64;
+        println!(
+            "MEASURED {path}: {} pictures, decoding {:.1} ms (worst {worst:.1}), getting it {:.1} ms, all with colors {:.1} ms",
+            decode.len(),
+            mean(&decode),
+            mean(&fetch),
+            mean(&paint)
+        );
     }
 
     #[test]
@@ -1643,7 +2276,7 @@ mod tests {
             colors: Colors::new(None, Some(1), 2),
         };
         let shown = |turn| {
-            let (_, _, pixels) = pixels_of(&data, Picture { turn, ..picture }).unwrap();
+            let (_, _, pixels) = pixels_of(&data, Picture { turn, ..picture }, false).unwrap();
             assert!(pixels.iter().skip(3).step_by(4).all(|alpha| *alpha == 255));
             pixels.iter().step_by(4).copied().collect::<Vec<_>>()
         };
@@ -1657,9 +2290,25 @@ mod tests {
             top: 1,
             ..picture
         };
-        let (width, height, pixels) = pixels_of(&data, Picture { turn: 90, ..wide }).unwrap();
+        let (width, height, pixels) =
+            pixels_of(&data, Picture { turn: 90, ..wide }, false).unwrap();
         assert_eq!((width, height), (1, 3));
         assert_eq!([pixels[0], pixels[4], pixels[8]], [3, 4, 9]);
+        // Half the size: four pixels become one, and a color that two of them share stays.
+        let data = [10, 20, 0, 0, 30, 41, 0, 200, 128, 128, 128, 255];
+        let (width, height, pixels) = pixels_of(
+            &data,
+            Picture {
+                width: 4,
+                ..picture
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!((width, height, pixels.len()), (2, 1, 8));
+        assert_eq!(pixels[..4], [25, 25, 25, 255]);
+        assert!(pixels[6] > 200 && pixels[4] == 50, "{pixels:?}");
+        assert!(!is_twice_the_screen(64, 64) && is_twice_the_screen(100_000, 100_000));
         // Sizes that do not fit the data.
         for (width, height, stride) in [(2, 3, 4), (5, 2, 4), (2, 2, 6), (2, 2, u32::MAX)] {
             let wrong = Picture {
@@ -1668,7 +2317,7 @@ mod tests {
                 stride,
                 ..picture
             };
-            assert!(pixels_of(&data, wrong).is_none());
+            assert!(pixels_of(&data, wrong, false).is_none());
         }
     }
 
@@ -1694,7 +2343,7 @@ mod tests {
             };
             let [y, u, v] = red;
             let data = [y, y, white, white, y, y, white, white, u, v, 128, 128];
-            let (_, _, pixels) = pixels_of(&data, picture).unwrap();
+            let (_, _, pixels) = pixels_of(&data, picture, false).unwrap();
             for (at, wanted) in [(0, [0, 0, 255]), (8, [255; 3])] {
                 for (is, wanted) in pixels[at..at + 3].iter().zip(wanted) {
                     assert!(is.abs_diff(wanted) <= 2, "{matrix:?} {range:?}: {pixels:?}");

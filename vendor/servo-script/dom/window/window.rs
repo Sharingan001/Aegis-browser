@@ -169,6 +169,7 @@ use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::idbfactory::IDBFactory;
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::location::Location;
+use crate::dom::media::mediasource::MediaSource;
 use crate::dom::medialist::MediaList;
 use crate::dom::mediaquerylist::{MediaQueryList, MediaQueryListMatchState};
 use crate::dom::mediaquerylistevent::MediaQueryListEvent;
@@ -395,6 +396,8 @@ pub(crate) struct Window {
 
     /// All the MediaQueryLists we need to update
     media_query_lists: DOMTracker<MediaQueryList>,
+    /// Aegis patch 19: those that have an address.
+    media_sources: DomRefCell<Vec<Dom<MediaSource>>>,
 
     #[cfg(feature = "bluetooth")]
     test_runner: MutNullableDom<TestRunner>,
@@ -525,6 +528,27 @@ pub(crate) struct Window {
 }
 
 impl Window {
+    /// Aegis patch 19 (D-058).
+    pub(crate) fn add_media_source(&self, source: &MediaSource) {
+        let mut sources = self.media_sources.borrow_mut();
+        if !sources.iter().any(|other| &**other == source) {
+            sources.push(Dom::from_ref(source));
+        }
+    }
+
+    pub(crate) fn media_source(&self, url: &ServoUrl) -> Option<DomRoot<MediaSource>> {
+        let sources = self.media_sources.borrow();
+        let source = sources.iter().find(|source| source.is_at(url));
+        source.map(|source| DomRoot::from_ref(&**source))
+    }
+
+    pub(crate) fn remove_media_source(&self, url: &ServoUrl) -> bool {
+        let mut sources = self.media_sources.borrow_mut();
+        let before = sources.len();
+        sources.retain(|source| !source.is_at(url));
+        sources.len() < before
+    }
+
     pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
         Weak::upgrade(&self.weak_script_thread)
             .expect("Weak reference should always be upgradable when a ScriptThread is running")
@@ -4307,6 +4331,7 @@ impl Window {
             devtools_markers: Default::default(),
             error_reporter,
             media_query_lists: DOMTracker::new(),
+            media_sources: Default::default(),
             #[cfg(feature = "bluetooth")]
             test_runner: Default::default(),
             #[cfg(feature = "webgl")]

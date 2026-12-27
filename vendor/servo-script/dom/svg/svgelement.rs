@@ -34,7 +34,7 @@ use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::virtualmethods::VirtualMethods;
-use crate::dom::node::{Node, NodeTraits};
+use crate::dom::node::{ChildrenMutation, Node, NodeTraits};
 use crate::dom::svg::svgcircleelement::SVGCircleElement;
 use crate::dom::svg::svgellipseelement::SVGEllipseElement;
 use crate::dom::svg::svgimageelement::SVGImageElement;
@@ -90,6 +90,16 @@ impl SVGElement {
     fn as_element(&self) -> &Element {
         self.upcast::<Element>()
     }
+
+    /// Aegis patch 20: a drawing is kept as one picture, which only changes of the `<svg>` itself
+    /// renewed. A play button whose shape a script changes stayed a play button.
+    fn redraw_ancestors(&self, cx: &JSContext) {
+        for node in self.upcast::<Node>().ancestors() {
+            if let Some(svg) = node.downcast::<SVGSVGElement>() {
+                svg.contents_changed(cx.no_gc());
+            }
+        }
+    }
 }
 
 impl VirtualMethods for SVGElement {
@@ -118,6 +128,12 @@ impl VirtualMethods for SVGElement {
                 },
             }
         }
+        self.redraw_ancestors(cx);
+    }
+
+    fn children_changed(&self, cx: &mut JSContext, mutation: &ChildrenMutation) {
+        self.super_type().unwrap().children_changed(cx, mutation);
+        self.redraw_ancestors(cx);
     }
 
     fn attribute_affects_presentational_hints(&self, attr: AttrRef<'_>) -> bool {

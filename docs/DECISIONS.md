@@ -1439,3 +1439,76 @@ picture after 4 to 130 milliseconds. It holds back up to 35 pictures, so the pla
 
 **Not tested:** a picture of YouTube on the screen, live streams, 1080p at 60 pictures in a second, Twitch and other sites, and signing in.
 YouTube can change what it sends at any time.
+
+## D-058 - 2026-12-27 - Films in pieces: YouTube up to 4K, and better sound
+
+**Asked by the owner:** films up to 4K instead of 360p, clear sound, and Dolby Atmos.
+
+**The way of a film:** a script hands over pieces. `vendor/aegis-pieces`, our own library without dependencies, takes the single
+pictures and parts of sound out and checks every size. `src/decoder.rs` gives them to Windows, `src/media.rs` keeps the time, and
+`src/speaker.rs` plays. All but the last run in the sandbox of the page. **Patch 19** (`vendor/servo-script`, and the new changed copy
+`vendor/servo-script-bindings`) adds `MediaSource`, `SourceBuffer`, `SourceBufferList` and `getVideoPlaybackQuality`.
+
+**Which kinds:** a page hears yes only if Windows can open the decoder. Always H.264 and AAC. VP9 and AV1 come from Microsoft's store
+and are on most computers, but Windows does not list them inside the sandbox. So the starter process looks up their two
+files, and the page opens them by path. Sandboxed programs may read these files anyway; the sandbox has no new right.
+Refused: more than 4096 x 2304, more than 60 pictures a second, HDR, copy protection, Opus.
+
+**Speed**, on the owner's computer, for one picture of a film in 4K with 60 a second, where 16.7 ms are allowed:
+
+| Kind | First try | Now | What helped |
+|---|---|---|---|
+| VP9 | 52 ms | 10 ms | The graphics card decodes, and copies two pictures ahead instead of being waited for |
+| AV1 | 14 ms | 13 ms | Six threads for the colors |
+| H.264, 1080p | 4.6 ms | 5.5 ms | Nothing needed |
+
+A film at least twice as large as the screen is brought to half its size, which a screen cannot show better. If the card fails, the
+processor goes on. If it is too slow, pictures are left out and the sound goes on; the page is told how many.
+On YouTube, Big Buck Bunny in 1080p60, 1440p60 and 2160p60 showed all of about 370 pictures in six seconds each, in front and
+minimized. Before the change for the card, 2160p60 left out 883 of 1,494.
+
+**Sound:** every film is brought to the places of 7.1 speakers, and then to what Windows says it has: 8, 6 or 2. Together too loud
+sounds become quieter for a moment instead of being cut off, which crackled. At another speed the pitch stays.
+
+**No Dolby Atmos.** It is a closed format and a protected name, and needs a license. What Aegis does: AC-3 and E-AC-3 go to the decoder
+of Windows if it is there, and surround sound goes to Windows, where the user's own spatial sound (Windows Sonic, or an app they
+bought) can work on it. The separate objects of Atmos are lost. Windows could hand them out (`ISpatialAudioClient`), but there was
+no file to test with, so it is not built.
+
+**Patch 20** (`vendor/servo-script`): the engine keeps an SVG drawing as one picture, and renewed it only when the `<svg>` itself
+changed. YouTube's play button stayed a play button while the film ran. Now every change inside renews it. This was wrong on all sites.
+
+**Why it was jerky.** The decoder was fast enough, but the window drew only 31 pictures a second:
+
+- **Patch 22** (`vendor/surfman`, a new changed copy; one word): to ask the driver what it can do, `surfman` opened a window
+  that was visible for a moment. NVIDIA's driver then treats every later window of the program as a second one, and lets it
+  draw 30 times a second if its setting "Idle Application Max FPS Limit" is on. A trial program showed the same with any
+  second visible window, eight times out of eight, but also once in six runs with a hidden one, for a reason that is still
+  open. Now the window stays hidden, and Aegis drew 60 of 60 pictures in every run since. Not the cause, each tested: window style, colors, Direct3D, name of the program,
+  raw input, timers, waiting for the screen. The driver's settings were only read, never changed.
+- **Patch 21** (`vendor/servo-script`): each picture made the engine lay out the page again. Now it goes straight to the screen.
+  And the page waits until the window took the picture before. Without that, a window that is too slow keeps them all: with
+  undiminished pictures in 4K, 15 GB and a freeze of 13 seconds. Now 1.4 GB, and pictures are left out instead.
+
+**Full screen** had three faults:
+
+- With `backdrop-filter` (on since D-051) the engine did not draw a strip at the edges, where YouTube has its buttons. It is off
+  again, so blurred backgrounds are plain.
+- From a maximized window, the window library left the height of the taskbar empty. Aegis now ends "maximized" first and
+  brings it back after, as Chromium does.
+- A window exactly as large as the screen gets the screen for itself from some drivers. Pictures of the screen are black then,
+  and so is everything that Windows shows above it. The window is one row higher now, as in Godot.
+
+**Computers without a strong graphics card:** a page hears no to VP9 above 1080p60 if no card decodes it, and to AV1 above
+1080p60 with fewer than eight processors. YouTube then offers less. With the card switched off in a trial copy, films in AV1
+used 2.1 of 20 processors in 1080p60, 2.6 in 1440p60 and 4.0 in 4K60, and left out no picture.
+**Without any driver for the card, Aegis does not start.** It says so now, and where to get the driver. Drawing without
+one needs ANGLE in the release, as in the tests on GitHub. That changes how everybody's window is drawn, so the owner decides.
+
+**Tests:** `films_in_pieces_play`, `pages_have_what_sites_expect`, the unit tests of `media`, `decoder`, `sound` and `speaker`, and those of
+`aegis-pieces`. By hand in the window: YouTube plays, jumps, goes to full screen and to the next film.
+
+**Not tested:** speakers with more than two channels, Dolby Digital, live streams, Twitch, signing in, a computer that
+really has no graphics card or driver, AMD and Intel cards alone, a real 4K screen, computers without the two decoders of the
+store. In a trial that never halved the pictures, as on a 4K screen, 4K reached 36 pictures a second: enough for films
+with 30, not for 60. For more, they would have to stay in the graphics card on their way to the window.

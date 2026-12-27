@@ -60,6 +60,11 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+/// Whether this computer has the decoders for VP9 and AV1 of the store of Windows.
+pub fn has_store_decoders() -> [bool; 2] {
+    crate::decoder::files_from_store().map(|file| !file.is_empty())
+}
+
 /// Does the work, if the engine started this process for pages. Call it first in `main`.
 pub fn page_process(run_pages: fn(String)) -> Option<ExitCode> {
     let mut arguments = std::env::args().skip(1);
@@ -77,6 +82,8 @@ pub fn page_process(run_pages: fn(String)) -> Option<ExitCode> {
                 // SAFETY: `start` made these two for this process, and nothing else uses them.
                 let [asks, sound] =
                     [asks, sound].map(|p| unsafe { File::from_raw_handle(p as HANDLE) });
+                let mut file = || arguments.next().unwrap_or_default();
+                let _ = crate::decoder::STORE.set([file(), file()]);
                 crate::media::install(asks, sound);
                 run_pages(token);
                 Ok(0)
@@ -244,8 +251,9 @@ fn start(id: &str) -> io::Result<u32> {
     let program = std::env::current_exe()?;
     let ([page_asks, asks], [sound, page_sound]) = (pipe(0)?, pipe(1)?);
     let for_page = [page_asks.as_raw_handle(), page_sound.as_raw_handle()];
+    let [vp9, av1] = crate::decoder::files_from_store();
     let mut command = wide(format!(
-        "\"{}\" --sandboxed-pages {id} {} {}",
+        "\"{}\" --sandboxed-pages {id} {} {} \"{vp9}\" \"{av1}\"",
         program.display(),
         for_page[0] as usize,
         for_page[1] as usize

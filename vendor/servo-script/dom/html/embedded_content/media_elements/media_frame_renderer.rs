@@ -82,6 +82,9 @@ pub(crate) struct MediaFrameRenderer {
     current_frame_holder: Option<FrameHolder>,
     /// <https://html.spec.whatwg.org/multipage/#poster-frame>
     poster_frame: Option<MediaFrame>,
+    /// Aegis patch 21: what the page was last laid out with. While that is the current frame,
+    /// new pictures go to the screen without laying out the page again for each.
+    shown: Option<ImageKey>,
 }
 
 impl MediaFrameRenderer {
@@ -101,7 +104,16 @@ impl MediaFrameRenderer {
             very_old_frame: None,
             current_frame_holder: None,
             poster_frame: None,
+            shown: None,
         }
+    }
+
+    pub(crate) fn set_shown(&mut self, frame: Option<MediaFrame>) {
+        self.shown = frame.map(|frame| frame.image_key);
+    }
+
+    pub(crate) fn is_shown(&self) -> bool {
+        self.shown.is_some() && self.shown == self.current_frame.map(|frame| frame.image_key)
     }
 
     pub(crate) fn current_frame(&self) -> Option<MediaFrame> {
@@ -227,6 +239,11 @@ impl VideoFrameRenderer for MediaFrameRenderer {
         {
             return;
         }
+
+        // Aegis patch 21: the answer comes after the picture before this one was taken. Without
+        // waiting for it, a slow computer gets more pictures than it can draw, and keeps them
+        // all: 15 GB after some seconds in 4K.
+        let _ = self.paint_api.generate_image_key_blocking(self.webview_id);
 
         let mut updates = smallvec::smallvec![];
 
@@ -364,5 +381,8 @@ impl VideoFrameRenderer for MediaFrameRenderer {
         }
         self.paint_api
             .update_images(self.webview_id.into(), updates);
+        if self.is_shown() {
+            self.paint_api.generate_frame(vec![self.webview_id.into()]);
+        }
     }
 }

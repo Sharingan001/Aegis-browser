@@ -17,7 +17,7 @@ in a Windows sandbox, but nobody outside the project has reviewed it.
 
 ## Install
 
-You need 64-bit Windows 11. Windows 10 may work, but was not tried.
+You need 64-bit Windows 11 and the driver of your graphics card. Windows 10 may work, but was not tried.
 
 1. Download `aegis-setup.exe` from [Releases](https://github.com/Sharingan001/Aegis-browser/releases).
 2. Open it. Windows warns about an unknown publisher, because the project has no code signing
@@ -114,7 +114,9 @@ closes, except files you download.
   browser, and a site you sign in to knows who you are.
 - Outside Tor, sites see the same IP address in every Cell. The DNS server you choose (Quad9 at first)
   sees the names you look up, and your network can still see the sites you connect to.
-- **YouTube and other large video sites do not play yet.** Ordinary sound and video files do.
+- **YouTube plays up to 4K, but not everything plays:** no films with copy protection (Netflix, Prime Video), no HDR,
+  and no Dolby Atmos. VP9 and AV1, which YouTube uses above 1080p, need decoders from the Microsoft Store that most
+  Windows 11 computers already have. On a slower computer, sites offer smaller sizes.
 - Servo is young: some sites look wrong or do not work, and live chats often do not connect.
 - Screen readers can read Aegis's own interface, but not the pages. Every text is English.
 - There are no add-ons.

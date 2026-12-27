@@ -79,6 +79,9 @@ webxr = [
 name = "script"
 path = "lib.rs"
 
+[dependencies.aegis-pieces]
+path = "../aegis-pieces"
+
 [dependencies.accesskit]
 version = "0.24.0"
 features = ["serde"]

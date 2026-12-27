@@ -101,6 +101,7 @@ const SCENARIOS: &[Scenario] = &[
     }),
     ("pages_have_what_sites_expect", pages_have_what_sites_expect),
     ("sound_and_video_play", sound_and_video_play),
+    ("films_in_pieces_play", films_in_pieces_play),
     ("places_of_ads_are_hidden", places_of_ads_are_hidden),
     ("zoom_is_kept_for_a_site", |dir| {
         zoom_of_sites("standard", dir)
@@ -768,7 +769,7 @@ impl Browser {
     }
 
     /// What the top left of the page shows.
-    fn color(&mut self) -> &'static str {
+    fn pixel(&mut self) -> [u8; 4] {
         let (sender, picture) = channel();
         self.tab.take_screenshot(None, move |p| {
             let _ = sender.send(p.map(|p| p.get_pixel(20, 20).0));
@@ -778,7 +779,11 @@ impl Browser {
             pixel = picture.try_recv().ok();
             pixel.is_some()
         });
-        match pixel.unwrap().unwrap() {
+        pixel.unwrap().unwrap()
+    }
+
+    fn color(&mut self) -> &'static str {
+        match self.pixel() {
             [r, g, b, 255] if r > 200 && g < 60 && b < 60 => "red",
             [r, g, b, 255] if r < 60 && g < 60 && b > 200 => "blue",
             _ => "another color",
@@ -1525,7 +1530,7 @@ fn pages_have_what_sites_expect(dir: &Path) {
                 "",
                 &format!(
                     "{early}<title>start</title><style>body {{ margin: 0 }} svg {{ display: block }}</style>
-                    <svg xmlns='http://www.w3.org/2000/svg' width=40 height=40 viewBox='0 0 40 40'><path fill='#f00' d='M0 0h40v40H0z'/></svg>
+                    <svg xmlns='http://www.w3.org/2000/svg' width=40 height=40 viewBox='0 0 40 40'><g><path fill='#f00' d='M0 0h40v40H0z'/></g></svg>
                     <div id=box style='width: 200px; aspect-ratio: 2'><p id=inner>x</p></div>
                     <script>
                     var seen = false, framed = '';
@@ -1560,6 +1565,11 @@ fn pages_have_what_sites_expect(dir: &Path) {
         b.js("String(CSS.supports('container-type', 'inline-size'))"),
         text("false")
     );
+    // Near the edge of the window it left old pixels and cut off buttons (D-058).
+    assert_eq!(
+        b.js("String(CSS.supports('backdrop-filter', 'blur(9px)'))"),
+        text("false")
+    );
 
     // Writing an element that contains itself to the console does not end the page.
     b.js("box.self = box; console.log(box); 0");
@@ -1578,22 +1588,232 @@ fn pages_have_what_sites_expect(dir: &Path) {
         b.js("String(document.body.innerHTML.split('xmlns=').length)"),
         text("2")
     );
-    let (sender, picture) = channel();
-    b.tab.take_screenshot(None, move |p| {
-        let _ = sender.send(p.map(|p| p.get_pixel(20, 20).0));
-    });
-    let mut pixel = None;
-    b.wait("the picture", |_| {
-        pixel = picture.try_recv().ok();
-        pixel.is_some()
-    });
-    assert_eq!(pixel.unwrap().ok(), Some([255, 0, 0, 255]));
+    assert_eq!(b.color(), "red");
+    // It is drawn again when a script changes what is inside (patch 20).
+    b.js("document.querySelector('path').setAttribute('fill', '#00f'); 0");
+    assert_eq!(b.color(), "blue");
+    b.js("document.querySelector('path').setAttribute('d', 'M0 0h9v9H0z'); 0");
+    assert_eq!(b.color(), "another color");
+    b.js("document.querySelector('g').innerHTML = '<path fill=\"#f00\" d=\"M0 0h40v40H0z\"/>'; 0");
+    assert_eq!(b.color(), "red");
 
     b.js("window.open('/new'); 0");
     b.wait("the new tab", |b| !b.opened.is_empty());
     b.tab = b.opened.remove(0);
     b.wait_title("/new");
     assert_eq!(b.js("String(early)"), text("true"));
+}
+
+/// A page brings a film in pieces, as YouTube does: it plays, waits for the next piece, ends,
+/// jumps, and changes its kind in the middle (patch 19, D-058).
+fn films_in_pieces_play(dir: &Path) {
+    let server = Server::start(|path| match path {
+        "/" => page(
+            "",
+            "<title>start</title><body style='margin: 0'>
+            <video id=v muted style='display: block'></video><video id=other></video><script>
+            const MP4 = 'video/mp4; codecs=\"avc1.4D400D\"', VP9 = 'video/webm; codecs=\"vp9\"';
+            const AAC = 'audio/mp4; codecs=\"mp4a.40.2\"';
+            const seen = [], log = (target, name, ...events) => events.forEach(event =>
+                target.addEventListener(event, () => seen.push(name + event)));
+            const attempt = f => { try { f(); return 'fine'; } catch (e) { return e.name; } };
+            // The start of a film, and its pieces.
+            const cut = data => {
+                const bytes = new Uint8Array(data), places = [0];
+                for (let i = 4; i < bytes.length - 4; i++)
+                    if (bytes[i] == 109 && bytes[i + 1] == 111 && bytes[i + 2] == 111
+                        && bytes[i + 3] == 102) places.push(i - 4);
+                return places.map((from, n) => bytes.subarray(from, places[n + 1]));
+            };
+            const add = (buffer, data) => new Promise(done => {
+                buffer.addEventListener('updateend', done, { once: true });
+                buffer.appendBuffer(data);
+            });
+            log(v, '', 'loadedmetadata', 'durationchange', 'canplay', 'waiting', 'seeked', 'ended');
+            const source = new MediaSource();
+            log(source, '', 'sourceopen', 'sourceended', 'sourceclose');
+            const address = URL.createObjectURL(source);
+            let picture, sound, pictures, tones, early, wrong, twice, ready = false;
+            source.onsourceopen = async () => {
+                if (picture) return;
+                URL.revokeObjectURL(address);
+                wrong = attempt(() => source.addSourceBuffer('video/mp4; codecs=\"hvc1\"'));
+                picture = source.addSourceBuffer(MP4);
+                sound = source.addSourceBuffer(AAC);
+                log(picture, 'picture ', 'updatestart', 'update', 'updateend', 'error', 'abort');
+                const get = name => fetch(name).then(answer => answer.arrayBuffer()).then(cut);
+                [pictures, tones] = [await get('/h264'), await get('/aac')];
+                picture.appendBuffer(pictures[0]);
+                twice = attempt(() => picture.appendBuffer(pictures[0]));
+                await new Promise(done => picture.onupdateend = done);
+                early = seen.join();
+                await add(sound, tones[0]);
+                source.duration = 4;
+                for (const n of [1, 2]) {
+                    await add(picture, pictures[n]);
+                    await add(sound, tones[n]);
+                }
+                ready = true;
+            };
+            v.src = address;
+            // Only one element can have it.
+            const second = () => { other.src = address; };
+            </script>",
+        ),
+        "/h264" => [&b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"[..], H264].concat(),
+        "/aac" => [&b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"[..], AAC].concat(),
+        "/vp9" => [&b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"[..], VP9].concat(),
+        _ => page("", ""),
+    });
+    const H264: &[u8] = include_bytes!("media/pieces-h264.mp4");
+    const AAC: &[u8] = include_bytes!("media/pieces-aac.mp4");
+    const VP9: &[u8] = include_bytes!("media/pieces-vp9.webm");
+    let mut b = Browser::start("standard", dir);
+    // Which second of the film is on the screen. Each is a little brighter.
+    let second = |b: &mut Browser| {
+        let [r, g, b, _] = b.pixel();
+        (0..4)
+            .find(|n| {
+                let light = ((24 + 15 * n) * 255 / 219) as u8;
+                [r, g, b].iter().all(|p| p.abs_diff(light) < 8)
+            })
+            .unwrap_or_else(|| panic!("{r} {g} {b}"))
+    };
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait("the first pieces", |b| {
+        b.js("String(typeof ready != 'undefined' && ready && v.readyState)") == text("4")
+    });
+    assert_eq!(
+        b.js("wrong + ' ' + twice"),
+        text("NotSupportedError InvalidStateError")
+    );
+    assert_eq!(
+        b.js("early"),
+        text("sourceopen,picture updatestart,picture update,picture updateend")
+    );
+    assert_eq!(
+        b.js("[MP4, AAC, 'video/mp4; codecs=\"hvc1\"', 'video/webm; codecs=\"opus\"', MP4 + '; width=99999']
+              .map(MediaSource.isTypeSupported).join()"),
+        text("true,true,false,false,false")
+    );
+    assert_eq!(
+        b.js("v.videoWidth + 'x' + v.videoHeight + ' ' + v.duration"),
+        text("320x240 4")
+    );
+    assert_eq!(
+        b.js(
+            "[source.sourceBuffers.length, source.activeSourceBuffers.length, v.buffered.length,
+               v.buffered.start(0), v.buffered.end(0) > 1.7 && v.buffered.end(0) < 2.1,
+               v.seekable.end(0), picture.buffered.end(0)].join()"
+        ),
+        text("2,2,1,0,true,4,2")
+    );
+    assert_eq!(second(&mut b), 0);
+
+    // It stops where the pieces end, says so, and goes on when more come.
+    b.js("v.play(); 0");
+    b.wait("the end of the pieces", |b| {
+        b.js("String(seen.includes('waiting'))") == text("true")
+    });
+    assert_eq!(
+        b.js(
+            "String(v.readyState == 2 && !v.paused && v.currentTime > 1.6 && v.currentTime < 2.1)"
+        ),
+        text("true")
+    );
+    assert_eq!(second(&mut b), 1);
+    b.js("(async () => {
+        for (const n of [3, 4]) { await add(picture, pictures[n]); await add(sound, tones[n]); }
+        for (const more of tones.slice(5)) await add(sound, more);
+        source.endOfStream();
+    })(); 0");
+    b.wait("the end", |b| b.js("String(v.ended)") == text("true"));
+    assert_eq!(second(&mut b), 3);
+    assert_eq!(
+        b.js(
+            "String(source.readyState == 'ended' && seen.includes('sourceended')
+              && v.currentTime == v.duration && v.duration > 3.9 && v.duration < 4.2)"
+        ),
+        text("true")
+    );
+
+    // While the window takes no pictures, the page sends no more: they would pile up (patch 21).
+    b.js("v.currentTime = 0; v.play(); 0");
+    b.wait("the start again", |b| {
+        b.js("String(v.currentTime > 0.2 && !v.ended)") == text("true")
+    });
+    b.js(
+        "const shown = () => v.getVideoPlaybackQuality().totalVideoFrames;
+          window.sent = null;
+          setTimeout(() => { const before = shown();
+              setTimeout(() => sent = shown() - before, 700); }, 100); 0",
+    );
+    std::thread::sleep(Duration::from_secs(1));
+    b.wait("the count", |b| {
+        b.js("String(sent != null)") == text("true")
+    });
+    assert_eq!(b.js("sent < 5 ? 'few' : String(sent)"), text("few"));
+    b.js("v.pause(); 0");
+
+    // To a place that the page took away. It is there again after a moment.
+    b.js(
+        "picture.addEventListener('updateend', () => v.currentTime = 2.2, { once: true });
+          seen.length = 0; picture.remove(2, 3); 0",
+    );
+    b.wait("the jump", |b| b.js("String(v.seeking)") == text("true"));
+    b.settle();
+    assert_eq!(
+        b.js("[v.seeking, v.readyState, source.readyState, v.buffered.length, seen.includes('seeked')].join()"),
+        text("true,1,open,2,false")
+    );
+    b.js("add(picture, pictures[3]); 0");
+    b.wait("the piece", |b| b.js("String(v.seeking)") == text("false"));
+    assert_eq!(second(&mut b), 2);
+
+    // Another kind of film, where Windows has a decoder for it. It comes with its store, so the
+    // sandbox has to be told where it is.
+    let [vp9, av1] = aegis::sandbox::has_store_decoders();
+    assert_eq!(
+        b.js(
+            "[VP9, 'video/mp4; codecs=\"av01.0.12M.08\"'].map(MediaSource.isTypeSupported).join()"
+        ),
+        text(&format!("{vp9},{av1}"))
+    );
+    if vp9 {
+        b.js("(async () => {
+            picture.changeType(VP9);
+            await add(picture, await fetch('/vp9').then(answer => answer.arrayBuffer()));
+            v.currentTime = 1.5;
+        })(); 0");
+        b.wait("the other kind", |b| {
+            b.js("String(v.currentTime == 1.5 && !v.seeking)") == text("true")
+        });
+        assert_eq!(second(&mut b), 1);
+    }
+
+    // What is not a film stops it, and leaving it closes everything.
+    b.js("second(); 0");
+    b.wait("the refusal", |b| {
+        b.js("String(other.error?.code)") == text("4")
+    });
+    b.js("seen.length = 0; picture.changeType(MP4); picture.appendBuffer(new Uint8Array(64).fill(60)); 0");
+    b.wait("the error", |b| b.js("String(v.error?.code)") == text("3"));
+    assert_eq!(b.js("source.readyState"), text("ended"));
+    assert_eq!(
+        b.js("seen.filter(name => name.startsWith('picture')).join()"),
+        text("picture updatestart,picture error,picture updateend")
+    );
+    b.js("v.removeAttribute('src'); v.load(); 0");
+    b.wait("the close", |b| {
+        b.js("String(seen.includes('sourceclose'))") == text("true")
+    });
+    assert_eq!(
+        b.js(
+            "[source.readyState, source.sourceBuffers.length, source.duration,
+               attempt(() => picture.remove(0, 1))].join()"
+        ),
+        text("closed,0,NaN,InvalidStateError")
+    );
 }
 
 /// A film with sound plays, jumps and ends, but makes no sound before the user has clicked (D-052).

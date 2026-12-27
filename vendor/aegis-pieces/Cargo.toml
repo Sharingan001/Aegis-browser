@@ -1,0 +1,11 @@
+[package]
+name = "aegis-pieces"
+version = "0.1.0"
+edition = "2024"
+description = "Films that a page hands over in pieces, for Aegis"
+license = "MPL-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+

@@ -358,7 +358,6 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     prefs.dom_intersection_observer_enabled = true;
     prefs.dom_adoptedstylesheet_enabled = true;
     prefs.layout_css_aspect_ratio_enabled = true;
-    prefs.layout_css_backdrop_filter_enabled = true;
     prefs.layout_css_font_variations_enabled = true;
     prefs.layout_css_webkit_text_fill_color_enabled = true;
     // Not columns, container queries and writing modes: Servo 0.9.0 says it has them and does

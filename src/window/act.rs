@@ -1,5 +1,6 @@
 //! Carries out what the user did in the interface.
 
+use std::mem;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,6 +9,7 @@ use std::time::Instant;
 use egui::Popup;
 use servo::{WebRenderDebugOption, WebView};
 use url::Url;
+use winit::dpi::PhysicalSize;
 use winit::window::Fullscreen;
 
 use super::bar::DOWNLOADS;
@@ -976,11 +978,25 @@ impl Browser {
             view.exit_fullscreen();
         }
         self.window.set_fullscreen(None);
+        if mem::take(&mut self.was_maximized) {
+            self.window.set_maximized(true);
+        }
     }
 
     pub(super) fn enter_full_screen(&mut self, full: Full) {
-        self.window
-            .set_fullscreen(Some(Fullscreen::Borderless(None)));
+        if self.full.is_none() {
+            // The window library leaves room for the taskbar if the window is maximized.
+            self.was_maximized = self.window.is_maximized();
+            self.window.set_maximized(false);
+            self.window
+                .set_fullscreen(Some(Fullscreen::Borderless(None)));
+            // One row below the edge. With a window as large as the screen, some drivers keep the
+            // screen for themselves: pictures of it, the volume and other windows are black.
+            let size = self.window.inner_size();
+            let _ = self
+                .window
+                .request_inner_size(PhysicalSize::new(size.width, size.height + 1));
+        }
         self.full = Some(full);
         self.full_at = Instant::now();
     }

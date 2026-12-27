@@ -62,6 +62,8 @@ jobs:
           cargo test --release --locked --features angle --lib 2>&1 | Tee-Object log.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --release --locked -p ipc-channel --lib 2>&1 | Tee-Object log.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --release --locked -p aegis-pieces --lib 2>&1 | Tee-Object log.txt
       - name: Rules in the running engine
         run: |
           # Lets the sandboxed page processes load ANGLE, which releases do not have.

@@ -56,7 +56,7 @@ The others, in the order of how much they help and how sure they are:
 |---|---|---|---|
 | 1 | Sites recognise the browser (fingerprinting) | Give all users the same answers where possible, and pictures that differ for each site where not. See below | 0.11.0 |
 | 2 | Screen readers cannot read the window | The names exist already, and `controls.rs` tests them. Pass them to Windows with `accesskit_winit`, the library made for this | 0.11.0. Pages wait for Servo (D-056) |
-| 3 | YouTube and large video sites | `MediaSource`, a web feature that Servo lacks. The trial passed (D-057). See below | Next, the largest step |
+| 3 | YouTube and large video sites | `MediaSource`, a web feature that Servo lacks (D-058). See below | 0.12.0. Copy protection stays out |
 | 4 | Block lists are as old as the release | From their authors, when the user agrees. Whole and newer lists only (D-056) | 0.11.0 |
 | 5 | The cache is shared by all sites | Put the site in the address bar into the key of the cache in `vendor/servo-net`, as cookies already have it | 0.11.0 |
 | 6 | Link Guard misses most phishing | The free lists were measured and found 19 of 4,894 later cases, none of them useful, so they are not built in (D-037, `FRAUD_LIST_PLAN.md`). What is left is Google Safe Browsing: a key, its terms, and Google sees part of a hash at a possible match | The owner decides |
@@ -69,9 +69,9 @@ The others, in the order of how much they help and how sure they are:
 
 ```mermaid
 flowchart LR
-  P[Script of the page] -- pieces of MP4 --> M[MediaSource and SourceBuffer<br>vendor/servo-script]
-  M -- single pictures and sound<br>with their times --> D[Decoders of Windows<br>src/media.rs]
-  D -- pictures --> E[Video element]
+  P[Script of the page] -- pieces of MP4 or WebM --> M[MediaSource and SourceBuffer<br>vendor/servo-script]
+  M -- checked by the reader<br>vendor/aegis-pieces --> D[Decoders of Windows<br>src/decoder.rs, src/media.rs]
+  D -- pictures, the next one<br>when the window took the last --> E[Video element]
   D -- finished sound --> S[src/speaker.rs<br>starter process]
 ```
 
@@ -81,12 +81,13 @@ Everything left of the speaker stays in the sandbox of the page, because the pie
 |---|---|---|
 | 1. Reader of pieces | Takes parts that end anywhere. Finds the settings of the decoder, and each picture with its time, length and whether it stands alone. Checks every size, and refuses instead of guessing | Unit tests with good, cut and wrong pieces |
 | 2. Second kind of source in `src/media.rs` | Gives them to the decoder. Waits when the next one is not there yet. After a jump it starts at the last picture that stands alone. The clock, the sound and the drawing stay as they are | A film in pieces plays, jumps, waits and changes its size |
-| 3. The web feature | `MediaSource`, `SourceBuffer`, `SourceBufferList`: open, append, remove, `buffered`, end. Says yes only to H.264 and AAC in MP4, and only if Windows has the decoder | A page on this computer plays a film with it |
+| 3. The web feature | `MediaSource`, `SourceBuffer`, `SourceBufferList`: open, append, remove, `buffered`, end. Says yes only to what Windows has a decoder for: H.264, AV1, AAC and Dolby Digital in MP4, VP9 in both | A page on this computer plays a film with it |
 | 4. Limits | At most 150 MB for pictures and 12 MB for sound in each element. A full buffer is reported as the standard says, so that the page removes what is over | A page that never stops appending |
 | 5. Real sites | YouTube: play, jump, quality, full screen, the next video. Then Twitch and news sites | By hand |
 
-The names of web features are declared in `servo-script-bindings`, so that library (2.8 MB) becomes the next changed copy in `vendor/`.
-Not planned: films behind copy protection, which need a closed module, and VP9, AV1 or Opus in WebM.
+The names of web features are declared in `servo-script-bindings`, so that library (2.8 MB) is a changed copy in `vendor/`.
+Not planned: films behind copy protection, which need a closed module. Not there yet: Opus, HDR, Dolby Atmos, and pictures that stay in the
+graphics card on their way to the window, which 4K screens need for 60 a second.
 
 ## Step 1: what a page can learn about the computer
 

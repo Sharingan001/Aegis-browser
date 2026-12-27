@@ -312,7 +312,7 @@ The review from outside the project is still missing, so releases are marked as 
 ## Version 0.7.1: sites that stayed empty
 
 - **YouTube, GitHub, Reddit and others show their content**, YouTube its search results and icons too (D-051).
-- **Newer layout features** work: aspect ratios, variable fonts, blurred backgrounds and others.
+- **Newer layout features** work: aspect ratios, variable fonts and others. Blurred backgrounds are off since 0.12.0 (D-058).
 - What is still missing on real sites, and the order of work: [AUDIT.md](AUDIT.md), "Websites".
 
 ## Version 0.8.0: sound and video
@@ -412,10 +412,16 @@ Windows ones; the roadmap in Part 13 numbers them differently.
   installed in Windows are not accepted.
 - Names that only a home or office network knows (`printer.local`, `intranet`) do not work.
 - Servo is young. Some sites look wrong or do not work.
-- **YouTube, Twitch and other large video sites do not play yet.** They need `MediaSource`, which the engine does
-  not have. WebM and Ogg files, for example on Wikipedia, films with copy protection, and sound that a page makes
-  itself (Web Audio) do not play either.
-- Tabs have no mute button. At another speed, voices sound higher or lower.
+- **Films** (D-058): YouTube plays up to 4K. Above 1080p it needs the VP9 or AV1 decoder that Windows gets from its store. Not
+  there: HDR, Opus, Dolby Atmos, films with copy protection, whole WebM and Ogg files, for example on Wikipedia, and sound
+  that a page makes itself (Web Audio). A film twice as wide as the screen is drawn at half its size, which looks the same.
+- 4K with 60 pictures a second is smooth on screens up to 1920x1200. On a 4K screen expect about 36, but 4K with 30 and 1440p
+  with 60 are smooth there too. Measured on the author's computer, without a real 4K screen.
+- Without a graphics card that decodes VP9, or with fewer than eight processors for AV1, sites offer films up to 1080p.
+- **Aegis needs the driver of the graphics card** and does not start without it, as in some virtual machines.
+- Surround sound was tested with six channels up to the place of each speaker, but this project has no computer with more
+  than two speakers. Dolby Digital was not tested at all: there was no file.
+- Tabs have no mute button.
 - Icons that a site cuts out with `mask-image` are colored squares, for example on Wikipedia. CSS columns,
   container queries and vertical text do not work either.
 - A download is recognized by its address (`.zip`, `.pdf` and so on). Files served

@@ -1,6 +1,6 @@
 //! Opens one real site in Aegis's engine and prints what went wrong. For looking for bugs by
 //! hand; the tests never use real sites.
-//!   cargo run --release --example site -- <folder> <blocker: on|off> <seconds> <address> [script]
+//!   cargo run --release --example site -- <folder> <blocker: on|off> <seconds> <address> [script] [script after 10 seconds]
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -61,6 +61,7 @@ fn main() -> ExitCode {
     let mut complete = None;
     let script = arguments.get(4).map_or(LOOK, String::as_str);
     let mut asked = false;
+    let mut early = arguments.get(5);
     let (answer, answers) = channel();
     while started.elapsed() < Duration::from_secs(seconds + 3) {
         let _ = woken.recv_timeout(Duration::from_millis(16));
@@ -81,6 +82,11 @@ fn main() -> ExitCode {
             && tab.url().is_some_and(|u| u.has_host())
         {
             complete = Some(started.elapsed().as_secs_f32());
+        }
+        if started.elapsed() > Duration::from_secs(10)
+            && let Some(script) = early.take()
+        {
+            tab.evaluate_javascript(script, |r| println!("EARLY {r:?}"));
         }
         if !asked && started.elapsed() > Duration::from_secs(seconds) {
             asked = true;

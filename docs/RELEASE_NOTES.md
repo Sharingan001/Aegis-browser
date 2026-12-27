@@ -1,6 +1,19 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.12.0:**
+
+- **YouTube plays, up to 4K at 60 pictures a second.** Choose the quality in YouTube's own menu. Above 1080p Windows needs its
+  VP9 or AV1 decoder from the Microsoft Store, which most computers already have.
+- **Clearer sound:** several sounds together no longer crackle, and voices keep their pitch at another speed.
+- **Surround sound** goes to 5.1 and 7.1 speakers, if Windows is set up for them. Dolby Digital sound plays where Windows has
+  the decoder. This is not Dolby Atmos.
+- **Films run smoothly:** 60 pictures a second instead of 30. If a computer is too slow for a size, sites offer a smaller one.
+- **Full screen works from every window:** all buttons and menus of a page are there, and pictures of the screen are no longer black.
+- **Icons that a page changes are drawn again,** for example play and pause.
+- Without a driver for the graphics card, Aegis cannot start. It now says so, and where to get one.
+- Films with copy protection, such as Netflix, still do not play.
+
 **New in 0.11.0:**
 
 - **Pages learn less about your computer:** always the same number of processors, screen and fonts, and canvas pictures that

@@ -44,6 +44,7 @@ use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::htmlmediaelement::{HTMLMediaElement, NetworkState, ReadyState};
 use crate::dom::node::virtualmethods::VirtualMethods;
+use crate::dom::videoplaybackquality::VideoPlaybackQuality;
 use crate::dom::node::{Node, NodeDamage, NodeTraits};
 use crate::dom::performance::performanceresourcetiming::InitiatorType;
 use crate::event_loop::document_loader::{LoadBlocker, LoadType};
@@ -395,6 +396,13 @@ impl HTMLVideoElementMethods<crate::DomTypeHolder> for HTMLVideoElement {
 
     // <https://html.spec.whatwg.org/multipage/#dom-video-height>
     make_dimension_uint_setter!(SetHeight, "height");
+
+    /// <https://w3c.github.io/media-playback-quality/#dom-htmlvideoelement-getvideoplaybackquality>
+    /// shortcut: only films in pieces are counted, until a site asks for others.
+    fn GetVideoPlaybackQuality(&self, cx: &mut JSContext) -> DomRoot<VideoPlaybackQuality> {
+        let seen = self.htmlmediaelement.seen().unwrap_or_default();
+        VideoPlaybackQuality::new(cx, &self.owner_window(), seen.shown, seen.dropped)
+    }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-video-videowidth>
     fn VideoWidth(&self) -> u32 {
