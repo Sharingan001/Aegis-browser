@@ -1,9 +1,9 @@
 [Adblock Plus 1.1]
-! Version: 202612271136
+! Version: 202612271910
 ! Title: EasyPrivacy
-! Last modified: 27 Dec 2026 11:36 UTC
+! Last modified: 27 Dec 2026 19:10 UTC
 ! Expires: 4 days (update frequency)
-! Commit: 92e90dd49ce5246db58ecae3ad514df4d79772b8
+! Commit: 48170655c02281623162dd831a89941b0a9dbb4e
 ! *** easylist:template_header.txt ***
 ! 
 ! Please report any unblocked adverts or problems
@@ -7086,6 +7086,7 @@ omni.soundestlink.com$image
 ||bewilderedblade.com^
 ||beyondgoodness.com^
 ||bhcumsc.com^
+||bidfall.com^
 ||bidpapers.com^
 ||bigfishapparel.com^
 ||biggerbling.com^
@@ -8389,6 +8390,7 @@ omni.soundestlink.com$image
 ||marriedmailbox.com^
 ||marriedvalue.com^
 ||marsnextdoor.com^
+||marsnextstop.com^
 ||mascguys.com^
 ||maskdomains.com^
 ||maskedadmin.com^
@@ -8494,6 +8496,7 @@ omni.soundestlink.com$image
 ||mundanenail.com^
 ||mushroomgods.com^
 ||mushywaste.com^
+||musicactivists.com^
 ||musicenforcer.com^
 ||musicflashcard.com^
 ||muteknife.com^
@@ -8503,6 +8506,7 @@ omni.soundestlink.com$image
 ||mysticalagoon.com^
 ||mythweaver.net^
 ||nablounge.com^
+||nailcal.com^
 ||naillearn.com^
 ||naivestatement.com^
 ||nappyattack.com^
@@ -8524,6 +8528,7 @@ omni.soundestlink.com$image
 ||neighborlywatch.com^
 ||neonsites.com^
 ||nerdworldcon.com^
+||nerdyflair.com^
 ||nervoussummer.com^
 ||nestbuyers.com^
 ||netandbytes.com^
