@@ -804,9 +804,11 @@ pub(crate) struct Document {
     /// <https://html.spec.whatwg.org/multipage/#doc-history>
     history: MutNullableDom<History>,
 
-    /// Theme specific for this document, set by a meta element
-    #[no_trace]
-    theme: Cell<Option<Theme>>,
+    /// The color schemes that a meta element names, as a value of `color-scheme`.
+    ///
+    /// Aegis patch 29: this was a theme, and changed `prefers-color-scheme` instead of the colors.
+    #[ignore_malloc_size_of = "static"]
+    color_scheme: Cell<Option<&'static str>>,
 
     /// A theme override provided by devtools.
     #[no_trace]
@@ -4240,6 +4242,11 @@ impl<'dom> LayoutDom<'dom, Document> {
     }
 
     #[inline]
+    pub(crate) fn color_scheme(self) -> Option<&'static str> {
+        self.unsafe_get().color_scheme.get()
+    }
+
+    #[inline]
     pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
         self.unsafe_get().shared_style_locks()
     }
@@ -4540,7 +4547,7 @@ impl Document {
             )),
             image_cache,
             history: Default::default(),
-            theme: Default::default(),
+            color_scheme: Default::default(),
             theme_override: Default::default(),
             default_language: Default::default(),
             window_detached: Default::default(),
@@ -5736,13 +5743,14 @@ impl Document {
         self.iframe_load_in_progress.set(value)
     }
 
-    pub(crate) fn theme(&self) -> Option<Theme> {
-        self.theme.get()
-    }
-
-    pub(crate) fn set_theme(&self, new_theme: Option<Theme>) {
-        self.theme.set(new_theme);
-        self.window.refresh_theme();
+    /// Aegis patch 29: the root element gets this as a presentational hint.
+    pub(crate) fn set_color_scheme(&self, no_gc: &NoGC, color_scheme: Option<&'static str>) {
+        if self.color_scheme.replace(color_scheme) != color_scheme &&
+            let Some(root) = self.GetDocumentElement()
+        {
+            root.dirty_presentational_hints();
+            root.upcast::<Node>().dirty(no_gc, NodeDamage::Style);
+        }
     }
 
     pub(crate) fn theme_override(&self) -> Option<Theme> {

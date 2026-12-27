@@ -7,7 +7,6 @@ use std::str::FromStr;
 
 use content_security_policy::{Policy, PolicyDisposition, PolicySource};
 use dom_struct::dom_struct;
-use embedder_traits::Theme;
 use html5ever::{LocalName, Prefix, local_name};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
@@ -166,7 +165,7 @@ impl HTMLMetaElement {
         let doc = self.owner_document();
         // Step 1. Let candidate elements be the list of all meta elements
         // that meet the following criteria, in tree order:
-        let new_theme = doc
+        let color_scheme = doc
             .upcast::<Node>()
             // Do not traverse shadow trees for optimization, which also implies:
             // > the element is in a document tree;
@@ -190,18 +189,21 @@ impl HTMLMetaElement {
                 // component values given the value of element's content attribute.
                 // Step 2.2. If parsed is a valid CSS 'color-scheme' property value,
                 // then return parsed.
-                // TODO: Allow for more different themes than the ones that embedders can set
-                if content.eq_ignore_ascii_case("dark") {
-                    Some(Theme::Dark)
-                } else if content.eq_ignore_ascii_case("light") {
-                    Some(Theme::Light)
-                } else {
+                let names = |name: &str| {
+                    content
+                        .split_ascii_whitespace()
+                        .any(|word| word.eq_ignore_ascii_case(name))
+                };
+                match (names("light"), names("dark")) {
+                    (true, true) => Some("light dark"),
+                    (true, false) => Some("light"),
+                    (false, true) => Some("dark"),
                     // Step 3. Return null.
-                    None
+                    (false, false) => None,
                 }
             });
 
-        doc.set_theme(new_theme);
+        doc.set_color_scheme(cx.no_gc(), color_scheme);
     }
 
     /// <https://html.spec.whatwg.org/multipage/#attr-meta-http-equiv-content-security-policy>

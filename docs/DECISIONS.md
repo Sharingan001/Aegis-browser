@@ -1656,3 +1656,57 @@ scrolling 13 to 14 instead of 12 to 13 ms, and the memory is nearly the same.
 **Limits:** no dots in blocks that can be scrolled, because the hidden part would stay hidden. If a script moves the text in a block
 with dots (a running title), its end stays hidden. The engine puts a long line below a floating box where Edge puts it beside
 it; that was so before.
+
+## D-062 - 2026-12-28 - Icons that sites cut out of a color
+
+**Decision (owner):** "Fix the black squares", cause 3 in [AUDIT.md](AUDIT.md), "Websites, 2026-12-27". Wikipedia, MDN and others make an icon
+from a colored box and a mask. Aegis drew the box and not the mask.
+
+**Cause:** the engine reads `mask-image` and its relatives, but keeps them switched off, because its layout does nothing with them.
+
+**Change, patch 28** (`vendor/servo-layout`, new file `display_list/mask.rs`): all mask layers of a box become one gray picture of the
+box, and WebRender cuts the box and everything inside with it. Pictures, SVG files and all gradients work, with `mask-size`, `-position`,
+`-repeat`, `-origin`, `-clip`, `-composite` and `-mode`, also with `-webkit-` in front. Sizes and places are worked out by the code that
+does so for backgrounds. A gray picture is kept as long as the page shows it. The layout switches masks on itself, as in D-061.
+While a mask loads, or if it is missing, the box is not drawn, as the rules of CSS say.
+
+**Tests:** `masks_cut_out_shapes` measures 20 kinds of masks in the picture, the content of a box, clicks, sizes, and masks that a script
+changes. It fails with masks switched off. A page of my own looks as in Edge, with two exceptions that backgrounds have as well: SVG files without
+a size of their own are stretched differently. The 28 sites again, before and after at the same moment: Wikipedia and MDN show icons
+instead of squares, and no site looked worse.
+
+**Measured** on the author's computer, 500 icons on one page: a frame while scrolling 13.2 to 13.9 instead of 12.5 to 13.0 ms, and 65 to 80 MB more
+memory. After 24000 changed masks the memory was the same as at the start.
+
+**Limits:** a box with an SVG `<mask>` of the page itself (`url(#name)`) is shown whole. Masks of boxes larger than 2048 pixels are
+less sharp. A mask from another site is used even if that site does not allow it; a page cannot read the result.
+
+## D-063 - 2026-12-28 - Window and pages follow Windows' light and dark mode
+
+**Decision (owner):** "match the theme with windows light and dark theme". Until now the window was dark for everybody and pages were asked for light
+colors, unless the user changed the settings.
+
+**Changes:**
+
+- **"As Windows" is the usual choice** for the window, and the switch "Ask pages for dark colors" became the choice "Theme of pages": as Windows, dark or
+  light. A change in Windows reaches open tabs at once.
+- **Old settings:** a dark window becomes "As Windows", because every window was dark before the user chose, so the file does not show a choice.
+  A window that is light stays light, and pages that were asked for dark stay dark.
+- **Patch 29** (`vendor/stylo`, `vendor/servo-script`, `vendor/servo-layout`): a page is dark only if it says that it can be. Before, all pages without colors of
+  their own got light letters on white in dark mode. A page that can be dark now gets a dark canvas, and a light page
+  inside a dark one stays readable. `<meta name="color-scheme">` works as the HTML standard says: with "light dark" too, and it no longer changes what
+  `prefers-color-scheme` answers.
+
+**Privacy:** each site can now see whether Windows is dark, as in other browsers. That is one more bit that tells people apart. Whoever does not
+want it chooses light. **In Research (Tor)** "As Windows" always means light, so that Windows tells nothing there.
+
+**Tests:** `pages_get_zoom_and_theme`, `only_pages_that_can_are_dark` (ten kinds of pages in light and dark, a page inside, changes by a script),
+`tor_pages_do_not_learn_the_place`, and a unit test with old settings files. A page of my own looks as in Edge in dark. Of the 28 sites, 11 became dark, all can be
+read, and those that Edge could show without being refused have the same theme, except Google.
+
+**Limits:** Google's front page stays light. Its server chooses dark by a header that only browsers of the Chromium family send. Changing Windows
+while Aegis runs was tested in the engine only, not by hand. A dark page inside a dark page gets a dark background of its own, where other browsers let the outer
+page show through.
+
+**Found on the way:** the engine waits forever for a picture of a page (`take_screenshot`) if the page removes a frame at that moment. Aegis uses it to save a picture
+of a page. Seen in a test only, and not repaired.

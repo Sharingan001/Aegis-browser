@@ -283,6 +283,8 @@ struct Rules {
     diagnostics: RefCell<Diagnostics>,
     /// What the user will get at the next start may differ, so this is what applies now.
     https_only: bool,
+    /// Whether Windows is set to dark apps.
+    system_dark: Cell<bool>,
 }
 
 /// An address the user asked for that the engine has not started on. Servo
@@ -545,13 +547,19 @@ impl Rules {
         }
     }
 
+    /// Asks a page for dark or light colors.
+    fn show_theme(&self, webview: &WebView) {
+        // Sites can see it, and in Research nothing may tell people apart that they did not choose.
+        let system = self.system_dark.get() && !self.preset.uses_tor();
+        let dark = self.profile.borrow().settings.page_theme.is_dark(system);
+        webview.notify_theme_change(if dark { Theme::Dark } else { Theme::Light });
+    }
+
     /// Gives a new tab the user's choices. Sites can see both.
     fn set_up(&self, webview: &WebView) {
+        self.show_theme(webview);
         let profile = self.profile.borrow();
         let settings = &profile.settings;
-        if settings.dark_pages {
-            webview.notify_theme_change(Theme::Dark);
-        }
         if settings.page_zoom != 100 {
             webview.set_page_zoom(settings.page_zoom as f32 / 100.0);
         }
@@ -1295,6 +1303,7 @@ impl Engine {
             accepted: RefCell::default(),
             diagnostics: RefCell::default(),
             https_only,
+            system_dark: Cell::new(false),
         };
         rules.record("window-opened", "", &id);
         let rules = Rc::new(rules);
@@ -2089,10 +2098,14 @@ impl Engine {
         change(&mut self.rules.diagnostics.borrow_mut())
     }
 
-    /// Tells open pages whether the user prefers dark colors.
+    /// Takes over whether Windows is dark, for tabs that open later too.
+    pub fn set_system_dark(&self, dark: bool) {
+        self.rules.system_dark.set(dark);
+    }
+
+    /// Tells an open page which colors the user wants now.
     pub fn show_theme(&self, webview: &WebView) {
-        let dark = self.rules.profile.borrow().settings.dark_pages;
-        webview.notify_theme_change(if dark { Theme::Dark } else { Theme::Light });
+        self.rules.show_theme(webview);
     }
 
     /// Reads or changes this Cell's settings and visit times.

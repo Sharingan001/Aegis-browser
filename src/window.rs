@@ -40,7 +40,7 @@ use crate::ledger::{Change, Site};
 use crate::linkguard::{Finding as Sign, Level, level};
 use crate::palette::{Action, Scope};
 use crate::profile::{Kept, LastTab, Profile, now};
-use crate::settings::{Background, Motion, Settings, Startup, Theme};
+use crate::settings::{Background, Motion, Settings, Startup};
 use crate::system::animations;
 use crate::theme::{self, icon};
 use crate::update::Update;
@@ -947,11 +947,12 @@ impl Browser {
     /// Puts theme, sizes and motion in place.
     fn apply_look(&mut self) {
         let settings = self.engine().with_profile(|p| p.settings.clone());
-        let dark = match settings.theme {
-            Theme::Dark => true,
-            Theme::Light => false,
-            Theme::System => self.window.theme() == Some(winit::window::Theme::Dark),
-        };
+        let system = self.window.theme() == Some(winit::window::Theme::Dark);
+        let dark = settings.theme.is_dark(system);
+        self.engine().set_system_dark(system);
+        for tab in &self.tabs {
+            self.engine().show_theme(&tab.view);
+        }
         self.moving = match settings.motion {
             Motion::System => animations(),
             Motion::On => true,

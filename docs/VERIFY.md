@@ -81,4 +81,6 @@ version was removed (D-029).
 | Fonts of other programs stay hidden | The computer of the author has only those of Windows. The test asks for six others, which may be missing anyway | 7 |
 | What a page looks like after a real mistake in the engine | The report is pretended in the test. Nothing in a page causes one on demand | 7 |
 | Saving a picture of a page through the dialog of Windows | Taking the picture is tested, the dialog is not | 7 |
+| Saving a picture of a page that changes its frames all the time | The engine can wait forever for it (D-063). Seen in a test only | 7 |
+| Switching Windows between dark and light while Aegis runs, by hand | The engine's part is tested (D-063) | 7 |
 | Choosing a picture for the start page through the dialog of Windows | Copying and reading the picture is tested, the dialog is not | 7 |

@@ -102,7 +102,7 @@ signed in, and only the top of each page was looked at.
 | 4 | Wrong layout, thin titles | Flipkart, Times of India, YouTube | CSS features were off | Fixed in 0.7.1 |
 | 5 | **No sound and no video anywhere** | All | The engine is built with a player that does nothing | Fixed in 0.8.0 for ordinary files (D-052) |
 | 6 | YouTube and Twitch cannot play even with a player | YouTube, probably Twitch | YouTube only sends streams for `MediaSource`, which Servo lacks | YouTube fixed in 0.12.0. Twitch not tried |
-| 7 | Black squares instead of icons | Wikipedia, MDN | `mask-image` is missing in the engine's layout | Step 3 |
+| 7 | Black squares instead of icons | Wikipedia, MDN | `mask-image` is missing in the engine's layout | Repaired after 0.14.0 (D-062) |
 | 8 | "Performing security verification" was still there after 16 seconds | Stack Overflow | A check against automated programs. Aegis does not get around such checks | Open |
 | 9 | Empty gray places where ads were | The Guardian, BBC | The blocker stops requests, not places | Fixed in 0.10.0 |
 | 10 | Page still empty after 16 seconds, once in 18 loads with the final build | YouTube search | Unknown. It did not happen again, with or without resizing the window | Open, watch |
@@ -116,7 +116,7 @@ signed in, and only the top of each page was looked at.
    the sandbox, and hands finished sound to its starter process, which plays it.
 2. **`MediaSource`**, a web feature Servo does not have, on top of step 1. YouTube needs it: on 2026-12-25 it
    offered this browser no ordinary file. The largest step. The trial of 2026-12-27 passed (D-057). **Done in 0.12.0** (D-058).
-3. **`mask-image`** for plain icons, as a patch of the engine's layout.
+3. **`mask-image`** for plain icons, as a patch of the engine's layout. **Done after 0.14.0** (D-062).
 4. Empty ad places, by the hiding rules of the lists already in the program.
 
 Films behind copy protection (Netflix, Prime Video) are not planned: that needs a licensed, closed module.
@@ -179,7 +179,7 @@ BBC, New York Times.
 |---|---|---|---|---|
 | 1 | Icons and logos black, or not visible on black | GitHub, Facebook, Twitch, probably LinkedIn and IMDb | The engine makes a picture of its own from an `<svg>` in a page (`svgsvgelement.rs`). Colors from the page's CSS, `currentColor` and variables do not reach it (own page) | Repaired in 0.14.0 (D-060) |
 | 2 | Cut text without "…", and too many lines | GitHub, Reddit, Twitch | `text-overflow: ellipsis` and `-webkit-line-clamp` are missing (own page) | Repaired in 0.14.0 (D-061) |
-| 3 | Squares instead of icons | Wikipedia, MDN | `mask-image` is missing (own page), as in the first list | Open |
+| 3 | Squares instead of icons | Wikipedia, MDN | `mask-image` is missing (own page), as in the first list | Repaired after 0.14.0 (D-062) |
 | 4 | A colored bar over words | Instagram | `background-clip: text` is missing (own page) | Open |
 | 5 | Asks for a newer browser | WhatsApp | Not proven. Aegis says it is current, but `IndexedDB` and service workers are off or missing | Needs a decision |
 | 6 | Parts in the wrong place or over each other | Myntra, NDTV, Times of India, IRCTC, IMDb, Microsoft | Myntra: vertical text is missing (own page). Others unknown | Open |

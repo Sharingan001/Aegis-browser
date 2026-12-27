@@ -28,6 +28,7 @@ use style::computed_values::mix_blend_mode::T as ComputedMixBlendMode;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::computed_values::text_decoration_style::T as ComputedTextDecorationStyle;
 use style::computed_values::text_decoration_thickness::T as TextDecorationThickness;
+use style::device::Device;
 use style::dom::OpaqueNode;
 use style::properties::ComputedValues;
 use style::properties::longhands::visibility::computed_value::T as Visibility;
@@ -40,6 +41,7 @@ use style::values::computed::{
 use style::values::generics::NonNegative;
 use style::values::generics::color::ColorOrAuto;
 use style::values::generics::rect::Rect as StyleRect;
+use style::values::specified::color::SystemColor;
 use style::values::specified::text::TextDecorationLine;
 use style_traits::{CSSPixel as StyloCSSPixel, DevicePixel as StyloDevicePixel};
 use webrender_api::units::{
@@ -75,12 +77,14 @@ mod clip;
 mod conversions;
 mod gradient;
 mod hit_test;
+mod mask;
 mod paint_timing_handler;
 mod paint_traversal;
 mod painted_region;
 mod stacking_context;
 
 pub(crate) use hit_test::{ClosestFragmentSearch, HitTest};
+pub(crate) use mask::MaskStore;
 pub(crate) use paint_timing_handler::{
     ContainerTimingRootChain, ContainerTimingRoots, PaintTimingHandler,
 };
@@ -154,6 +158,12 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// Glyphs of the text fragment being built, reused across fragments to avoid
     /// an allocation per fragment.
     glyph_buffer: Vec<GlyphInstance>,
+
+    /// The masks of boxes (Aegis patch 28).
+    masks: &'a mut MaskStore,
+
+    /// Knows whether the user wants dark pages (Aegis patch 29).
+    device: &'a Device,
 }
 
 struct InspectorHighlight {
@@ -195,6 +205,13 @@ impl InspectorHighlight {
 }
 
 impl DisplayListBuilder<'_> {
+    /// The color below the content of an element with dark colors, otherwise nothing (Aegis patch 29).
+    fn dark_canvas(&self, style: &ComputedValues) -> Option<AbsoluteColor> {
+        let color_scheme = style.get_inherited_ui().color_scheme_bits();
+        let color = self.device.system_color(SystemColor::Canvas, color_scheme);
+        (color != AbsoluteColor::WHITE).then_some(color)
+    }
+
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn build(
         stacking_context_tree: &mut StackingContextTree,
@@ -206,6 +223,8 @@ impl DisplayListBuilder<'_> {
         paint_timing_handler: &mut PaintTimingHandler,
         reflow_statistics: &mut ReflowStatistics,
         frame_focused: bool,
+        masks: &mut MaskStore,
+        device: &Device,
     ) -> BuiltDisplayList {
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
@@ -252,6 +271,8 @@ impl DisplayListBuilder<'_> {
             shell_background_color,
             frame_focused,
             glyph_buffer: Vec::new(),
+            masks,
+            device,
         };
 
         // Clear any caret color from previous display list constructions.
@@ -521,7 +542,8 @@ impl DisplayListBuilder<'_> {
                     effects.backdrop_filter.0.is_empty() &&
                     effects.opacity == 1.0 &&
                     effects.mix_blend_mode == ComputedMixBlendMode::Normal &&
-                    style.get_svg().clip_path == ComputedClipPath::None
+                    style.get_svg().clip_path == ComputedClipPath::None &&
+                    !style.has_mask()
                 {
                     return false;
                 }
@@ -562,6 +584,12 @@ impl DisplayListBuilder<'_> {
             clip_id => Some(self.clip_chain_id(clip_id)),
         };
         let spatial_id = self.spatial_id(stacking_context.scroll_tree_node_id);
+        // Aegis patch 28. Only a stacking context may have such a clip, WebRender stops at boxes
+        // with one.
+        let clip_chain_id = match stacking_context.fragment() {
+            Some(fragment) => self.add_mask(clip_chain_id, spatial_id, stacking_context, fragment),
+            None => clip_chain_id,
+        };
 
         self.wr().push_stacking_context(
             spatial_id,
@@ -911,6 +939,12 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         );
 
         let common = self.common_properties(state, rect, &style);
+        // Aegis patch 29: a light page inside a dark one stays readable. A dark one covers this.
+        // <https://drafts.csswg.org/css-color-adjust/#color-scheme-effect>
+        if self.dark_canvas(&style).is_some() {
+            self.wr()
+                .push_rect(&common, rect, rgba(AbsoluteColor::WHITE));
+        }
         self.wr().push_iframe(
             rect,
             common.clip_rect,
@@ -1077,12 +1111,6 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             }
         };
 
-        // This can happen if the root fragment does not have a `<body>` child (either because it is
-        // `display: none` or `display: contents`) or if the `<body>`'s background is transparent.
-        if source_style.background_is_transparent() {
-            return;
-        }
-
         // The painting area is theoretically the infinite 2D plane,
         // but we need a rectangle with finite coordinates.
         //
@@ -1094,6 +1122,18 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             .initial_containing_block
             .union(&self.fragment_tree.scrollable_overflow())
             .to_webrender();
+
+        // Aegis patch 29: a page that supports dark colors gets light letters, which need this.
+        if let Some(color) = self.dark_canvas(&fragment.style()) {
+            let common = self.common_properties(state, painting_area, &source_style);
+            self.wr().push_rect(&common, painting_area, rgba(color));
+        }
+
+        // This can happen if the root fragment does not have a `<body>` child (either because it is
+        // `display: none` or `display: contents`) or if the `<body>`'s background is transparent.
+        if source_style.background_is_transparent() {
+            return;
+        }
 
         let background_color =
             source_style.resolve_color(&source_style.get_background().background_color);

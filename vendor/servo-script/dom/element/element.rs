@@ -149,6 +149,7 @@ use crate::dom::html::htmlembedelement::HTMLEmbedElement;
 use crate::dom::html::htmlfieldsetelement::HTMLFieldSetElement;
 use crate::dom::html::htmlfontelement::HTMLFontElement;
 use crate::dom::html::htmlformelement::FormControlElementHelpers;
+use crate::dom::html::htmlhtmlelement::HTMLHtmlElement;
 use crate::dom::html::htmlhrelement::{HTMLHRElement, SizePresentationalHint};
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
@@ -1339,7 +1340,19 @@ impl<'dom> LayoutDom<'dom, Element> {
         // TODO: Move HTML presentational hints handling into
         // HTMLElement::synthesize_presentational_hints_for_legacy_attributes
         let document = self.upcast::<Node>().owner_doc_for_layout();
-        let mut property_declaration_block = None;
+        // Aegis patch 29: <https://html.spec.whatwg.org/multipage/#meta-color-scheme>
+        let mut property_declaration_block = document
+            .color_scheme()
+            .filter(|_| self.downcast::<HTMLHtmlElement>().is_some())
+            .map(|color_scheme| {
+                parse_style_attribute(
+                    &format!("color-scheme: {color_scheme}"),
+                    &UrlExtraData(document.url_for_layout().get_arc()),
+                    None,
+                    document.quirks_mode(),
+                    CssRuleType::Style,
+                )
+            });
         let mut push = |declaration| {
             property_declaration_block
                 .get_or_insert_with(PropertyDeclarationBlock::default)

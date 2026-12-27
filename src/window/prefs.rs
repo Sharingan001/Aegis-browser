@@ -66,11 +66,17 @@ pub(super) const SECTIONS: [(Section, char, &str); 16] = [
     (Section::About, icon::INFO, "About"),
 ];
 
+const THEMES: [(Theme, &str); 3] = [
+    (Theme::System, "As Windows"),
+    (Theme::Dark, "Dark"),
+    (Theme::Light, "Light"),
+];
+
 /// Looks that set several choices at once: name, theme, colors, accent and density.
 const LOOKS: [(&str, Theme, Palette, usize, Density); 4] = [
     (
         "Aegis",
-        Theme::Dark,
+        Theme::System,
         Palette::Graphite,
         0,
         Density::Standard,
@@ -635,16 +641,11 @@ impl View<'_> {
         );
         rows.choice(
             "Theme",
-            "System follows the app mode of Windows.",
+            "Dark or light as the apps of Windows, or always the same.",
             &mut new.theme,
             &usual.theme,
             |ui, value| {
-                let all = [
-                    (Theme::System, "System"),
-                    (Theme::Dark, "Dark"),
-                    (Theme::Light, "Light"),
-                ];
-                segments(ui, value, &all);
+                segments(ui, value, &THEMES);
             },
         );
         let (dark, accent) = (rows.ui.visuals().dark_mode, new.accent);
@@ -792,11 +793,14 @@ impl View<'_> {
                 list(ui, "Zoom of new tabs", value, &all, &other);
             },
         );
-        rows.switch(
-            "Ask pages for dark colors",
-            "Only pages that offer them change. Every site can see this choice, which helps to recognize you.",
-            &mut new.dark_pages,
-            usual.dark_pages,
+        rows.choice(
+            "Theme of pages",
+            "Only pages that offer dark colors change. Every site can see which it gets, so \"As Windows\" is always light in Research.",
+            &mut new.page_theme,
+            &usual.page_theme,
+            |ui, value| {
+                segments(ui, value, &THEMES);
+            },
         );
     }
 

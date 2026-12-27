@@ -118,7 +118,7 @@ adblock = { path = "vendor/adblock" }
 derive_more = { path = "vendor/derive_more" }
 # Lets the browser talk to a sandboxed page process without giving it any rights (D-032).
 ipc-channel = { path = "vendor/ipc-channel" }
-# Puts "…" where a page cuts a text (D-061).
+# Puts "…" where a page cuts a text (D-061), and cuts icons out of colors (D-062).
 servo-layout = { path = "vendor/servo-layout" }
 # Tells the browser where a redirect leads, so that Link Guard can stop it (D-035).
 servo-net = { path = "vendor/servo-net" }
@@ -128,7 +128,7 @@ servo-fonts = { path = "vendor/servo-fonts" }
 servo-script-bindings = { path = "vendor/servo-script-bindings" }
 # Keeps sites inside other sites from using cookies and storage (D-046).
 servo-script = { path = "vendor/servo-script" }
-# The one change: Servo's pages can limit a text to some lines (D-061).
+# Pages can limit a text to some lines (D-061), and only those that offer dark colors are dark (D-063).
 stylo = { path = "vendor/stylo" }
 # Draws with the graphics card also where that is one by Intel (D-059).
 surfman = { path = "vendor/surfman" }

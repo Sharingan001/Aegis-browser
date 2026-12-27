@@ -25,7 +25,7 @@ use aegis::handoff::{self, Outcome, Refusal};
 use aegis::ledger::Change;
 use aegis::linkguard::Level;
 use aegis::profile::{Profile, now};
-use aegis::settings::Settings;
+use aegis::settings::{Settings, Theme};
 use aegis::update::{Source, Update};
 use aegis::window::check_controls;
 use aegis::xray::Finding;
@@ -103,6 +103,7 @@ const SCENARIOS: &[Scenario] = &[
     ("pages_have_what_sites_expect", pages_have_what_sites_expect),
     ("icons_take_the_pages_colors", icons_take_the_pages_colors),
     ("long_texts_end_with_dots", long_texts_end_with_dots),
+    ("masks_cut_out_shapes", masks_cut_out_shapes),
     ("sound_and_video_play", sound_and_video_play),
     ("films_in_pieces_play", films_in_pieces_play),
     ("places_of_ads_are_hidden", places_of_ads_are_hidden),
@@ -203,6 +204,7 @@ const SCENARIOS: &[Scenario] = &[
     ("plain_scripts_setting", plain_scripts_setting),
     ("settings_need_the_audit_log", settings_need_the_audit_log),
     ("pages_get_zoom_and_theme", pages_get_zoom_and_theme),
+    ("only_pages_that_can_are_dark", only_pages_that_can_are_dark),
     ("loading_can_be_stopped", loading_can_be_stopped),
     ("words_are_found", words_are_found),
     ("sites_can_ask_for_a_sign_in", sites_can_ask_for_a_sign_in),
@@ -775,6 +777,7 @@ impl Browser {
     }
 
     /// Reads something from a picture of the page, given its colors at x and y.
+    #[track_caller]
     fn see<T: Send + 'static>(
         &mut self,
         read: impl FnOnce(&dyn Fn(u32, u32) -> [u8; 4]) -> T + Send + 'static,
@@ -1714,6 +1717,150 @@ fn icons_take_the_pages_colors(dir: &Path) {
     b.wait("the icon in the frame", |b| b.color() == "blue");
 }
 
+/// Many sites make icons from a color and a mask, for example Wikipedia (patch 28, D-062).
+fn masks_cut_out_shapes(dir: &Path) {
+    let left = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><path d='M0 0h20v40H0z'/></svg>";
+    let server = Server::start(move |path| {
+        match path {
+        "/left.svg" => page("Content-Type: image/svg+xml\r\n", left),
+        "/missing.svg" => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        _ => page(
+            "",
+            "<title>start</title><style>
+            body { margin: 0 }
+            #box { width: 40px; height: 40px; background: red; box-sizing: border-box }
+            #box div { height: 40px; background: blue }
+            </style><div id=place></div><script>
+            const picture = inside => `url(\"data:image/svg+xml,${encodeURIComponent(
+                `<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'>${inside}</svg>`)}\")`;
+            const left = 'linear-gradient(90deg, #000 50%, transparent 50%)';
+            const top_ = 'linear-gradient(#000 50%, transparent 50%)';
+            const all = 'linear-gradient(#000 0 0)';
+            const show = (style, inside = '') => {
+                place.innerHTML = `<div id=box>${inside}</div>`;
+                box.style.cssText = style;
+            };
+            </script>",
+        ),
+    }
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    // The four quarters of the box: red, blue, half, or nothing.
+    let quarters = |b: &mut Browser, width: u32| -> String {
+        b.see(move |at| {
+            [(5, 5), (width - 5, 5), (5, 35), (width - 5, 35)]
+                .map(|(x, y)| match at(x, y) {
+                    [255, 0, 0, _] => 'r',
+                    [0, 0, 255, _] => 'b',
+                    [255, 126..=129, 126..=129, _] => 'h',
+                    [255, 255, 255, _] => '.',
+                    _ => '?',
+                })
+                .iter()
+                .collect()
+        })
+    };
+    for (name, style, expected) in [
+        ("nothing", "", "rrrr"),
+        ("none", "mask: none", "rrrr"),
+        (
+            "picture",
+            "mask: ${picture('<path d=\"M0 0h20v40H0z\"/>')}",
+            "r.r.",
+        ),
+        ("old name", "-webkit-mask-image: ${left}", "r.r."),
+        ("server", "mask-image: url(/left.svg)", "r.r."),
+        ("missing", "mask-image: url(/missing.svg)", "...."),
+        (
+            "place",
+            "mask: ${all} right bottom / 20px 20px no-repeat",
+            "...r",
+        ),
+        ("rows", "mask: ${all} 0 0 / 20px 20px repeat-x", "rr.."),
+        (
+            "smaller",
+            "mask: ${picture('<path d=\"M0 0h20v40H0z\"/>')} 0 0 / 20px 20px no-repeat",
+            "r...",
+        ),
+        ("half", "mask: linear-gradient(rgb(0 0 0 / .5) 0 0)", "hhhh"),
+        (
+            "circle",
+            "mask: radial-gradient(circle at 0 0, #000 20px, transparent 20px)",
+            "r...",
+        ),
+        (
+            "angle",
+            "mask: conic-gradient(#000 25%, transparent 25%)",
+            ".r..",
+        ),
+        (
+            "inner box",
+            "padding: 20px 0 0 20px; mask: ${all} content-box",
+            "...r",
+        ),
+        ("both", "mask: ${left}, ${top_}", "rrr."),
+        (
+            "common",
+            "mask: ${left}, ${top_}; mask-composite: intersect",
+            "r...",
+        ),
+        (
+            "first only",
+            "mask: ${left}, ${top_}; mask-composite: subtract",
+            "..r.",
+        ),
+        (
+            "one of them",
+            "mask: ${left}, ${top_}; mask-composite: exclude",
+            ".rr.",
+        ),
+        (
+            "one layer",
+            "mask: ${left}; mask-composite: intersect",
+            "r.r.",
+        ),
+        (
+            "light",
+            "mask: linear-gradient(90deg, #fff 50%, #000 50%); mask-mode: luminance",
+            "r.r.",
+        ),
+        // Not supported, so the box stays whole instead of disappearing.
+        ("in the page", "mask: url(#somewhere)", "rrrr"),
+    ] {
+        b.js(&format!("show(`{style}`); 0"));
+        assert_eq!(quarters(&mut b, 40), expected, "{name}");
+    }
+
+    // Everything inside is cut too, as one: half of blue over red has no red.
+    b.js("show(`mask: ${left}`, '<div></div>'); 0");
+    assert_eq!(quarters(&mut b, 40), "b.b.");
+    b.js("show('mask: linear-gradient(rgb(0 0 0 / .5) 0 0)', '<div></div>'); 0");
+    let mixed = b.see(|at| at(20, 20));
+    assert!(mixed[0].abs_diff(128) < 3 && mixed[2] == 255, "{mixed:?}");
+    // What is cut away can still be clicked.
+    b.js("show(`mask: ${left}`); 0");
+    assert_eq!(
+        b.js("document.elementFromPoint(35, 5).id + ' ' + CSS.supports('mask-image', 'none')"),
+        text("box true")
+    );
+    // The mask goes with the size of the box, and changes by a script.
+    b.js("box.style.width = '100px'; 0");
+    assert_eq!(quarters(&mut b, 100), "r.r.");
+    assert_eq!(b.see(|at| (at(48, 20)[1], at(52, 20)[1])), (0, 255));
+    for step in 0..12 {
+        let (style, expected) = [("${left}", "r.r."), ("${top_}", "rr..")][step % 2];
+        b.js(&format!(
+            "box.style.width = '{}px'; box.style.mask = `{style}`; 0",
+            60 + step
+        ));
+        assert_eq!(quarters(&mut b, 60 + step as u32), expected, "step {step}");
+    }
+    b.js("box.style.mask = 'none'; 0");
+    assert_eq!(quarters(&mut b, 71), "rrrr");
+}
+
 /// Long texts end with "…" where they are cut, as on GitHub, or after some lines, as on Reddit
 /// (patches 26 and 27, D-061).
 fn long_texts_end_with_dots(dir: &Path) {
@@ -2592,6 +2739,18 @@ fn tor_pages_do_not_learn_the_place(dir: &Path) {
         new Date(0).toLocaleDateString()].join('|')";
     let nothing = text("0|UTC|en-US|en-US|en-US|1/1/1970");
     assert_eq!(b.js(asked), nothing);
+    // Nor whether Windows is dark. Only the user's own choice counts.
+    let dark = "matchMedia('(prefers-color-scheme: dark)').matches";
+    for (theme, expected) in [
+        (Theme::System, false),
+        (Theme::Dark, true),
+        (Theme::System, false),
+    ] {
+        b.engine.with_profile(|p| p.settings.page_theme = theme);
+        b.engine.set_system_dark(true);
+        b.engine.show_theme(&b.tab);
+        b.wait("the theme", |b| b.js(dark) == JSValue::Boolean(expected));
+    }
     b.js(&format!(
         "var heard = ''; const code = `postMessage({asked})`;
         new Worker(URL.createObjectURL(new Blob([code]))).onmessage = (e) => heard = e.data; 0"
@@ -3835,7 +3994,7 @@ fn settings_need_the_audit_log(dir: &Path) {
 fn pages_get_zoom_and_theme(dir: &Path) {
     let server = Server::start(|_| page("", "<title>ready</title>"));
     let mut b = Browser::start_set("standard", dir, |s| {
-        s.dark_pages = true;
+        s.page_theme = Theme::Dark;
         s.page_zoom = 150;
     });
     b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
@@ -3843,9 +4002,140 @@ fn pages_get_zoom_and_theme(dir: &Path) {
     let dark = "matchMedia('(prefers-color-scheme: dark)').matches";
     assert_eq!(b.js(dark), JSValue::Boolean(true));
     assert_eq!(b.js("devicePixelRatio"), JSValue::Number(1.5));
-    b.engine.with_profile(|p| p.settings.dark_pages = false);
-    b.engine.show_theme(&b.tab);
-    b.wait("light colors", |b| b.js(dark) == JSValue::Boolean(false));
+    // As Windows is, unless the user chose something else.
+    for (theme, system, expected) in [
+        (Theme::Light, true, false),
+        (Theme::System, true, true),
+        (Theme::System, false, false),
+        (Theme::Dark, false, true),
+        (Theme::System, true, true),
+    ] {
+        b.engine.with_profile(|p| p.settings.page_theme = theme);
+        b.engine.set_system_dark(system);
+        b.engine.show_theme(&b.tab);
+        let what = format!("{theme:?}, Windows dark: {system}");
+        b.wait(&what, |b| b.js(dark) == JSValue::Boolean(expected));
+    }
+    // Also in a new tab.
+    b.tab = b.engine.open(server.url("127.0.0.1", "/again"), 1.0);
+    b.wait_title("ready");
+    assert_eq!(b.js(dark), JSValue::Boolean(true));
+}
+
+/// A page gets dark colors only where it says that it can. Before patch 29 all pages had light
+/// letters then, on white (D-063).
+fn only_pages_that_can_are_dark(dir: &Path) {
+    let frame = |inside: &str| {
+        page(
+            "",
+            &format!(
+                "<title>frame</title><meta name=color-scheme content='light dark'><body style='margin: 0'>
+                <iframe style='width: 400px; height: 200px; border: 0'
+                srcdoc=\"{inside}<body style='margin: 0; font: 100px/100px Consolas'>&#x2588;\"></iframe>"
+            ),
+        )
+    };
+    let server = Server::start(move |path| match path {
+        "/light" => frame(""),
+        "/dark" => frame("<meta name=color-scheme content=dark>"),
+        _ => page("", "<title>start</title>"),
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    b.js(
+        "const show = (style, meta) => {
+            document.documentElement.innerHTML = `<head><style>body { margin: 0; font: 100px/100px Consolas }
+                input { position: absolute; left: 200px; top: 0; width: 100px; height: 100px; border: 0 }
+                ${style}</style></head><body>&#x2588;<input></body>`;
+            if (meta) {
+                const element = document.createElement('meta');
+                element.name = 'Color-Scheme';
+                element.content = meta;
+                document.head.append(element);
+            }
+        }; 0",
+    );
+    // Style and meta element of the page, and its colors where the user wants light and dark pages:
+    // the page, the letters, a text field.
+    let light = [255, 0, 255];
+    let dark = [30, 232, 45];
+    for (name, style, meta, wants_light, wants_dark) in [
+        ("silent", "", "", light, light),
+        (
+            "both",
+            ":root { color-scheme: light dark }",
+            "",
+            light,
+            dark,
+        ),
+        ("dark", ":root { color-scheme: dark }", "", dark, dark),
+        ("light", ":root { color-scheme: light }", "", light, light),
+        ("meta both", "", "light dark", light, dark),
+        ("meta dark", "", "DARK", dark, dark),
+        ("meta wrong", "", "light,dark", light, light),
+        (
+            "style first",
+            ":root { color-scheme: light }",
+            "dark",
+            light,
+            light,
+        ),
+        (
+            "own",
+            ":root { color-scheme: dark; background: #808080 }",
+            "",
+            [128, 232, 45],
+            [128, 232, 45],
+        ),
+        (
+            "choice",
+            "body { background: light-dark(#808080, #404040) }",
+            "",
+            [128, 0, 255],
+            [128, 0, 255],
+        ),
+    ] {
+        for (theme, expected) in [(Theme::Light, wants_light), (Theme::Dark, wants_dark)] {
+            b.engine.with_profile(|p| p.settings.page_theme = theme);
+            b.engine.show_theme(&b.tab);
+            b.js(&format!("show('{style}', '{meta}'); 0"));
+            let seen = b.see(|at| [at(500, 300)[0], at(20, 50)[0], at(250, 50)[0]]);
+            assert_eq!(seen, expected, "{name}, {theme:?}");
+            // What the page says is not what the user wants.
+            assert_eq!(
+                b.js("matchMedia('(prefers-color-scheme: dark)').matches"),
+                JSValue::Boolean(theme == Theme::Dark)
+            );
+        }
+    }
+    // The page changes with the user's choice and with its meta element.
+    b.js("show('', 'light dark'); 0");
+    for (theme, expected) in [(Theme::Light, light), (Theme::Dark, dark)] {
+        b.engine.with_profile(|p| p.settings.page_theme = theme);
+        b.engine.show_theme(&b.tab);
+        b.wait("the other colors", |b| {
+            b.see(|at| [at(500, 300)[0], at(20, 50)[0], at(250, 50)[0]]) == expected
+        });
+    }
+    b.js("document.querySelector('meta').content = 'light'; 0");
+    assert_eq!(b.see(|at| at(500, 300)[0]), 255);
+    b.js("document.querySelector('meta').content = 'dark'; 0");
+    assert_eq!(b.see(|at| at(500, 300)[0]), 30);
+    b.js("document.querySelector('meta').remove(); 0");
+    assert_eq!(b.see(|at| at(500, 300)[0]), 255);
+    // A page inside keeps its own colors, and is never dark letters on dark.
+    for (path, expected) in [("/light", light), ("/dark", dark)] {
+        b.engine.navigate(&b.tab, server.url("plain.test", path));
+        b.wait_title("frame");
+        assert_eq!(
+            b.see(|at| [at(500, 300)[0], at(300, 150)[0], at(20, 50)[0]]),
+            [dark[0], expected[0], expected[1]],
+            "{path}"
+        );
+        b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+        b.wait_title("start");
+    }
 }
 
 fn loading_can_be_stopped(dir: &Path) {

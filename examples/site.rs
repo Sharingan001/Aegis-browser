@@ -1,6 +1,6 @@
 //! Opens one real site in Aegis's engine and prints what went wrong. For looking for bugs by
 //! hand; the tests never use real sites.
-//!   cargo run --release --example site -- <folder> <blocker: on|off> <seconds> <address> [script] [script after 10 seconds]
+//!   cargo run --release --example site -- <folder> <blocker: on|off|on,dark> <seconds> <address> [script] [script after 10 seconds]
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -34,13 +34,16 @@ fn main() -> ExitCode {
         return code;
     }
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let (dir, blocker) = (Path::new(&arguments[0]), arguments[1] == "on");
+    let (dir, blocker) = (Path::new(&arguments[0]), arguments[1].starts_with("on"));
     let seconds: u64 = arguments[2].parse().unwrap();
     let url = Url::parse(&arguments[3]).unwrap();
     let cell = Cell::parse("standard").unwrap();
     let mut profile = cell.open(dir).unwrap();
     profile.settings.developer = true;
     profile.settings.block_ads = blocker;
+    if arguments[1].ends_with(",dark") {
+        profile.settings.page_theme = aegis::settings::Theme::Dark;
+    }
     let (sender, woken) = channel();
     let size = winit::dpi::PhysicalSize::new(1200, 900);
     let context = Rc::new(SoftwareRenderingContext::new(size).unwrap());

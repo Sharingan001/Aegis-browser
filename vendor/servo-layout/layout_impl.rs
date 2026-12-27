@@ -91,7 +91,8 @@ use webrender_api::units::{DevicePixel, LayoutRect, LayoutVector2D};
 use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap, AccessibilityTree};
 use crate::context::{CachedImageOrError, ImageResolver, LayoutContext};
 use crate::display_list::{
-    DisplayListBuilder, HitTest, PaintTimingHandler, StackingContextTree, TopLayerContents,
+    DisplayListBuilder, HitTest, MaskStore, PaintTimingHandler, StackingContextTree,
+    TopLayerContents,
 };
 use crate::dom::NodeExt;
 use crate::query::{
@@ -218,6 +219,9 @@ pub struct LayoutThread {
 
     /// Cross-process access to the `Paint` API.
     paint_api: CrossProcessPaintApi,
+
+    /// The masks of boxes (Aegis patch 28).
+    masks: RefCell<MaskStore>,
 
     /// Debug options, copied from configuration to this `LayoutThread` in order
     /// to avoid having to constantly access the thread-safe global options.
@@ -866,9 +870,10 @@ impl Layout for LayoutThread {
 
 impl LayoutThread {
     fn new(config: LayoutConfig) -> LayoutThread {
-        // Aegis patches 26 and 27: this layout can do both, so pages may ask for them.
+        // Aegis patches 26, 27 and 28: this layout can do them, so pages may ask for them.
         stylo_static_prefs::set_pref!("layout.css.text-overflow.enabled", true);
         stylo_static_prefs::set_pref!("layout.css.display-webkit-box.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.masking.enabled", true);
 
         // Let webrender know about this pipeline by sending an empty display list.
         config
@@ -914,6 +919,7 @@ impl LayoutThread {
                 .send(ScriptThreadMessage::WebFontLoadFinished(pipeline_id, event));
         };
 
+        let masks = MaskStore::new(config.paint_api.clone(), &config.url);
         LayoutThread {
             id: config.id,
             webview_id: config.webview_id,
@@ -934,6 +940,7 @@ impl LayoutThread {
             box_tree: Default::default(),
             fragment_tree: Default::default(),
             stacking_context_tree: Default::default(),
+            masks: RefCell::new(masks),
             paint_api: config.paint_api,
             stylist: Stylist::new(device, QuirksMode::NoQuirks),
             resolved_images_cache: Default::default(),
@@ -1679,6 +1686,8 @@ impl LayoutThread {
             paint_timing_handler,
             reflow_statistics,
             reflow_request.frame_focused,
+            &mut self.masks.borrow_mut(),
+            self.stylist.device(),
         );
 
         stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
@@ -1709,6 +1718,7 @@ impl LayoutThread {
             &stacking_context_tree.paint_info,
             built_display_list,
         );
+        self.masks.borrow_mut().clean();
 
         let (keys, instance_keys) = self
             .font_context

@@ -13,10 +13,21 @@ use crate::relay::{self, DEFAULT_RESOLVER};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
-    System,
     #[default]
+    System,
     Dark,
     Light,
+}
+
+impl Theme {
+    /// Whether this means dark. `system` tells whether Windows is dark.
+    pub fn is_dark(self, system: bool) -> bool {
+        match self {
+            Self::System => system,
+            Self::Dark => true,
+            Self::Light => false,
+        }
+    }
 }
 
 /// The colors of the window, each in a dark and a light form. Files keep the names that
@@ -158,7 +169,7 @@ pub const EXPERIMENTS: [(&str, &str, &str); 4] = [
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Counts changes of the usual look. Files before 0.9.0 lack it.
+    /// Counts changes of the usual look. Files before 0.9.0 lack it, those before 0.15.0 have 1.
     #[serde(default)]
     pub look: u32,
     pub link_cleaner: bool,
@@ -195,7 +206,10 @@ pub struct Settings {
     pub side_rail: bool,
     /// The part of the sidebar that is open, or empty.
     pub sidebar: String,
-    /// Tells pages that the user prefers dark colors, which they can see.
+    /// Which colors pages are asked for. They can see the choice.
+    pub page_theme: Theme,
+    /// Only read, from files before 0.15.0.
+    #[serde(skip_serializing)]
     pub dark_pages: bool,
     /// Percent, for new tabs.
     pub page_zoom: u32,
@@ -256,7 +270,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            look: 1,
+            look: 2,
             link_cleaner: true,
             link_cleaner_keep: KeepMap::new(),
             sweep_after_days: 14,
@@ -279,6 +293,7 @@ impl Default for Settings {
             home_button: true,
             side_rail: true,
             sidebar: String::new(),
+            page_theme: Theme::default(),
             dark_pages: false,
             page_zoom: 100,
             page_text: 16,
@@ -337,6 +352,15 @@ impl Settings {
         let usual = Self::default();
         if self.look == 0 && self.accent == BEFORE {
             self.accent = usual.accent;
+        }
+        if self.look < 2 {
+            // Every window was dark until the user chose, so the file does not tell a choice.
+            if self.theme == Theme::Dark {
+                self.theme = Theme::System;
+            }
+            if std::mem::take(&mut self.dark_pages) {
+                self.page_theme = Theme::Dark;
+            }
         }
         self.look = usual.look;
         if FONTS.iter().all(|(name, ..)| *name != self.font) {
@@ -503,6 +527,30 @@ mod tests {
             BEFORE
         );
         assert_eq!(read(r#"{"palette": "ember"}"#).palette, Palette::Stone);
+        // Window and pages now follow Windows, unless the user chose something else.
+        for (file, window, pages) in [
+            (
+                r#"{"look": 1, "theme": "dark", "dark_pages": false}"#,
+                Theme::System,
+                Theme::System,
+            ),
+            (
+                r#"{"look": 1, "theme": "light", "dark_pages": true}"#,
+                Theme::Light,
+                Theme::Dark,
+            ),
+            (
+                r#"{"look": 2, "theme": "dark", "page_theme": "light"}"#,
+                Theme::Dark,
+                Theme::Light,
+            ),
+        ] {
+            let read = read(file);
+            assert_eq!((read.theme, read.page_theme), (window, pages), "{file}");
+            // Saving and reading again changes nothing.
+            let again = serde_json::from_slice::<Settings>(&serde_json::to_vec(&read).unwrap());
+            assert_eq!(again.unwrap().repaired(), read);
+        }
         let odd = read(r#"{"font": "../x", "experiments": ["columns", "x"], "page_text": 900}"#);
         assert_eq!(odd.font, "Segoe UI");
         assert_eq!(odd.experiments, ["columns"]);

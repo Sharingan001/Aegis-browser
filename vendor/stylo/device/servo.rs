@@ -428,17 +428,15 @@ impl Device {
         let supports_dark_mode = color_scheme_flags.contains(ColorSchemeFlags::DARK);
         let supports_light_mode = color_scheme_flags.contains(ColorSchemeFlags::LIGHT);
 
-        // If only one is supported, then use dark mode if it was the supported one.
-        if supports_dark_mode != supports_light_mode {
-            return supports_dark_mode;
-        }
-
-        // If either both or none are supported, then use the preferred color scheme
-        // to determine whether the user wants dark mode.
-        return self.color_scheme() == PrefersColorScheme::Dark;
+        // Aegis patch 29: a page that supports neither was dark too, where the user wants dark
+        // pages. Such pages do not expect that, and other browsers show them light.
+        // <https://drafts.csswg.org/css-color-adjust/#color-scheme-prop>
+        supports_dark_mode &&
+            (!supports_light_mode || self.color_scheme() == PrefersColorScheme::Dark)
     }
 
-    pub(crate) fn system_color(
+    /// The color that a system color stands for. Public since Aegis patch 29.
+    pub fn system_color(
         &self,
         system_color: SystemColor,
         color_scheme_flags: ColorSchemeFlags,

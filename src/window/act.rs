@@ -764,14 +764,8 @@ impl Browser {
 
     pub(super) fn set(&mut self, new: Settings) {
         let new = new.repaired();
-        let old = self.engine().with_profile(|p| p.settings.clone());
         if let Err(e) = self.engine().set_settings(new.clone()) {
             return self.tell(e);
-        }
-        if new.dark_pages != old.dark_pages {
-            for tab in &self.tabs {
-                self.engine().show_theme(&tab.view);
-            }
         }
         if !new.developer {
             self.dock = false;
