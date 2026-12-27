@@ -324,7 +324,8 @@ fn run_apart(name: &str) -> Result<(), String> {
         .stderr(file)
         .spawn()
         .map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(90);
+    // Only for tests that hang. Using every control takes 42 s here, and up to 90 s on GitHub.
+    let deadline = Instant::now() + Duration::from_secs(180);
     let failure = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) if status.success() => return Ok(()),
