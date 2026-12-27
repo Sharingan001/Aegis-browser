@@ -1578,3 +1578,47 @@ engine, but open no window of Aegis.
 
 **Not tested:** the window on a computer that really has no driver, a computer with Intel or AMD graphics alone, a real 4K screen, and several
 screens.
+
+## D-060 - 2026-12-28 - Icons take their colors from the page
+
+**Decision (owner):** of the causes in [AUDIT.md](AUDIT.md), "Websites, 2026-12-27", this one first. Logos and icons were black, and on
+black bars not visible: GitHub, Facebook, Twitch, IMDb, Reddit and others.
+
+**Cause:** the engine makes a picture from each `<svg>` in a page and gives it to the library `resvg`, which sees only the drawing. The
+page's CSS, `currentColor` and variables did not reach it. The engine also hid everything inside an `<svg>` from its styles
+(`svg > * { display: none }`), so it did not even know the colors.
+
+**Changes:**
+
+- A stylesheet of Aegis (`DRAWINGS` in `src/engine.rs`), through Servo's interface for user styles, lets the engine work out these styles.
+  It also switches off movements by CSS inside drawings, as before: each step would be a new picture.
+- **Patch 24** (`vendor/servo-script`): 15 styles of the page (colors, lines, visibility) are written into the copy that becomes the
+  picture. A part that only inherits gets nothing, so a `<style>` in the drawing still counts. After each change of styles the
+  drawings are compared, and those with other colors are drawn again, for example under the mouse. The old picture stays until
+  the new one is ready.
+- Patch 24 also gives each drawing a picture of its own. Equal ones shared one, and when the first changed or left the page, the others
+  disappeared. This was so on all sites.
+- **Patch 25** (`vendor/servo-net`): a replaced picture is deleted at the next change, not while it is still on the screen.
+- These pictures do not appear in the list of requests of the developer tools, or they would push out the real ones.
+
+**Tried and dropped:** drawing small icons at once instead of in another thread. They still blinked, because a picture also has to wait for
+a number from the main process, which come ten at a time.
+
+**Measured** on the author's computer, a page with 1000 equal icons, three runs each:
+
+| | Before | Now |
+|---|---|---|
+| A change of the layout | 0.2 ms | 0.3 to 0.4 ms |
+| All 1000 change color | 2 ms, and stayed black | 7 to 9 ms |
+| Memory of all processes | 125 to 127 MB | 173 to 176 MB |
+
+**Tests:** `icons_take_the_pages_colors` (nine ways to color, no blinking in three changes, an equal icon stays, an icon in a frame) failed before and passed
+ten times of ten. `diagnostics_hide_secrets` covers the list of requests. By hand: the 28 sites again, beside their pictures from
+before. Icons are right on GitHub, Facebook, Twitch, IMDb, Reddit, LinkedIn, X, BBC, WhatsApp's start page and others, and no site lost
+anything. Where a site looked different, both engines were opened at the same moment, and both showed the same differences.
+
+All others pass too: 114 unit tests, 89 live tests, 27 of the changed libraries and the installer's.
+
+**Limits:** a drawing whose content a script changes still blinks, as before. Colors of gradients (`stop-color`), text and movements
+inside drawings do not come from the page. A drawing that a script moves to another window keeps its colors there until
+something in it changes.

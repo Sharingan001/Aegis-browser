@@ -103,6 +103,12 @@ impl Diagnostics {
     }
 
     pub fn request(&mut self, tab: Option<WebViewId>, request: &WebResourceRequest) {
+        // The engine makes a picture of its own from each icon in a page (patch 24). Hundreds of them
+        // would push out the requests of the page.
+        let url = request.url.as_url();
+        if url.path().starts_with("image/svg+xml;base64,") && url.fragment().is_some() {
+            return;
+        }
         let entry = Request {
             time: now(),
             tab,

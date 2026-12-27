@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use arti_client::config::{CfgPath, TorClientConfigBuilder};
 use content_security_policy::Destination;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
+use servo::user_contents::UserStyleSheet;
 use servo::{
     AuthenticationRequest, ClipboardDelegate, ConsoleLogLevel, CookieSource,
     CreateNewWebViewRequest, DeviceIntRect, EmbedderControl, EmbedderControlId, EventLoopWaker,
@@ -315,6 +316,12 @@ pub struct Engine {
 /// a dangerous one and hides its search results (D-051).
 // shortcut: always null, a real list needs an engine patch if a site reads its entries.
 const STAND_INS: &str = "Object.defineProperty(Document.prototype, 'all', {configurable: true, enumerable: true, get() { return null }})";
+
+/// The engine hides everything inside an `<svg>` from its styles, so icons did not know the colors
+/// of the page. Patch 24 passes them on (D-060). Without movements: each step would be a new picture.
+const DRAWINGS: &str = "svg > * { display: inline }
+    svg :is(title, desc, metadata, style, script) { display: none }
+    svg * { animation: none !important; transition: none !important }";
 
 fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences {
     let mut prefs = Preferences {
@@ -1267,6 +1274,10 @@ impl Engine {
         let id = config.cell.id();
         let stand_ins = Rc::new(UserContentManager::new(&servo));
         stand_ins.add_script(Rc::new(UserScript::new(STAND_INS.into(), None)));
+        stand_ins.add_stylesheet(Rc::new(UserStyleSheet::new(
+            DRAWINGS.into(),
+            Url::parse("about:aegis").expect("a constant"),
+        )));
         let rules = Rules {
             cell: config.cell,
             preset,

@@ -425,6 +425,7 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - Surround sound was tested with six channels up to the place of each speaker, but this project has no computer with more
   than two speakers. Dolby Digital was not tested at all: there was no file.
 - Tabs have no mute button.
+- Icons drawn inside a page do not move, and blink when a script changes their shape (D-060).
 - Icons that a site cuts out with `mask-image` are colored squares, for example on Wikipedia. CSS columns,
   container queries and vertical text do not work either.
 - A download is recognized by its address (`.zip`, `.pdf` and so on). Files served

@@ -37,9 +37,10 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use servo::{
-    AuthenticationRequest, ClipboardAction, DevicePoint, EmbedderControl, EventLoopWaker,
-    InputEvent, JSValue, JavaScriptEvaluationError, LoadStatus, MouseButton, MouseButtonAction,
-    MouseButtonEvent, MouseMoveEvent, SoftwareRenderingContext, WebView,
+    AuthenticationRequest, ClipboardAction, DeviceIntRect, DeviceIntSize, DevicePoint,
+    EmbedderControl, EventLoopWaker, InputEvent, JSValue, JavaScriptEvaluationError, LoadStatus,
+    MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, RenderingContext,
+    SoftwareRenderingContext, WebView,
 };
 use url::Url;
 
@@ -100,6 +101,7 @@ const SCENARIOS: &[Scenario] = &[
         ads_are_blocked("standard+Work", dir)
     }),
     ("pages_have_what_sites_expect", pages_have_what_sites_expect),
+    ("icons_take_the_pages_colors", icons_take_the_pages_colors),
     ("sound_and_video_play", sound_and_video_play),
     ("films_in_pieces_play", films_in_pieces_play),
     ("places_of_ads_are_hidden", places_of_ads_are_hidden),
@@ -564,6 +566,7 @@ impl EventLoopWaker for Waker {
 
 struct Browser {
     dns: Dns,
+    context: Rc<SoftwareRenderingContext>,
     engine: Engine,
     tab: WebView,
     woken: Receiver<()>,
@@ -614,8 +617,8 @@ impl Browser {
         let host_file = dir.join("hosts");
         fs::write(&host_file, HOSTS).unwrap();
         let (sender, woken) = channel();
-        let context =
-            SoftwareRenderingContext::new(winit::dpi::PhysicalSize::new(800, 600)).unwrap();
+        let size = winit::dpi::PhysicalSize::new(800, 600);
+        let context = Rc::new(SoftwareRenderingContext::new(size).unwrap());
         let dns = Dns::start();
         let mut profile = cell.open(dir).unwrap();
         profile.settings.dns_resolver = dns.url.clone();
@@ -625,7 +628,7 @@ impl Browser {
             dns_roots: dns.roots.clone(),
             tor,
             waker: Box::new(Waker(sender)),
-            context: Rc::new(context),
+            context: context.clone(),
             host_file: Some(host_file),
         })
         .unwrap();
@@ -634,6 +637,7 @@ impl Browser {
         tab.set_focused(true);
         let mut browser = Self {
             dns,
+            context,
             engine,
             tab,
             woken,
@@ -784,11 +788,13 @@ impl Browser {
     }
 
     fn color(&mut self) -> &'static str {
-        match self.pixel() {
-            [r, g, b, 255] if r > 200 && g < 60 && b < 60 => "red",
-            [r, g, b, 255] if r < 60 && g < 60 && b > 200 => "blue",
-            _ => "another color",
-        }
+        color(self.pixel())
+    }
+
+    /// What is on the screen at the same place now, also if the page is not ready.
+    fn color_now(&self) -> &'static str {
+        let all = DeviceIntRect::from_size(DeviceIntSize::new(800, 600));
+        color(self.context.read_to_image(all).unwrap().get_pixel(20, 20).0)
     }
 
     /// The audit log as `event site detail` lines, after checking its seals.
@@ -816,6 +822,14 @@ impl Browser {
         } = self;
         drop((tab, received, warnings, opened, sign_ins, controls));
         engine.close().unwrap();
+    }
+}
+
+fn color(pixel: [u8; 4]) -> &'static str {
+    match pixel {
+        [r, g, b, 255] if r > 200 && g < 60 && b < 60 => "red",
+        [r, g, b, 255] if r < 60 && g < 60 && b > 200 => "blue",
+        _ => "another color",
     }
 }
 
@@ -1603,6 +1617,92 @@ fn pages_have_what_sites_expect(dir: &Path) {
     b.tab = b.opened.remove(0);
     b.wait_title("/new");
     assert_eq!(b.js("String(early)"), text("true"));
+}
+
+/// Icons inside a page take their colors from the page, as on GitHub and Facebook (patch 24, D-060).
+fn icons_take_the_pages_colors(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>start</title><style>
+            body { margin: 0; color: #00f; --paint: #f00 }
+            svg { display: block; width: 40px; height: 40px }
+            #place { height: 40px }
+            .css g path { fill: #f00 }
+            .top { display: none }
+            .server { fill: url(#colors) }
+            </style><div id=place></div><div id=other></div><script>
+            const shape = 'd=\"M0 0h40v40H0z\"';
+            const show = (inside, more = '') => place.innerHTML =
+                `<svg viewBox='0 0 40 40' ${more}>${inside}</svg>`;
+            const steps = {
+                css: () => show(`<g><path ${shape}/></g>`, 'class=css'),
+                current: () => show(`<g><path fill=currentColor ${shape}/></g>`),
+                variable: () => show(`<g><path style='fill: var(--paint)' ${shape}/></g>`),
+                line: () => show(`<path d='M0 20h40' fill=none style='stroke: var(--paint); stroke-width: 40'/>`),
+                hidden: () => show(`<path fill=red ${shape}/><g class=top><path fill=blue ${shape}/></g>`),
+                server: () => show(`<linearGradient id=colors><stop stop-color=red /></linearGradient>
+                    <path class=server ${shape}/>`),
+                symbol: () => {
+                    other.innerHTML = `<svg style='display: none'><symbol id=icon viewBox='0 0 40 40'>
+                        <path fill=currentColor ${shape}/></symbol></svg>`;
+                    show(`<use href='#icon'/>`);
+                },
+                // What the drawing says itself still counts.
+                own: () => show(`<style>.a { fill: red }</style><g class=a><path ${shape}/></g>`, 'fill=none'),
+                attribute: () => show(`<title>words</title><path fill=red ${shape}/>`, 'fill=blue'),
+            };
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    for (step, expected) in [
+        ("css", "red"),
+        ("current", "blue"),
+        ("variable", "red"),
+        ("line", "red"),
+        ("hidden", "red"),
+        ("server", "red"),
+        ("symbol", "blue"),
+        ("own", "red"),
+        ("attribute", "red"),
+    ] {
+        b.js(&format!("steps.{step}(); 0"));
+        assert_eq!(b.color(), expected, "{step}");
+    }
+    assert_eq!(b.js("place.innerText"), text(""));
+
+    // It is drawn again when only the color of the page changes, and does not blink then.
+    b.js("steps.current(); 0");
+    assert_eq!(b.color(), "blue");
+    for (page, expected) in [("#f00", "red"), ("", "blue"), ("#f00", "red")] {
+        b.js(&format!(
+            "setTimeout(() => document.body.style.color = '{page}', 100); 0"
+        ));
+        let mut others = 0;
+        b.wait(expected, |b| {
+            others += usize::from(b.color_now() == "another color");
+            b.color_now() == expected
+        });
+        assert_eq!(others, 0, "{expected}");
+        assert_eq!(b.color(), expected);
+    }
+
+    // An equal drawing stays when the first one leaves the page.
+    b.js("other.innerHTML = place.innerHTML; 0");
+    assert_eq!(b.color(), "red");
+    b.js("place.remove(); 0");
+    assert_eq!(b.color(), "red");
+
+    // Pages inside the page are no different.
+    b.js(
+        "document.body.innerHTML = `<iframe style='display: block; border: 0' srcdoc='<style>
+            body { margin: 0; color: blue }</style><svg width=40 height=40><g><path fill=currentColor
+            ${shape}/></g></svg>'></iframe>`; 0",
+    );
+    b.wait("the icon in the frame", |b| b.color() == "blue");
 }
 
 /// A page brings a film in pieces, as YouTube does: it plays, waits for the next piece, ends,
@@ -3644,7 +3744,8 @@ fn diagnostics_hide_secrets(dir: &Path) {
     let server = Server::start(|_| {
         page(
             "Set-Cookie: sid=COOKIESECRET\r\n",
-            "<title>ready</title><script>console.warn('hello'); localStorage.note = 'STORESECRET';</script>",
+            "<title>ready</title><script>console.warn('hello'); localStorage.note = 'STORESECRET';</script>
+            <svg width=9 height=9><path d='M0 0h9v9H0z'/></svg>",
         )
     });
     let mut b = Browser::start_set("standard", dir, |s| s.developer = true);
@@ -3681,6 +3782,8 @@ fn diagnostics_hide_secrets(dir: &Path) {
     assert!(messages.contains("not defined"), "{messages}");
     assert!(requests.contains("page=2") && requests.contains("token=[hidden]"));
     assert!(requests.contains("Link Cleaner forwarded it"), "{requests}");
+    // The engine's own pictures of icons would push out the requests of the page.
+    assert!(!requests.contains("data:"), "{requests}");
     let seen = format!("{messages}{requests}{:?}", b.inspected);
     assert!(!seen.contains("SECRET"), "{seen}");
 }

@@ -177,7 +177,7 @@ BBC, New York Times.
 
 | # | Fault | Seen on | Cause | State |
 |---|---|---|---|---|
-| 1 | Icons and logos black, or not visible on black | GitHub, Facebook, Twitch, probably LinkedIn and IMDb | The engine makes a picture of its own from an `<svg>` in a page (`svgsvgelement.rs`). Colors from the page's CSS, `currentColor` and variables do not reach it (own page) | Next |
+| 1 | Icons and logos black, or not visible on black | GitHub, Facebook, Twitch, probably LinkedIn and IMDb | The engine makes a picture of its own from an `<svg>` in a page (`svgsvgelement.rs`). Colors from the page's CSS, `currentColor` and variables do not reach it (own page) | Repaired after 0.13.0 (D-060) |
 | 2 | Cut text without "…", and too many lines | GitHub, Reddit, Twitch | `text-overflow: ellipsis` and `-webkit-line-clamp` are missing (own page) | Open |
 | 3 | Squares instead of icons | Wikipedia, MDN | `mask-image` is missing (own page), as in the first list | Open |
 | 4 | A colored bar over words | Instagram | `background-clip: text` is missing (own page) | Open |

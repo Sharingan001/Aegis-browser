@@ -512,6 +512,10 @@ struct ImageCacheStore {
     /// contains the rasterized image.
     rasterized_vector_images: FxHashMap<(PendingImageId, DeviceIntSize), RasterizationTask>,
 
+    /// Aegis patch 25: the picture that a drawing in a page had before its newest one. It is still
+    /// on the screen when the new one is made, so it is deleted only at the next change.
+    replaced_drawings: FxHashMap<Uuid, PendingImageId>,
+
     /// Maps a pending image id to a set of sizes for which that image was requested
     svg_rasterization_task_store: SvgRasterizationTaskStore,
 
@@ -742,6 +746,21 @@ impl ImageCacheStore {
         }
     }
 
+    /// Aegis patch 25: this was a part of `evict_rasterized_image`.
+    fn remove_vector_image(&mut self, image_id: PendingImageId) {
+        self.pending_loads.remove(&image_id);
+        self.vector_images.remove(&image_id);
+        let images_to_remove = self
+            .rasterized_vector_images
+            .keys()
+            .filter(|(id, _size)| *id == image_id)
+            .cloned()
+            .collect::<Vec<_>>();
+        for (id, requested_size) in images_to_remove {
+            self.remove_rasterized_vector_image(&id, &requested_size);
+        }
+    }
+
     fn remove_rasterized_vector_image(
         &mut self,
         image_id: &PendingImageId,
@@ -863,6 +882,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
                 completed_loads: HashMap::new(),
                 vector_images: FxHashMap::default(),
                 rasterized_vector_images: FxHashMap::default(),
+                replaced_drawings: FxHashMap::default(),
                 broken_image_icon_image: OnceCell::new(),
                 paint_api: paint_api.clone(),
                 pipeline_id,
@@ -1082,15 +1102,14 @@ impl ImageCache for ImageCacheImpl {
         if let Some(svg_id) = svg_id &&
             let Some(old_mapped_image_id) =
                 self.svg_id_image_id_map.lock().insert(svg_id, image_id) &&
-            old_mapped_image_id != image_id
+            old_mapped_image_id != image_id &&
+            let Some(older_image_id) =
+                store.replaced_drawings.insert(svg_id, old_mapped_image_id)
         {
-            store.vector_images.remove(&old_mapped_image_id);
-            store
-                .rasterized_vector_images
-                .remove(&(old_mapped_image_id, requested_size));
+            store.remove_vector_image(older_image_id);
             store
                 .svg_rasterization_task_store
-                .remove_all_for_id(old_mapped_image_id);
+                .remove_all_for_id(older_image_id);
         }
 
         let natural_size = vector_image.svg_tree.size().to_int_size();
@@ -1236,18 +1255,10 @@ impl ImageCache for ImageCacheImpl {
 
     fn evict_rasterized_image(&self, svg_id: &Uuid) {
         let mut store = self.store.lock();
-        if let Some(mapped_image_id) = self.svg_id_image_id_map.lock().remove(svg_id) {
-            store.pending_loads.remove(&mapped_image_id);
-            store.vector_images.remove(&mapped_image_id);
-            let images_to_remove = store
-                .rasterized_vector_images
-                .keys()
-                .filter(|(id, _size)| *id == mapped_image_id)
-                .cloned()
-                .collect::<Vec<_>>();
-            for (id, requested_size) in images_to_remove {
-                store.remove_rasterized_vector_image(&id, &requested_size);
-            }
+        let mapped_image_id = self.svg_id_image_id_map.lock().remove(svg_id);
+        let replaced_image_id = store.replaced_drawings.remove(svg_id);
+        for image_id in mapped_image_id.into_iter().chain(replaced_image_id) {
+            store.remove_vector_image(image_id);
         }
     }
 
@@ -1434,6 +1445,7 @@ impl ImageCacheStore {
         self.completed_loads = Default::default();
         self.vector_images = Default::default();
         self.rasterized_vector_images = Default::default();
+        self.replaced_drawings = Default::default();
         self.svg_rasterization_task_store = Default::default();
         self.pending_loads = Default::default();
         self.key_cache = Default::default();

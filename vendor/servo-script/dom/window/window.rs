@@ -55,10 +55,13 @@ use layout_api::{
 use malloc_size_of::MallocSizeOf;
 use media::WindowGLContext;
 use net_traits::image_cache::{
-    ImageCache, ImageCacheResponseCallback, ImageCacheResponseMessage, ImageLoadListener,
-    ImageResponse, PendingImageId, PendingImageResponse, RasterizationCompleteResponse,
+    ImageCache, ImageCacheResponseCallback, ImageCacheResponseMessage, ImageCacheResult,
+    ImageLoadListener, ImageResponse, PendingImageId, PendingImageResponse,
+    RasterizationCompleteResponse,
 };
-use net_traits::request::{Origin, Referrer, RequestClient, UpgradeInsecureNavigations};
+use net_traits::request::{
+    InternalRequest, Origin, Referrer, RequestClient, UpgradeInsecureNavigations,
+};
 use net_traits::{ResourceFetchTiming, ResourceThreads};
 use num_traits::ToPrimitive;
 use paint_api::{CrossProcessPaintApi, PinchZoomInfos};
@@ -396,6 +399,8 @@ pub(crate) struct Window {
 
     /// All the MediaQueryLists we need to update
     media_query_lists: DOMTracker<MediaQueryList>,
+    /// Aegis patch 24: the drawings that have a picture.
+    drawings: DOMTracker<SVGSVGElement>,
     /// Aegis patch 19: those that have an address.
     media_sources: DomRefCell<Vec<Dom<MediaSource>>>,
 
@@ -875,6 +880,9 @@ impl Window {
             Entry::Vacant(_) => return,
         };
         for node in nodes.get() {
+            if let Some(drawing) = node.downcast::<SVGSVGElement>() {
+                drawing.show_next(no_gc, response.image_id);
+            }
             node.dirty(no_gc, NodeDamage::Other);
         }
         nodes.remove();
@@ -2922,6 +2930,7 @@ impl Window {
             };
 
         // Send new document and relevant styles to layout.
+        let restyled = restyle.is_some();
         let reflow = ReflowRequest {
             document: document.upcast::<Node>().to_trusted_node_address(),
             epoch: document.current_rendering_epoch(),
@@ -2964,6 +2973,9 @@ impl Window {
             reflow_result.pending_rasterization_images,
             reflow_result.pending_svg_elements_for_serialization,
         );
+        if restyled {
+            self.redraw_restyled_drawings(cx);
+        }
 
         if let Some(candidate) = reflow_result.lcp_candidate {
             self.process_lcp_candidate_post_reflow(candidate, &document);
@@ -4057,7 +4069,6 @@ impl Window {
         pending_rasterization_images: Vec<PendingRasterizationImage>,
         pending_svg_element_for_serialization: Vec<UntrustedNodeAddress>,
     ) {
-        let pipeline_id = self.pipeline_id();
         let image_cache = self.image_cache();
         for image in pending_images {
             let id = image.id;
@@ -4095,24 +4106,10 @@ impl Window {
 
         for image in pending_rasterization_images {
             let node = unsafe { from_untrusted_node_address(image.node) };
-
-            let mut images = self.pending_images_for_rasterization.borrow_mut();
-            if !images.contains_key(&(image.id, image.size)) {
-                let image_cache_sender = self.image_cache_sender.clone();
-                image_cache.add_rasterization_complete_listener(
-                    pipeline_id,
-                    image.id,
-                    image.size,
-                    Box::new(move |response| {
-                        let _ = image_cache_sender.send(response);
-                    }),
-                );
+            if let Some(drawing) = node.downcast::<SVGSVGElement>() {
+                drawing.set_picture_size(image.size);
             }
-
-            let nodes = images.entry((image.id, image.size)).or_default();
-            if !nodes.iter().any(|n| **n == *node) {
-                nodes.push(Dom::from_ref(&*node));
-            }
+            self.wait_for_rasterization(&node, image.id, image.size);
         }
 
         for node in pending_svg_element_for_serialization.into_iter() {
@@ -4121,6 +4118,85 @@ impl Window {
             svg.serialize_and_cache_subtree(cx);
             node.dirty(cx.no_gc(), NodeDamage::Other);
         }
+    }
+
+    /// Aegis patch 24: this was a part of the function above.
+    pub(crate) fn wait_for_rasterization(
+        &self,
+        node: &Node,
+        id: PendingImageId,
+        size: DeviceIntSize,
+    ) {
+        let mut images = self.pending_images_for_rasterization.borrow_mut();
+        if !images.contains_key(&(id, size)) {
+            let image_cache_sender = self.image_cache_sender.clone();
+            self.image_cache().add_rasterization_complete_listener(
+                self.pipeline_id(),
+                id,
+                size,
+                Box::new(move |response| {
+                    let _ = image_cache_sender.send(response);
+                }),
+            );
+        }
+
+        let nodes = images.entry((id, size)).or_default();
+        if !nodes.iter().any(|n| **n == *node) {
+            nodes.push(Dom::from_ref(node));
+        }
+    }
+
+    /// Aegis patch 24.
+    pub(crate) fn watch_drawing(&self, drawing: &SVGSVGElement) {
+        self.drawings.track(drawing);
+    }
+
+    /// Aegis patch 24: a drawing is kept as a picture, so its colors do not change with the page.
+    fn redraw_restyled_drawings(&self, cx: &mut JSContext) {
+        rooted_vec!(let mut restyled);
+        self.drawings.for_each(|drawing| {
+            if drawing.is_restyled(cx.no_gc()) {
+                restyled.push(Dom::from_ref(&*drawing));
+            }
+        });
+        for drawing in restyled.iter() {
+            drawing.redraw(cx);
+        }
+    }
+
+    /// Aegis patch 24: loads the new picture of a drawing.
+    pub(crate) fn load_drawing(
+        &self,
+        drawing: &SVGSVGElement,
+        url: &ServoUrl,
+    ) -> Option<PendingImageId> {
+        let node = drawing.upcast::<Node>();
+        let cache = self.image_cache();
+        let ImageCacheResult::ReadyForRequest(id) =
+            cache.get_cached_image_status(url.clone(), self.origin().immutable(), None)
+        else {
+            return None;
+        };
+        fetch_image_for_layout(url.clone(), node, id, InternalRequest::Yes, cache);
+        self.pending_layout_images
+            .borrow_mut()
+            .entry(id)
+            .or_default()
+            .push(PendingLayoutImageAncillaryData {
+                node: Dom::from_ref(node),
+                destination: LayoutImageDestination::BoxTreeConstruction,
+            });
+        let drawing = Trusted::new(drawing);
+        self.register_image_cache_listener(id, move |response, cx| {
+            let drawing = drawing.root();
+            if !matches!(response.response, ImageResponse::MetadataLoaded(_)) {
+                drawing.draw_next(cx.no_gc(), id);
+            }
+            drawing
+                .owner_window()
+                .pending_layout_image_notification(cx.no_gc(), response);
+        });
+        Some(id)
     }
 
     #[expect(unsafe_code)]
@@ -4331,6 +4407,7 @@ impl Window {
             devtools_markers: Default::default(),
             error_reporter,
             media_query_lists: DOMTracker::new(),
+            drawings: DOMTracker::new(),
             media_sources: Default::default(),
             #[cfg(feature = "bluetooth")]
             test_runner: Default::default(),
