@@ -26,7 +26,7 @@ use winapi::um::wingdi::{wglCreateContext, wglDeleteContext, wglGetCurrentContex
 use winapi::um::wingdi::{wglGetCurrentDC, wglGetProcAddress, wglMakeCurrent};
 use winapi::um::wingdi::{PFD_SUPPORT_OPENGL, PFD_TYPE_RGBA, PIXELFORMATDESCRIPTOR};
 use winapi::um::winuser::{self, COLOR_BACKGROUND, CREATESTRUCTA, CS_OWNDC, WM_CREATE, WNDCLASSA};
-use winapi::um::winuser::WS_OVERLAPPEDWINDOW;
+use winapi::um::winuser::{WS_OVERLAPPEDWINDOW, WS_VISIBLE};
 
 type GLenum = c_uint;
 type GLint = c_int;
@@ -186,9 +186,7 @@ fn extension_loader_thread() -> WGLExtensionFunctions {
             0,
             lp_class_name,
             window_class_name,
-            // Aegis patch 22: this window was visible for a moment. NVIDIA's driver took it for the
-            // window of the program, and drew the real one with 30 pictures a second at most.
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             0,
             0,
             640,

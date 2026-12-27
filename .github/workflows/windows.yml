@@ -41,10 +41,8 @@ jobs:
             ${{ env.CACHE }}-
             servo-2022-
       - run: .github\changed-libraries.ps1
-      # GitHub's machines have no graphics driver the engine can use, so it is built
-      # with ANGLE, which can draw in software. Releases use Windows' own OpenGL.
-      - run: cargo build --release --locked --all-targets --features angle 2>&1 | Tee-Object log.txt
-      - run: cargo clippy --release --locked --all-targets --features angle -- -D warnings 2>&1 | Tee-Object log.txt
+      - run: cargo build --release --locked --all-targets 2>&1 | Tee-Object log.txt
+      - run: cargo clippy --release --locked --all-targets -- -D warnings 2>&1 | Tee-Object log.txt
         id: clippy
       - run: .github\changed-libraries.ps1 -Built
       # Also after a failure, so that the next run continues where this one stopped.
@@ -59,17 +57,16 @@ jobs:
       - run: Install-WindowsFeature Server-Media-Foundation
       - name: Unit tests
         run: |
-          cargo test --release --locked --features angle --lib 2>&1 | Tee-Object log.txt
+          cargo test --release --locked --lib 2>&1 | Tee-Object log.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --release --locked -p ipc-channel --lib 2>&1 | Tee-Object log.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --release --locked -p aegis-pieces --lib 2>&1 | Tee-Object log.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --release --locked -p surfman --lib 2>&1 | Tee-Object log.txt
+      # GitHub's machines have no graphics driver, so this also shows that Aegis does without (D-059).
       - name: Rules in the running engine
-        run: |
-          # Lets the sandboxed page processes load ANGLE, which releases do not have.
-          icacls C:\t\release\deps /grant '*S-1-15-2-1:(OI)(CI)RX' /Q
-          Get-ChildItem C:\t\release\build -Recurse -Include libEGL.dll, libGLESv2.dll | Copy-Item -Destination C:\t\release\deps
-          cargo test --release --locked --features angle --test live 2>&1 | Tee-Object log.txt
+        run: cargo test --release --locked --test live 2>&1 | Tee-Object log.txt
       - run: cargo clippy --release --locked --all-targets -- -D warnings 2>&1 | Tee-Object ../log.txt
         working-directory: setup
       # Shown on the run's page, which can be read without signing in.
@@ -80,8 +77,8 @@ jobs:
           if ($found.Length -gt 3500) { $found = $found.Substring(0, 3500) }
           echo "::error::$($found -replace '%', '%25' -replace '\r?\n', '%0A')"
 
-  # Only when Cargo.toml has a version that is not released yet. This compiles the
-  # engine again, because releases draw with Windows' own OpenGL.
+  # Only when Cargo.toml has a version that is not released yet. It uses the engine that the
+  # job above has built and tested.
   installer:
     needs: windows
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -99,7 +96,7 @@ jobs:
           $released = git ls-remote --tags origin "refs/tags/v$version"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($released) { echo "$version is released" } else { "new=$version" >> $env:GITHUB_OUTPUT }
-          "CACHE=release-2022-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', '.github/changed-libraries.ps1') }}" >> $env:GITHUB_ENV
+          "CACHE=servo-2022-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', '.github/changed-libraries.ps1') }}" >> $env:GITHUB_ENV
       - uses: actions/cache/restore@v4
         id: cache
         if: steps.version.outputs.new
@@ -110,7 +107,6 @@ jobs:
           key: ${{ env.CACHE }}-success
           restore-keys: |
             ${{ env.CACHE }}-
-            release-2022-
             servo-2022-
       - run: .github\changed-libraries.ps1
         if: steps.version.outputs.new

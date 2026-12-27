@@ -14,6 +14,11 @@ New-Item -ItemType Directory -Force $files | Out-Null
 Copy-Item $Browser "$files\aegis.exe"
 Copy-Item "$root\branding\icons\aegis.ico" $files
 
+# ANGLE, which draws. The build of the browser leaves it with the library `mozangle` (D-059).
+$angle = Get-ChildItem "$(Split-Path $Browser)\build\mozangle-*\out\libEGL.dll" | Sort-Object LastWriteTime | Select-Object -Last 1
+if (-not $angle) { throw "ANGLE was not built beside $Browser" }
+foreach ($name in 'libEGL.dll', 'libGLESv2.dll') { Copy-Item "$($angle.DirectoryName)\$name" $files }
+
 # Microsoft's runtime, from the Visual Studio that linked the browser.
 $studio = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 $version = (Get-Content "$studio\VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt").Trim()

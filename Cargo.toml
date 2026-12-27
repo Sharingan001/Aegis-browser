@@ -38,6 +38,8 @@ servo = { version = "=0.9.0", default-features = false, features = [
     "harfrust",
     "js_jit",
     "multiprocess",
+    # Draws with ANGLE, so that Aegis also runs without a graphics driver (D-059). Needs LLVM.
+    "no-wgl",
     "subtlecrypto",
 ] }
 # Tells the developer tools what sites answered (D-053).
@@ -88,10 +90,6 @@ windows-sys = { version = "0.61", features = [
 webpki-roots = "1"
 winit = "0.30.13"
 
-[features]
-# Draws without a graphics card's driver, for computers such as GitHub's. Needs LLVM.
-angle = ["servo/no-wgl"]
-
 [build-dependencies]
 winresource = "0.1.34"
 
@@ -128,5 +126,5 @@ servo-fonts = { path = "vendor/servo-fonts" }
 servo-script-bindings = { path = "vendor/servo-script-bindings" }
 # Keeps sites inside other sites from using cookies and storage (D-046).
 servo-script = { path = "vendor/servo-script" }
-# Hides a window that made films run at half speed (D-058).
+# Draws with the graphics card also where that is one by Intel (D-059).
 surfman = { path = "vendor/surfman" }

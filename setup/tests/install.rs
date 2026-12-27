@@ -57,7 +57,7 @@ fn installs_refuses_while_running_and_removes() {
 
     let done = install();
     assert!(done.status.success(), "{done:?}");
-    assert_eq!(names().len(), 7, "{:?}", names());
+    assert_eq!(names().len(), 9, "{:?}", names());
     assert!(names().iter().all(|n| same(n)));
     assert!(shortcut.exists());
     let entry = listed().unwrap();

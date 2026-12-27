@@ -35,6 +35,25 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.";
 
+/// Code by others inside ANGLE that has its license only in the source.
+const ANGLE: [&str; 3] = [
+    "common/third_party/xxhash/xxhash.c",
+    "third_party/systeminfo/SystemInfo.cpp",
+    "third_party/volk/volk.h",
+];
+
+/// The comment in a source file that holds its license.
+fn notice(source: &str) -> String {
+    let comments = source.split("*/").filter_map(|part| part.rsplit_once("/*"));
+    comments
+        .map(|(_, comment)| comment)
+        .find(|c| c.contains("Redistributions in binary form") || c.contains("hereby granted"))
+        .expect("the source names its license")
+        .trim_start_matches('*')
+        .trim()
+        .to_owned()
+}
+
 fn cargo(arguments: &[&str]) -> String {
     let output = Command::new("cargo")
         .args(arguments)
@@ -145,6 +164,10 @@ fn main() {
                 read(&folder(donor).join(file))
             });
         }
+        if name == "mozangle" {
+            let angle = folder(package).join("gfx/angle/checkout/src");
+            own.extend(ANGLE.map(|file| notice(&read(&angle.join(file)))));
+        }
         for license in own.into_iter().filter(|t| !t.is_empty()) {
             texts.entry(license).or_default().insert(id.clone());
         }
@@ -156,13 +179,15 @@ fn main() {
         "Aegis and the software inside it
 
 Aegis is under the Mozilla Public License 2.0. Its source, with the changed copies of
-five libraries (folder vendor/), is at https://github.com/Sharingan001/Aegis-browser
+eight libraries (folder vendor/), is at https://github.com/Sharingan001/Aegis-browser
 
 Aegis is not made or endorsed by Mozilla, the Servo project or the Tor Project.
 
 The source of each package below is at the address given with it, and at
 https://crates.io/crates/NAME/VERSION. SpiderMonkey, Mozilla's JavaScript engine, is in
-mozjs_sys. Only adblock, derive_more, ipc-channel, servo-net and servo-script are changed.
+mozjs_sys. ANGLE by the ANGLE Project Authors, which draws (libEGL.dll and libGLESv2.dll),
+is in mozangle. Only adblock, derive_more, ipc-channel, servo-fonts, servo-net, servo-script,
+servo-script-bindings and surfman are changed.
 
 The ad blocker uses the lists EasyList and EasyPrivacy by the EasyList authors
 (https://easylist.to/), unchanged, under the Creative Commons Attribution-ShareAlike 3.0

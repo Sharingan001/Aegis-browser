@@ -46,10 +46,8 @@ version was removed (D-029).
   makes a database in a temporary folder, but only IndexedDB and the cache store write in it,
   and both are off by default. Turning one on needs a place that is cleaned after a crash;
   `nothing_crosses_cells` fails as a reminder.
-- Servo's default Windows graphics needs `WGL_NV_DX_interop`, which only real graphics
-  drivers offer (`surfman` 0.14.0). GitHub's build uses the `angle` feature instead, so
-  it does not test the graphics path users get.
-
+- Without a graphics driver, `surfman` 0.14.0 finds only Windows' own software card and draws with that (D-059).
+  GitHub's computers have no driver, so every test there draws this way.
 - Shutting down waits for every page, also for one whose process has died
   (`constellation.rs`, `handle_exit`). `Engine::close` ends the program after ten seconds.
 - Servo's memory counter thread stops with an error when a page process ends, because it
@@ -59,6 +57,8 @@ version was removed (D-029).
 
 | Item | Why it matters | Phase |
 |---|---|---|
+| The window on a computer that really has no graphics driver, and on one with Intel or AMD graphics alone | Everybody's Aegis draws with ANGLE since D-059. Only a computer with NVIDIA and Intel graphics was tried | 7 |
+| Why films lose pictures behind other windows | Seen with ANGLE and with the driver's OpenGL, not every time (D-059) | 7 |
 | Servo contacts nothing by itself when idle | Project rule: no telemetry. Not measured yet | 4 |
 | WebSockets from shared workers are refused | They belong to no tab. The rule covers them, but no test opens one | 4 |
 | Tor lost while a page is open | The relay has no other route, and starting without Tor is tested, but not losing it midway | 4 |

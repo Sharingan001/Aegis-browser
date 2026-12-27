@@ -1,0 +1,4 @@
+# ANGLE is built with LLVM (D-059). Without this, another Clang in PATH could be taken for it.
+[env]
+LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
+CLANG_PATH = 'C:\Program Files\LLVM\bin\clang.exe'

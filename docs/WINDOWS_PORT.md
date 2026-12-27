@@ -241,8 +241,9 @@ improved with one half of the lists. These are the results on the other half:
 The review from outside the project is still missing, so releases are marked as previews.
 
 - **The installer** (`setup/`) works for one Windows account and needs no administrator rights. It
-  brings Microsoft's C++ runtime, which a clean Windows does not have, and lets sandboxed programs
-  read Aegis' own files, or no page could load that runtime. It refuses to replace a running Aegis.
+  brings Microsoft's C++ runtime, which a clean Windows does not have, and the two files of ANGLE that Aegis
+  draws with (D-059). It lets sandboxed programs read Aegis' own files, or no page could load the runtime. It
+  refuses to replace a running Aegis.
 - **Removing Aegis** deletes only the files the installer wrote. Your Cells, cookies and logs are
   deleted only if you say so. The uninstaller itself stays in Windows' temporary files.
 - **Updates** are looked for when you choose "Check for Updates", or each time a window opens if you
@@ -418,7 +419,9 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - 4K with 60 pictures a second is smooth on screens up to 1920x1200. On a 4K screen expect about 36, but 4K with 30 and 1440p
   with 60 are smooth there too. Measured on the author's computer, without a real 4K screen.
 - Without a graphics card that decodes VP9, or with fewer than eight processors for AV1, sites offer films up to 1080p.
-- **Aegis needs the driver of the graphics card** and does not start without it, as in some virtual machines.
+- **Without the driver of the graphics card**, as in some virtual machines, Aegis draws with the processor (D-059), which is
+  slower. This was tried in the tests and in a trial on a computer with a card, not on one that really has no driver.
+- While another window is in front, films sometimes lose about half of their pictures.
 - Surround sound was tested with six channels up to the place of each speaker, but this project has no computer with more
   than two speakers. Dolby Digital was not tested at all: there was no file.
 - Tabs have no mute button.

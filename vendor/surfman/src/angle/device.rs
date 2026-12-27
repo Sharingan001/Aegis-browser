@@ -28,7 +28,7 @@ use std::mem;
 use std::os::raw::c_void;
 use std::ptr;
 use winapi::shared::dxgi::IDXGIKeyedMutex;
-use winapi::shared::dxgi::{self, IDXGIAdapter, IDXGIDevice, IDXGIFactory1};
+use winapi::shared::dxgi::{self, IDXGIAdapter, IDXGIDevice, IDXGIFactory1, DXGI_ADAPTER_DESC1};
 use winapi::shared::minwindef::UINT;
 use winapi::shared::winerror::{self, S_OK};
 use winapi::um::d3d11;
@@ -85,6 +85,44 @@ pub struct NativeDevice {
     pub d3d_driver_type: D3D_DRIVER_TYPE,
 }
 
+impl VendorPreference {
+    /// Aegis patch 23: Windows always lists a card that is only software. With a card by Intel
+    /// alone, "not Intel" chose that one, and everything was drawn slowly. If nothing fits, the
+    /// first card is taken, which is the software only where there is no other.
+    fn fits(&self, card: &DXGI_ADAPTER_DESC1) -> bool {
+        card.Flags & dxgi::DXGI_ADAPTER_FLAG_SOFTWARE == 0
+            && match *self {
+                VendorPreference::Prefer(vendor_id) => vendor_id == card.VendorId,
+                VendorPreference::Avoid(vendor_id) => vendor_id != card.VendorId,
+                VendorPreference::None => true,
+            }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn software_is_no_card() {
+        let card = |vendor, flags| DXGI_ADAPTER_DESC1 {
+            VendorId: vendor,
+            Flags: flags,
+            ..unsafe { mem::zeroed() }
+        };
+        let (intel, nvidia, software) = (
+            card(0x8086, 0),
+            card(0x10de, 0),
+            card(0x1414, dxgi::DXGI_ADAPTER_FLAG_SOFTWARE),
+        );
+        let fast = VendorPreference::Avoid(0x8086);
+        assert!(fast.fits(&nvidia) && !fast.fits(&intel) && !fast.fits(&software));
+        let frugal = VendorPreference::Prefer(0x8086);
+        assert!(frugal.fits(&intel) && !frugal.fits(&nvidia));
+        assert!(!VendorPreference::None.fits(&software));
+    }
+}
+
 impl Adapter {
     pub(crate) fn new(
         d3d_driver_type: D3D_DRIVER_TYPE,
@@ -124,12 +162,7 @@ impl Adapter {
                 let result = (*dxgi_adapter_1).GetDesc1(&mut adapter_desc);
                 assert_eq!(result, S_OK);
 
-                let choose_this = match vendor_preference {
-                    VendorPreference::Prefer(vendor_id) => vendor_id == adapter_desc.VendorId,
-                    VendorPreference::Avoid(vendor_id) => vendor_id != adapter_desc.VendorId,
-                    VendorPreference::None => true,
-                };
-                if choose_this {
+                if vendor_preference.fits(&adapter_desc) {
                     let mut dxgi_adapter: *mut IDXGIAdapter = ptr::null_mut();
                     let result = (*dxgi_adapter_1).QueryInterface(
                         &IDXGIAdapter::uuidof(),

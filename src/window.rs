@@ -589,8 +589,8 @@ struct App {
 
 fn no_graphics(e: impl Debug) -> String {
     format!(
-        "Aegis cannot draw on this computer ({e:?}). It needs the driver of the graphics card. Look \
-         for it in Windows Update, under Advanced options > Optional updates, or on the website of \
+        "Aegis cannot draw on this computer ({e:?}). A newer driver of the graphics card may help. \
+         Look for it in Windows Update, under Advanced options > Optional updates, or on the website of \
          the computer's maker."
     )
 }
@@ -1666,7 +1666,10 @@ impl Browser {
         let _ = self.window_context.make_current();
         self.window_context.prepare_for_rendering();
         self.egui.paint(&self.window);
-        self.window_context.present();
+        // Nobody sees a minimized window, and NVIDIA's driver lets it wait. Films would lose pictures.
+        if self.window.is_minimized() != Some(true) {
+            self.window_context.present();
+        }
 
         if self.over_page()
             && let Some(tab) = self.tab()

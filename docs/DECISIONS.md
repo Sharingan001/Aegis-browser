@@ -1512,3 +1512,64 @@ one needs ANGLE in the release, as in the tests on GitHub. That changes how ever
 really has no graphics card or driver, AMD and Intel cards alone, a real 4K screen, computers without the two decoders of the
 store. In a trial that never halved the pictures, as on a 4K screen, 4K reached 36 pictures a second: enough for films
 with 30, not for 60. For more, they would have to stay in the graphics card on their way to the window.
+
+## D-059 - 2026-12-27 - Everybody's Aegis draws with ANGLE
+
+**Decision (owner):** one Aegis for everybody, which draws with ANGLE. Until 0.12.0 it drew with the OpenGL of the graphics
+card's driver, and did not start on computers without one: virtual machines, or Windows' own basic driver.
+
+**What ANGLE is:** a library that translates OpenGL into Windows' Direct3D 11. Firefox draws with it too. Without a graphics card,
+Direct3D draws with the processor (WARP). It comes from the ANGLE project, which belongs to Chromium, under the BSD license. It is
+no browser engine and brings none, so rule 1 holds. The library `mozangle` 0.7.1 builds it from Mozilla's copy.
+
+**The other way, recommended but not chosen:** the driver's OpenGL as before, and ANGLE only without a driver. A trial showed that one
+program can hold both. Nobody whose Aegis works would have seen a change. For the way that was chosen speaks that there is one
+way of drawing, that GitHub tests what people get, and that a release compiles the engine once instead of twice.
+
+**Changes:**
+
+- Servo's feature `no-wgl` is always on. The own feature `angle` is gone.
+- **Patch 23** (`vendor/surfman`): to find the fastest card, `surfman` takes the first that is not made by Intel. Windows always lists
+  one more card that is only software. So a computer with Intel graphics alone, as most small laptops, would have drawn with
+  the processor. Now software is taken only if there is nothing else. Test: `software_is_no_card`.
+- Patch 22 is gone, because the code it changed is not used any more.
+- A minimized window is drawn, but not brought to the screen (`src/window.rs`). With ANGLE the driver let it wait, and films lost
+  pictures: 30 to 37 a second in three runs of three, and 60 in three of three with the change.
+- The installer brings `libEGL.dll` and `libGLESv2.dll`: 41.5 MB instead of 39.5. Page processes do not load them, because only the
+  browser's own process draws. They would have the right to: the installer lets sandboxed programs read the whole folder.
+- `LICENSES.txt` has the licenses of ANGLE and of the code by others inside it, three of which stand only in the source.
+- Building needs LLVM (`.cargo/config.toml` says where), and a short path: Windows allows no longer call of the linker.
+
+**Measured** on the author's computer (NVIDIA RTX 4050, 20 processors), a film in 4K with 60 pictures a second, H.264, brought in pieces
+by a page on this computer, in Aegis' own window:
+
+| | 0.12.0 | With ANGLE |
+|---|---|---|
+| Normal and maximized window | 60 a second, none left out | 60 a second, none left out |
+| Minimized | 60 in 5 runs of 6, once 33 | 60 in 4 runs of 5, once 32 |
+| Another window in front | once 33 | 32 and 41 |
+| Memory of all processes, maximized | 473 to 494 MB | 350 to 355 MB |
+| The same with the film in a tab behind | 481 to 505 MB, none left out | 335 to 366 MB, none left out |
+| Until the page is open | 0.8 to 2.0 s | 0.6 to 1.9 s |
+
+Why films sometimes lose pictures behind other windows is open. Both ways of drawing do it.
+
+A small program that only uploads and draws pictures without waiting for the screen reached 945 a second in 1080p and 155 in 4K with
+the driver, 1176 and 310 with ANGLE, and 118 and 97 with ANGLE on four processors without a card.
+
+**YouTube** in the same window, Big Buck Bunny: 1080p60, 1440p60, 4K60, 4K60 minimized, and 4K60 in full screen with the settings menu open
+showed 60 pictures a second for six seconds each and left out none, as 0.12.0 did (D-058). In 4K60 all processes used 1.3 GB in front,
+1.4 GB minimized and 1.1 to 1.2 GB in a tab behind.
+
+**Without the graphics card,** in a trial copy that could see nothing but Windows' software, Aegis started in 0.5 to 1.8 seconds and
+drew its own window with the processor. The same film in 4K was drawn 50 to 56 times a second with 20 processors and about 40 times with
+four. The film itself was still decoded by the card, so a computer without one is slower than that.
+
+**Tests:** all of them draw with ANGLE and without the graphics card, because Servo's drawing for tests asks for software. The installer test
+installs, checks and removes the two new files. By hand: title bar, text, tooltip, resizing, maximizing, full screen from a
+maximized window and back, and pictures of the screen in full screen, which are not black. YouTube's own
+full screen with its menu, and back with Escape.
+
+**Not tested:** a computer that really has no driver, one with Intel or AMD graphics alone, a real 4K screen, and several
+screens. GitHub's computers have no driver, so the first run there with this version is the real test of drawing without one, though not of
+the window.

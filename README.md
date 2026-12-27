@@ -17,7 +17,8 @@ in a Windows sandbox, but nobody outside the project has reviewed it.
 
 ## Install
 
-You need 64-bit Windows 11 and the driver of your graphics card. Windows 10 may work, but was not tried.
+You need 64-bit Windows 11. Windows 10 may work, but was not tried. Aegis also runs without the driver of a graphics
+card, only slower.
 
 1. Download `aegis-setup.exe` from [Releases](https://github.com/Sharingan001/Aegis-browser/releases).
 2. Open it. Windows warns about an unknown publisher, because the project has no code signing
@@ -126,20 +127,20 @@ closes, except files you download.
 
 ## Build and run
 
-You need [Rust](https://rustup.rs) and the Visual Studio C++ build tools. The first
-build downloads about 270 MB and compiles the whole engine; later builds only compile Aegis.
+You need [Rust](https://rustup.rs), the Visual Studio C++ build tools and [LLVM](https://releases.llvm.org)
+in its usual folder (`winget install LLVM.LLVM`). The first build downloads about 270 MB and compiles the whole engine;
+later builds only compile Aegis.
 
 ```powershell
-cargo build --release
-.\target\release\aegis.exe
-.\target\release\aegis.exe banking https://example.com
-.\target\release\aegis.exe research_tor
-.\target\release\aegis.exe "standard+Work"    # a Cell called Work
-.\target\release\aegis.exe standard~          # a disposable Cell
+cargo run --release
+cargo run --release -- banking https://example.com
+cargo run --release -- research_tor
+cargo run --release -- "standard+Work"    # a Cell called Work
+cargo run --release -- standard~          # a disposable Cell
 ```
 
-If linking fails with `LNK1104`, the folder path is too long: set `CARGO_TARGET_DIR`
-to a short path.
+Start it with `cargo run`, which finds the two files of ANGLE that Aegis draws with. The installer puts them beside the
+program. If the build fails with `LNK1104` or "filename or extension is too long", set `CARGO_TARGET_DIR` to a short path.
 
 ## Tests
 
@@ -158,7 +159,7 @@ runs only when named: `cargo test --release --test live -- real_tor`.
 | `src/` | The browser; `src/window/` has its window and own pages |
 | `tests/live.rs` | Tests against the running engine |
 | `setup/` | The installer, the license collector and the release scripts |
-| `vendor/` | Five changed libraries (decisions D-031, D-032, D-035, D-043, D-046 and D-050) |
+| `vendor/` | Eight changed libraries and our own reader of films (named in `CLAUDE.md`) |
 | `docs/` | [Phases and rules](docs/WINDOWS_PORT.md), the [audit](docs/AUDIT.md) of features, [decisions](docs/DECISIONS.md), [open checks](docs/VERIFY.md), protocols and the [full design](docs/spec/INDEX.md) |
 | `branding/` | Logo, icons and colors |
 
