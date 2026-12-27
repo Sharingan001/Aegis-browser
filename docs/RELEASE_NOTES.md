@@ -1,6 +1,15 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.15.0:**
+
+- **Light or dark as Windows:** the window and the pages now follow the app mode of Windows. A window that was dark becomes light if your
+  Windows is light. Settings, Appearance has a choice for each: "Theme" and "Theme of pages".
+- Only pages that offer dark colors change. Google's front page stays light. Sites can see whether you use dark, except in Research (Tor), where pages stay
+  light unless you choose dark.
+- **No more black squares instead of icons,** for example on Wikipedia and MDN.
+- Newer lists of ads and trackers.
+
 **New in 0.14.0:**
 
 - **Icons have their right colors,** for example on GitHub, Facebook and Twitch. Many were black, or not visible at all.
