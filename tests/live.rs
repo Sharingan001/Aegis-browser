@@ -102,6 +102,7 @@ const SCENARIOS: &[Scenario] = &[
     }),
     ("pages_have_what_sites_expect", pages_have_what_sites_expect),
     ("icons_take_the_pages_colors", icons_take_the_pages_colors),
+    ("long_texts_end_with_dots", long_texts_end_with_dots),
     ("sound_and_video_play", sound_and_video_play),
     ("films_in_pieces_play", films_in_pieces_play),
     ("places_of_ads_are_hidden", places_of_ads_are_hidden),
@@ -773,18 +774,26 @@ impl Browser {
         }
     }
 
-    /// What the top left of the page shows.
-    fn pixel(&mut self) -> [u8; 4] {
+    /// Reads something from a picture of the page, given its colors at x and y.
+    fn see<T: Send + 'static>(
+        &mut self,
+        read: impl FnOnce(&dyn Fn(u32, u32) -> [u8; 4]) -> T + Send + 'static,
+    ) -> T {
         let (sender, picture) = channel();
         self.tab.take_screenshot(None, move |p| {
-            let _ = sender.send(p.map(|p| p.get_pixel(20, 20).0));
+            let _ = sender.send(p.map(|p| read(&|x, y| p.get_pixel(x, y).0)));
         });
-        let mut pixel = None;
+        let mut seen = None;
         self.wait("the picture", |_| {
-            pixel = picture.try_recv().ok();
-            pixel.is_some()
+            seen = picture.try_recv().ok();
+            seen.is_some()
         });
-        pixel.unwrap().unwrap()
+        seen.unwrap().unwrap()
+    }
+
+    /// What the top left of the page shows.
+    fn pixel(&mut self) -> [u8; 4] {
+        self.see(|at| at(20, 20))
     }
 
     fn color(&mut self) -> &'static str {
@@ -1703,6 +1712,213 @@ fn icons_take_the_pages_colors(dir: &Path) {
             ${shape}/></g></svg>'></iframe>`; 0",
     );
     b.wait("the icon in the frame", |b| b.color() == "blue");
+}
+
+/// Long texts end with "…" where they are cut, as on GitHub, or after some lines, as on Reddit
+/// (patches 26 and 27, D-061).
+fn long_texts_end_with_dots(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>start</title><style>
+            body { margin: 0; font: 20px/20px Consolas; color: red }
+            #place { width: 100px }
+            .cut { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+            .lines { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
+                -webkit-box-orient: vertical }
+            p { margin: 0 }
+            b { display: inline-block; vertical-align: top; width: 40px; height: 20px; background: blue }
+            </style><div id=place></div><script>
+            // Every letter is a full block, 11 pixels wide.
+            const word = (letters, times = 1) => Array(times).fill('\\u2588'.repeat(letters)).join(' ');
+            const show = html => { place.style = ''; place.innerHTML = html };
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    // Where the letters of a line begin and end, and where the dots beside them do.
+    type Ink = Option<(u32, u32)>;
+    let seen = |b: &mut Browser, line: u32| -> (Ink, Ink) {
+        b.see(move |at| {
+            let ink = |rows: std::ops::Range<u32>, but: Ink| {
+                let mut found = (0..400).filter(|&x| {
+                    but.is_none_or(|(from, to)| x < from || x > to)
+                        && rows.clone().any(|y| at(x, line * 20 + y)[1] < 128)
+                });
+                let first = found.next()?;
+                Some((first, found.last().unwrap_or(first)))
+            };
+            let letters = ink(8..9, None);
+            (letters, ink(8..17, letters))
+        })
+    };
+    let near = |found: Ink, expected: Ink| match (found, expected) {
+        (Some(a), Some(b)) => a.0.abs_diff(b.0) <= 1 && a.1.abs_diff(b.1) <= 1,
+        (a, b) => a == b,
+    };
+    // The page, the line, its letters, and between which places its dots are.
+    let (left, all, none) = (Some((0, 87)), Some((0, 98)), None);
+    for (name, html, line, letters, dots) in [
+        (
+            "cut",
+            "<div class=cut>${word(20)}</div>",
+            0,
+            left,
+            Some((88, 99)),
+        ),
+        (
+            "words",
+            "<div class=cut>${word(3, 5)}</div>",
+            0,
+            Some((0, 76)),
+            Some((88, 99)),
+        ),
+        ("fits", "<div class=cut>${word(9)}</div>", 0, all, none),
+        (
+            "not hidden",
+            "<div class=cut style='overflow: visible'>${word(20)}</div>",
+            0,
+            Some((0, 219)),
+            none,
+        ),
+        (
+            "without",
+            "<div class=cut style='text-overflow: clip'>${word(20)}</div>",
+            0,
+            Some((0, 99)),
+            none,
+        ),
+        (
+            "own sign",
+            "<div class=cut style='text-overflow: \"--\"'>${word(20)}</div>",
+            0,
+            Some((0, 76)),
+            Some((77, 99)),
+        ),
+        (
+            "link",
+            "<div class=cut><a><i style='font-style: normal'>${word(20)}</i></a></div>",
+            0,
+            left,
+            Some((88, 99)),
+        ),
+        (
+            "from the right",
+            "<div class=cut dir=rtl>${word(20)}</div>",
+            0,
+            Some((12, 99)),
+            Some((0, 11)),
+        ),
+        (
+            "picture",
+            "<div class=cut>${word(6)}<b></b></div>",
+            0,
+            Some((0, 65)),
+            Some((66, 77)),
+        ),
+        (
+            "moved picture",
+            "<div class=cut>${word(6)}<b style='position: relative'></b></div>",
+            0,
+            Some((0, 65)),
+            Some((66, 77)),
+        ),
+        (
+            "beside a block",
+            "<div class=cut><p>x</p>${word(20)}</div>",
+            1,
+            left,
+            Some((88, 99)),
+        ),
+        (
+            "one letter",
+            "<div class=cut style='width: 9px'>${word(20)}</div>",
+            0,
+            Some((0, 8)),
+            none,
+        ),
+        (
+            "lines",
+            "<div class=lines>${word(8, 4)}</div>",
+            1,
+            left,
+            Some((88, 99)),
+        ),
+        (
+            "line above",
+            "<div class=lines>${word(8, 4)}</div>",
+            0,
+            left,
+            none,
+        ),
+        (
+            "full lines",
+            "<div class=lines>${word(9, 4)}</div>",
+            1,
+            left,
+            Some((88, 99)),
+        ),
+        (
+            "inline",
+            "<span class=lines>${word(8, 4)}</span>",
+            1,
+            left,
+            Some((88, 99)),
+        ),
+        (
+            "paragraphs",
+            "<div class=lines><p>${word(8)}</p><p>${word(8, 3)}</p></div>",
+            1,
+            left,
+            Some((88, 99)),
+        ),
+        (
+            "two lines",
+            "<div class=lines>${word(8, 2)}</div>",
+            1,
+            left,
+            none,
+        ),
+    ] {
+        b.js(&format!("show(`{html}`); 0"));
+        let (found, beside) = seen(&mut b, line);
+        assert!(near(found, letters), "{name}: {found:?}");
+        let fine = match (beside, dots) {
+            (Some(a), Some(b)) => a.0 >= b.0 && a.1 <= b.1,
+            (a, b) => a == b,
+        };
+        assert!(fine, "{name}: {found:?}, dots {beside:?}");
+    }
+
+    // What floats stays where it is.
+    b.js("show(`<div class=cut><b style='float: right'></b>${word(20)}</div>`); 0");
+    assert_eq!(b.see(|at| color(at(95, 10))), "blue");
+    assert!(near(seen(&mut b, 1).0, left));
+
+    // Pages can still find out that something is missing, and links work up to the end.
+    b.js("show(`<div class=cut><a href='/x'>${word(20)}</a></div>`); 0");
+    assert_eq!(
+        b.js("place.firstChild.clientWidth + ' ' + place.firstChild.scrollWidth"),
+        text("100 220")
+    );
+    assert_eq!(b.js("document.elementFromPoint(94, 10).tagName"), text("A"));
+
+    // More space, and less again.
+    for (width, letters) in [("300px", Some((0, 219))), ("100px", left)] {
+        b.js(&format!("place.style.width = '{width}'; 0"));
+        assert!(near(seen(&mut b, 0).0, letters), "{width}");
+    }
+
+    // "Show more" shows all lines without the dots.
+    b.js("show(`<div class=lines><p>${word(8, 4)}</p></div>`); 0");
+    let height = "place.clientHeight + ' ' + (place.firstChild.scrollHeight >= 80)";
+    assert_eq!(b.js(height), text("40 true"));
+    assert!(seen(&mut b, 1).1.is_some());
+    b.js("place.firstChild.style.webkitLineClamp = 'none'; 0");
+    assert_eq!(b.js(height), text("80 true"));
+    assert_eq!(seen(&mut b, 1).1, none);
 }
 
 /// A page brings a film in pieces, as YouTube does: it plays, waits for the next piece, ends,

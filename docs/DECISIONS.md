@@ -1622,3 +1622,37 @@ All others pass too: 114 unit tests, 89 live tests, 27 of the changed libraries 
 **Limits:** a drawing whose content a script changes still blinks, as before. Colors of gradients (`stop-color`), text and movements
 inside drawings do not come from the page. A drawing that a script moves to another window keeps its colors there until
 something in it changes.
+
+## D-061 - 2026-12-28 - Long texts end with dots, and stop after some lines
+
+**Decision (owner):** cause 2 in [AUDIT.md](AUDIT.md), "Websites, 2026-12-27", after the icons. Titles and names were cut in the middle of
+a letter, and texts that a site limits to some lines were shown whole: GitHub, Reddit, Twitch and others.
+
+**Cause:** the engine reads `text-overflow` and `line-clamp`, but keeps both switched off because its layout does nothing with them.
+It does not know `-webkit-line-clamp`, the name that sites use, at all.
+
+**Changes:**
+
+- **Patch 26** (`vendor/servo-layout`, new): `text-overflow`. The end of a line that is too long is hidden after the last whole letter, and
+  "…" follows. Pictures and labels are hidden as a whole, letters made of several glyphs (Hindi) too, and lines from right to left
+  are cut on the left.
+- **Patch 27** (`vendor/servo-layout` and `vendor/stylo`, new): `-webkit-line-clamp` with `display: -webkit-box`. The block becomes as
+  high as its allowed lines, and the last one ends with "…". In `stylo` one line is gone: it left this to Firefox.
+- The text keeps its places and sizes, and only its end is not drawn. A page still measures all of it, because sites find out that way whether to show "Show more".
+  Links work up to the end of the line, under the dots as well.
+- The layout switches both on itself, so that a page is never told about something the layout cannot do.
+
+**Not done:** `line-clamp` without `-webkit-`. Edge does not have it switched on either.
+
+**Tests:** `long_texts_end_with_dots` measures 18 kinds of text in the picture, a floating box, sizes, the link under the dots, a change of
+the width, and "Show more" by a script. It failed before. A page of my own with links, labels, Hindi, Arabic, a table and paragraphs
+looks as in Edge. The 28 sites again, with the engine before and after at the same moment: texts end with dots on GitHub, Twitch,
+Reddit, IMDb, DuckDuckGo, Flipkart and Times of India, and no site looked worse. All others pass too: 114 unit tests, 90 live tests, 27 of
+the changed libraries and the installer's.
+
+**Measured** on the author's computer, a page with 1000 cut texts, three runs each: laying them out takes 22 instead of 20 ms, a frame while
+scrolling 13 to 14 instead of 12 to 13 ms, and the memory is nearly the same.
+
+**Limits:** no dots in blocks that can be scrolled, because the hidden part would stay hidden. If a script moves the text in a block
+with dots (a running title), its end stays hidden. The engine puts a long line below a floating box where Edge puts it beside
+it; that was so before.
