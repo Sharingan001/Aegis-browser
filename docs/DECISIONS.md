@@ -1524,7 +1524,7 @@ no browser engine and brings none, so rule 1 holds. The library `mozangle` 0.7.1
 
 **The other way, recommended but not chosen:** the driver's OpenGL as before, and ANGLE only without a driver. A trial showed that one
 program can hold both. Nobody whose Aegis works would have seen a change. For the way that was chosen speaks that there is one
-way of drawing, that GitHub tests what people get, and that a release compiles the engine once instead of twice.
+way of drawing, that GitHub tests what people get, and that a release can use the engine built for the tests.
 
 **Changes:**
 
@@ -1539,6 +1539,9 @@ way of drawing, that GitHub tests what people get, and that a release compiles t
   browser's own process draws. They would have the right to: the installer lets sandboxed programs read the whole folder.
 - `LICENSES.txt` has the licenses of ANGLE and of the code by others inside it, three of which stand only in the source.
 - Building needs LLVM (`.cargo/config.toml` says where), and a short path: Windows allows no longer call of the linker.
+- `setup/make.ps1` searches for ANGLE's files. Cargo 1.100, which GitHub has, keeps them in another folder than 1.98 on the author's
+  computer. The first try to release 0.13.0 stopped there, before anything was published. The installer's job also compiled for
+  8 minutes, though it had the engine of the tests. Why is open.
 
 **Measured** on the author's computer (NVIDIA RTX 4050, 20 processors), a film in 4K with 60 pictures a second, H.264, brought in pieces
 by a page on this computer, in Aegis' own window:
