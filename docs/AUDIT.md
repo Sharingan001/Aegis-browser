@@ -165,3 +165,25 @@ ended. Fixed in 0.10.0 (D-054):
 | Gaps where ads were | Real sites |
 
 Open: Reddit animates with `Element.animate`, which Servo 0.9.0 does not have in full. YouTube plays since 0.12.0 (D-058).
+
+## Websites, 2026-12-27
+
+28 popular sites were opened for 14 seconds in the engine of 0.12.0, which reads, lays out and scripts pages as 0.13.0 does. Blocker on,
+nobody signed in, only the top of each page was looked at, and nothing was clicked. Pictures from Edge were the comparison, but Edge without a window was
+refused as a robot by several sites. Each cause marked "own page" was seen again on a small page on this computer, next to Edge.
+
+**Right at the top of the page (12):** DuckDuckGo, Google, Bing, YouTube, Amazon, Flipkart, X, Gmail's sign-in, Google Maps, OpenStreetMap,
+BBC, New York Times.
+
+| # | Fault | Seen on | Cause | State |
+|---|---|---|---|---|
+| 1 | Icons and logos black, or not visible on black | GitHub, Facebook, Twitch, probably LinkedIn and IMDb | The engine makes a picture of its own from an `<svg>` in a page (`svgsvgelement.rs`). Colors from the page's CSS, `currentColor` and variables do not reach it (own page) | Next |
+| 2 | Cut text without "…", and too many lines | GitHub, Reddit, Twitch | `text-overflow: ellipsis` and `-webkit-line-clamp` are missing (own page) | Open |
+| 3 | Squares instead of icons | Wikipedia, MDN | `mask-image` is missing (own page), as in the first list | Open |
+| 4 | A colored bar over words | Instagram | `background-clip: text` is missing (own page) | Open |
+| 5 | Asks for a newer browser | WhatsApp | Not proven. Aegis says it is current, but `IndexedDB` and service workers are off or missing | Needs a decision |
+| 6 | Parts in the wrong place or over each other | Myntra, NDTV, Times of India, IRCTC, IMDb, Microsoft | Myntra: vertical text is missing (own page). Others unknown | Open |
+| 7 | Empty for more than 14 seconds, complete after 24 | Outlook's start page | Unknown. Ten pages were loading at once | Open |
+| 8 | Square code for signing in is empty | Facebook | Unknown | Open |
+
+Also missing on the own page: `:has()` and `columns`. Reddit still fails 31 times at `Element.animate`.
