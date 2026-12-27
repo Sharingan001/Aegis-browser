@@ -1,6 +1,14 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.14.0:**
+
+- **Icons have their right colors,** for example on GitHub, Facebook and Twitch. Many were black, or not visible at all.
+- **Long titles and names end with "…"** instead of in the middle of a letter, and texts stop after as many lines as the site
+  wants, for example on GitHub, Reddit and DuckDuckGo.
+- Some icons are still black squares, for example on Wikipedia.
+- Newer lists of ads and trackers.
+
 **New in 0.13.0:**
 
 - **Aegis also starts without a driver for the graphics card,** for example in virtual machines. It then draws with the

@@ -159,7 +159,7 @@ runs only when named: `cargo test --release --test live -- real_tor`.
 | `src/` | The browser; `src/window/` has its window and own pages |
 | `tests/live.rs` | Tests against the running engine |
 | `setup/` | The installer, the license collector and the release scripts |
-| `vendor/` | Eight changed libraries and our own reader of films (named in `CLAUDE.md`) |
+| `vendor/` | Ten changed libraries and our own reader of films (named in `CLAUDE.md`) |
 | `docs/` | [Phases and rules](docs/WINDOWS_PORT.md), the [audit](docs/AUDIT.md) of features, [decisions](docs/DECISIONS.md), [open checks](docs/VERIFY.md), protocols and the [full design](docs/spec/INDEX.md) |
 | `branding/` | Logo, icons and colors |
 

@@ -179,15 +179,15 @@ fn main() {
         "Aegis and the software inside it
 
 Aegis is under the Mozilla Public License 2.0. Its source, with the changed copies of
-eight libraries (folder vendor/), is at https://github.com/Sharingan001/Aegis-browser
+ten libraries (folder vendor/), is at https://github.com/Sharingan001/Aegis-browser
 
 Aegis is not made or endorsed by Mozilla, the Servo project or the Tor Project.
 
 The source of each package below is at the address given with it, and at
 https://crates.io/crates/NAME/VERSION. SpiderMonkey, Mozilla's JavaScript engine, is in
 mozjs_sys. ANGLE by the ANGLE Project Authors, which draws (libEGL.dll and libGLESv2.dll),
-is in mozangle. Only adblock, derive_more, ipc-channel, servo-fonts, servo-net, servo-script,
-servo-script-bindings and surfman are changed.
+is in mozangle. Only adblock, derive_more, ipc-channel, servo-fonts, servo-layout, servo-net,
+servo-script, servo-script-bindings, stylo and surfman are changed.
 
 The ad blocker uses the lists EasyList and EasyPrivacy by the EasyList authors
 (https://easylist.to/), unchanged, under the Creative Commons Attribution-ShareAlike 3.0
