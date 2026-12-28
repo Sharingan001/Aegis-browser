@@ -1963,6 +1963,28 @@ fn boxes_lie_as_in_other_browsers(dir: &Path) {
         inside.textContent = 'c d';
         String(before > 10 && inside.getBoundingClientRect().y === before)";
     assert_eq!(b.js(cell), text("true"));
+    // What stands at which end of a reversed row or column (patch 48).
+    for (direction, value, expected) in [
+        ("row-reverse", "flex-start", "80,60"),
+        ("row-reverse", "flex-end", "20,0"),
+        ("row-reverse", "start", "20,0"),
+        ("row-reverse", "end", "80,60"),
+        ("row-reverse", "left", "20,0"),
+        ("row-reverse", "right", "80,60"),
+        ("column-reverse", "flex-start", "80,60"),
+        ("column-reverse", "end", "80,60"),
+        ("row", "flex-start", "0,20"),
+        ("row", "end", "60,80"),
+    ] {
+        let row = b.js(&format!(
+            "place.innerHTML = `<div style='display: flex; width: 100px; height: 100px;
+                flex-direction: ${{'{direction}'}}; justify-content: {value}'>${{
+                '<i style='.concat(`\"flex: none; width: 20px; height: 20px\"></i>`).repeat(2)}}</div>`;
+            [...place.querySelectorAll('i')].map(e => e.getBoundingClientRect())
+                .map(r => Math.round('{direction}'.startsWith('row') ? r.x : r.y - place.offsetTop)).join()"
+        ));
+        assert_eq!(row, text(expected), "{direction} with {value}");
+    }
     // An icon that was copied out of a template has the size of its place.
     let icon = "var t = document.createElement('template');
         t.innerHTML = `<svg viewBox='0 0 24 12'></svg>`;
