@@ -17,7 +17,7 @@ Parts the current phase needs. Full text: Aegis_Browser_MASTER_Blueprint_A-to-Z.
 2. No custom browser engine, TLS, cryptography, or password vault.
 3. Order of preference: Servo preferences -> Servo's embedding API -> built-in Rust
    modules and Aegis UI -> engine patches (numbered, each with reason + test). They
-   are in `vendor/servo-net`, `vendor/servo-script`, `vendor/servo-script-bindings`, `vendor/servo-layout`, `vendor/stylo`, `vendor/servo-fonts` and `vendor/surfman` (D-035, D-043, D-046, D-051, D-052, D-053, D-055, D-056, D-058, D-059, D-060, D-061, D-062, D-063). Search for `Aegis patch`.
+   are in `vendor/servo-net`, `vendor/servo-script`, `vendor/servo-script-bindings`, `vendor/servo-layout`, `vendor/servo-paint`, `vendor/stylo`, `vendor/servo-fonts` and `vendor/surfman` (D-035, D-043, D-046, D-051, D-052, D-053, D-055, D-056, D-058, D-059, D-060, D-061, D-062, D-063, D-064, D-065, D-066, D-067, D-068, D-069). Search for `Aegis patch`.
 4. Web content is untrusted; never expose privileged APIs to it. Services consume
    structured events only.
 5. Fail closed. Never silently fall back (especially in Tor mode).
@@ -61,11 +61,15 @@ are checked against this version. Re-run every check before changing it.
 - A new control needs a scene in `src/window/controls.rs` if it is on a new page or panel (D-044).
 - Installer: `setup\make.ps1 -Browser <aegis.exe> -Target <short folder>` builds and tests it. `setup/` is a
   crate of its own: run fmt and clippy there too.
+- Speed: `tests\smooth.ps1 -Browser <aegis.exe>` fails if a limit in docs/SYSTEM_DESIGN.md, "Speed", is broken (D-067). Run it before every
+  release, and after every change to `src/window`, `vendor/servo-paint` or `vendor/servo-layout/display_list`. It needs a screen that is on,
+  nothing in front of its window, and a mouse that nobody moves. GitHub cannot run it.
 - Release: replace both files in `src/lists/` with new ones (D-050), then raise the version in Cargo.toml (and `Cargo.lock`) on `main`. GitHub then builds, signs and
   publishes it (D-039). Never commit, print or read the private update key.
 - Tests use servers on this computer only, except `real_tor`, which runs only when named.
 - `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032), `vendor/adblock` (D-050), `vendor/servo-net` (D-035, D-043, D-046, D-053, D-056, D-060),
-  `vendor/servo-script` (D-046, D-060, D-063), `vendor/servo-script-bindings` (D-058), `vendor/servo-layout` and `vendor/stylo` (D-061, D-062, D-063), `vendor/surfman` (D-059) and `vendor/servo-fonts` (D-055) are changed copies. Check them when updating Servo or Arti. GitHub compiles them again only through `.github/changed-libraries.ps1` (D-045). Test the second with `cargo test -p ipc-channel --lib`, and `surfman` with `cargo test -p surfman --lib`.
+  `vendor/servo-script` (D-046, D-051, D-052, D-055, D-058, D-060, D-063, D-064, D-066 to D-069), `vendor/servo-script-bindings` (D-058, D-064, D-068),
+  `vendor/servo-layout` (D-061 to D-069), `vendor/servo-paint` (D-067), `vendor/stylo` (D-061, D-063, D-064, D-068, D-069), `vendor/surfman` (D-059) and `vendor/servo-fonts` (D-055, D-065) are changed copies. Check them when updating Servo or Arti. GitHub compiles them again only through `.github/changed-libraries.ps1` (D-045). Test the second with `cargo test -p ipc-channel --lib`, and `surfman` with `cargo test -p surfman --lib`.
 - `cargo run --release --example site -- <folder> on 12 <address>` opens a real site and prints its errors. For looking by hand.
 - `main` is the main branch and must stay green in `.github/workflows/windows.yml`.
 

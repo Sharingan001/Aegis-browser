@@ -30,10 +30,17 @@ version was removed (D-029).
 | The sandboxed page process loads the C++ runtime from Aegis' folder only with the right the installer sets; otherwise it takes the copy in System32, if there is one | By hand, by listing the files of the process; `setup/tests/install.rs` checks the right |
 | Sites inside other sites get no cookies and no storage, `SameSite` is applied, and an exception works at once in open page processes | `other_sites_get_no_cookies`, `links_from_other_sites_carry_fewer_cookies`; need our changed `servo-net` and `servo-script` |
 | Everything a page copies passes `ClipboardDelegate::set_text` | `clipboard_commands_are_held` tests the copy event; the other ways were read in the source |
-| `IntersectionObserver`, `adoptedStyleSheets` and `aspect-ratio` work when their preferences are on (columns, container queries and writing modes did not, 2026-12-25); a user script defines `document.all` before the first script of pages, frames and new tabs; an icon with `xmlns` is drawn | `pages_have_what_sites_expect`; the icon and frames need our changed `servo-script` |
+| `IntersectionObserver`, `adoptedStyleSheets` and `aspect-ratio` work when their preferences are on (columns did not, 2026-12-25, and pages are told so); a user script defines `document.all` before the first script of pages, frames and new tabs; an icon with `xmlns` is drawn | `pages_have_what_sites_expect`; the icon and frames need our changed `servo-script` |
 | Our layout cuts long texts and limits their lines, while pages still measure the whole text | `long_texts_end_with_dots`; needs our changed `servo-layout` and `stylo` |
 | A user stylesheet wins over the engine's own rule that hides the inside of `<svg>`, also in frames; icons take the colors of the page | `icons_take_the_pages_colors` for pages and frames; needs our changed `servo-script` and `servo-net` |
 | `ServoMedia` keeps the first player it gets, so Aegis can bring its own; the H.264, AAC and MP3 decoders of Windows work in the sandbox; the starter process can play what the page sends; no sound starts before a click | `sound_and_video_play`; the last part needs our changed `servo-script`. That the speakers really sound was measured by hand on 2026-12-25 |
+| Boxes lie where Edge puts them: rows, fields, floating boxes, reversed rows, cells of tables and pages without a doctype | `boxes_lie_as_in_other_browsers`; needs our changed `servo-layout`, `servo-script` and `stylo` (D-064, D-068, D-069) |
+| `:has()` notices changes; icons that are drawn elsewhere in the page appear; a background can fill only the letters | `styles_can_ask_what_is_inside`, `shared_icons_are_drawn`, `letters_can_have_a_background` (D-064) |
+| Vertical text is laid out and drawn | `text_can_run_down`; needs our changed `servo-layout` and `servo-fonts` (D-065) |
+| Everything that can be scrolled has a bar, and the page hears nothing of it | `scroll_bars_work` (D-066) |
+| Scrolling goes on while the scripts of a page work, and a page can still keep the wheel | `busy_pages_go_on_scrolling`; needs our changed `servo-paint` (D-067). `tests/smooth.ps1` measures the real window, by hand |
+| Container queries: a box gets new styles when the box around it changes its size | `styles_can_ask_how_big_a_box_is` (D-068) |
+| Styles that are kept for hidden elements are never old ones | `styles_of_hidden_boxes_follow_every_change` (D-069) |
 
 ## Read in the source, not tested
 
@@ -60,7 +67,10 @@ version was removed (D-029).
 | Item | Why it matters | Phase |
 |---|---|---|
 | The window on a computer that really has no graphics driver, and on one with Intel or AMD graphics alone | Everybody's Aegis draws with ANGLE since D-059. Only a computer with NVIDIA and Intel graphics was tried | 7 |
-| Why films lose pictures behind other windows | Seen with ANGLE and with the driver's OpenGL, not every time (D-059) | 7 |
+| `tests/smooth.ps1` to its end on 0.17.0 | Scrolling and the resting page kept their limits with the repairs of D-069, before the version was raised. The mouse over a page and the minimized window were not measured since, because the computer was in use | 7 |
+| Smooth scrolling on other screens and on weaker graphics cards, and what it costs in battery | Measured on one computer only, with 165 pictures a second (D-067) | 7 |
+| Scroll bars by hand on everyday sites | Tested in the engine. Only the mix of YouTube was looked at (D-066) | 7 |
+| A whole page in vertical text (`<html>`) | Only parts of pages were tried (D-065) | 7 |
 | Servo contacts nothing by itself when idle | Project rule: no telemetry. Not measured yet | 4 |
 | WebSockets from shared workers are refused | They belong to no tab. The rule covers them, but no test opens one | 4 |
 | Tor lost while a page is open | The relay has no other route, and starting without Tor is tested, but not losing it midway | 4 |
@@ -70,7 +80,7 @@ version was removed (D-029).
 | The sandbox on Windows 10 | Only Windows 11 was tried | 7 |
 | Clearing one site's IndexedDB | Servo 0.9.0 offers no way. It is off now | 5 |
 | False alarms of Link Guard on whole addresses, free hosting and page texts | The measured ordinary addresses are front pages only (D-036) | 7 |
-| Everyday sites work well enough | Only simple pages were tried | 7 |
+| Everyday sites work well enough | Of 28 popular sites only the first screen was looked at. Nobody signed in, clicked or scrolled (D-064) | 7 |
 | The window on Windows 10, on several screens with different scaling, and with Narrator or NVDA | Aegis draws its own title bar since D-040. One screen at 125% was tried | 7 |
 | How many everyday sites need an exception for cookies | Only test pages were tried (D-046) | 7 |
 | All keyboard shortcuts, by hand | Not covered by the tests. Changing one was tried | 7 |

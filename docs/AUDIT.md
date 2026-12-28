@@ -180,10 +180,10 @@ BBC, New York Times.
 | 1 | Icons and logos black, or not visible on black | GitHub, Facebook, Twitch, probably LinkedIn and IMDb | The engine makes a picture of its own from an `<svg>` in a page (`svgsvgelement.rs`). Colors from the page's CSS, `currentColor` and variables do not reach it (own page) | Repaired in 0.14.0 (D-060) |
 | 2 | Cut text without "…", and too many lines | GitHub, Reddit, Twitch | `text-overflow: ellipsis` and `-webkit-line-clamp` are missing (own page) | Repaired in 0.14.0 (D-061) |
 | 3 | Squares instead of icons | Wikipedia, MDN | `mask-image` is missing (own page), as in the first list | Repaired in 0.15.0 (D-062) |
-| 4 | A colored bar over words | Instagram | `background-clip: text` is missing (own page) | Open |
+| 4 | A colored bar over words | Instagram | `background-clip: text` is missing (own page) | Repaired in 0.16.0 (D-064) |
 | 5 | Asks for a newer browser | WhatsApp | Not proven. Aegis says it is current, but `IndexedDB` and service workers are off or missing | Needs a decision |
-| 6 | Parts in the wrong place or over each other | Myntra, NDTV, Times of India, IRCTC, IMDb, Microsoft | Myntra: vertical text is missing (own page). Others unknown | Open |
+| 6 | Parts in the wrong place or over each other | Myntra, NDTV, Times of India, IRCTC, IMDb, Microsoft | Myntra: vertical text was missing. The others: several faults of the layout, and `:has()` was off | Repaired in 0.16.0 for Myntra, NDTV and Microsoft (D-064, D-065), and a banner of Microsoft in 0.17.0 (D-069). IRCTC opens. IMDb looked almost the same before and after. Times of India was not checked again: it refuses this computer |
 | 7 | Empty for more than 14 seconds, complete after 24 | Outlook's start page | Unknown. Ten pages were loading at once | Open |
 | 8 | Square code for signing in is empty | Facebook | Unknown | Open |
 
-Also missing on the own page: `:has()` and `columns`. Reddit still fails 31 times at `Element.animate`.
+Also missing on the own page: `:has()`, repaired in 0.16.0 (D-064), and `columns`, still open. Reddit still fails 31 times at `Element.animate`.

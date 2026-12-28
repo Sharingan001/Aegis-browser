@@ -10,11 +10,12 @@ Work goes one phase at a time, and a phase is done when its checks pass on Windo
   Inspector, Site X-ray, Session Sweeper, Command Palette, downloads, hand-off between
   windows, the audit log, Link Guard and the Trust Ledger.
 - **The engine is [Servo](https://servo.org) 0.9.0**, an independent engine written
-  in Rust. It is used as a library, with three small changes (D-035, D-043). It draws pages
-  and runs their code.
+  in Rust. It is used as a library, with our own numbered patches in `vendor/` (search for `Aegis patch`;
+  50 is the newest, D-069). It draws pages and runs their code.
 - **Tor connections are made by Arti 0.49.0**, the Tor Project's own Rust version,
-  used unmodified. Two helper libraries are changed copies: one so that Servo and Arti
-  compile together (D-031), one so that pages can run in a sandbox (D-032).
+  used unmodified. Four helper libraries are changed copies: one so that Servo and Arti
+  compile together (D-031), one so that pages can run in a sandbox (D-032), the blocker's without
+  a feature that nothing needs (D-050), and one that chooses the graphics card (D-059).
 - **Servo runs JavaScript with SpiderMonkey**, a C++ component made by Mozilla. No
   mature JavaScript engine for browsers exists in Rust. This is the one large part
   Aegis shares with Firefox.
@@ -341,6 +342,8 @@ could sign somebody in; experiments of the engine are off, and never on in Banki
 - **The zoom of each site is kept,** a picture of the page can be saved, and the address bar has a right-click menu.
 - A page that stopped working says so. Servo does not notice if the process of a page is ended from outside.
 
+What later versions added is in the [release notes](RELEASE_NOTES.md), and why in [DECISIONS.md](DECISIONS.md), from D-055 on.
+
 ## Compared with the design
 
 Checked on 2026-12-23 against `docs/spec` (Parts 5 to 9 and 13; Part 7 again in phase 6). The phases here are the
@@ -405,7 +408,8 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - In Research (Tor) and disposable Cells, Servo makes an empty database in Windows' temporary
   files. It holds no site names, but can remain after a crash.
 - **Fingerprinting protection is partial.** Pages get the same answers about processors, screen and fonts, and changed canvas
-  pictures (D-055). Sites still see that this is Aegis, the size and zoom of the page and, outside Tor, the time zone and language.
+  pictures (D-055). Sites still see that this is Aegis, the size and zoom of the page and, outside Tor, the time zone, the language and
+  how many pictures a second the screen shows (D-067).
 - **Encrypted DNS hides names from the local network's DNS, not from everyone.** The DNS
   server sees every name, and the network still sees each site's address and, in most
   cases, its name when the encrypted connection starts.
@@ -421,14 +425,21 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - Without a graphics card that decodes VP9, or with fewer than eight processors for AV1, sites offer films up to 1080p.
 - **Without the driver of the graphics card**, as in some virtual machines, Aegis draws with the processor (D-059), which is
   slower. The tests pass on computers without one, but the window was only tried on a computer with a card that it could not use.
-- While another window is in front, films sometimes lose about half of their pictures.
+- While other windows cover Aegis, films sometimes lose about half of their pictures. Windows lets a covered window draw only
+  at every fourth picture of the screen (D-067).
 - Surround sound was tested with six channels up to the place of each speaker, but this project has no computer with more
   than two speakers. Dolby Digital was not tested at all: there was no file.
 - Tabs have no mute button.
 - Icons drawn inside a page do not move, and blink when a script changes their shape (D-060).
 - Texts in blocks that can be scrolled are cut without "…" (D-061).
-- Boxes that a page cuts out with an SVG `<mask>` of its own are shown whole (D-062). CSS columns, container queries and
-  vertical text do not work either.
+- Boxes that a page cuts out with an SVG `<mask>` of its own are shown whole (D-062). CSS columns do not work either.
+- **Vertical text** (D-065): `text-orientation`, `text-combine-upright` and `sideways-rl` are missing.
+- **Scroll bars** lie on the edge of the page and can cover 12 pixels of it. Sites cannot change their size and shape, and the middle
+  mouse button does not scroll (D-066).
+- **Container queries** (D-068): `@container style(...)` and `scroll-state(...)` are never true, and a grid that is a container counts as empty.
+- Pages with much script open more slowly than in other browsers. On a fast screen a page that moves something draws more pictures than
+  before 0.16.0, which needs more battery (D-067).
+- With `overflow: hidden` on the body, a page can begin a little too low (D-069).
 - Pages see whether Windows is dark, except in Research, unless you choose dark or light for pages in the settings (D-063).
   Google's front page stays light, because its server knows only browsers of the Chromium family as dark.
 - A download is recognized by its address (`.zip`, `.pdf` and so on). Files served
