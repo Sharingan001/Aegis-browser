@@ -4,7 +4,9 @@
 
 use std::rc::Rc;
 
+use app_units::Au;
 use euclid::Rect;
+use euclid::default::Size2D;
 use html5ever::LocalName;
 use rustc_hash::FxBuildHasher;
 use script_bindings::cell::DomRefCell;
@@ -101,6 +103,11 @@ pub(crate) struct ElementRareData {
     /// > This one selection must be shared by all the content of the document (though not by nested documents),
     /// > including any editing hosts in the document.
     pub(crate) contenteditable_selection_range: MutNullableDom<Range>,
+
+    /// Aegis patch 46: how big this element was as a container for `@container`. An axis that can
+    /// depend on the content has no size.
+    #[no_trace]
+    pub(crate) container_size: Option<Size2D<Option<Au>>>,
 
     /// Whether this element had duplicate attributes during tokenization.
     /// Used for CSP nonce validation (step 3 of "is element nonceable").

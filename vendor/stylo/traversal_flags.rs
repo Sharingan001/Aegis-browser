@@ -27,6 +27,9 @@ bitflags! {
         /// when we have other non-throttled work to do. With this flag, we
         /// unconditionally tick and process them.
         const FlushThrottledAnimations = 1 << 8;
+        /// Aegis patch 46: the styles before were only a guess, because the size of a container
+        /// was not known yet, so nothing moves from them to the new ones.
+        const WithoutTransitions = 1 << 9;
 
     }
 }

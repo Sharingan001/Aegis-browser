@@ -8,14 +8,18 @@
 use std::fmt;
 use std::hash::Hash;
 
+use app_units::Au;
+use euclid::default::Size2D;
 use html5ever::{LocalName, Namespace, local_name, ns};
 use layout_api::{
     LayoutDataTrait, LayoutElement, LayoutNode, LayoutNodeType, PseudoElementChain, StyleData,
+    TrustedNodeAddress,
 };
 use servo_arc::Arc;
 use style::attr::AttrValue;
 use style::context::SharedStyleContext;
 use style::data::{ElementDataMut, ElementDataRef};
+use style::dom::OpaqueNode;
 use style::properties::ComputedValues;
 use style::selector_parser::{PseudoElement, PseudoElementCascadeType};
 use style::stylist::RuleInclusion;
@@ -60,6 +64,35 @@ impl<'dom> ServoLayoutElement<'dom> {
     /// Note: This should *not* be exposed to layout as it allows access to an ancestor element.
     pub(super) fn shadow_root(&self) -> Option<ServoDangerousStyleShadowRoot<'dom>> {
         self.element.get_shadow_root_for_layout().map(Into::into)
+    }
+}
+
+/// Aegis patch 46: styles inside a container can depend on its size, which only the layout knows.
+impl ServoLayoutElement<'_> {
+    /// The element of an [`OpaqueNode`].
+    ///
+    /// # Safety
+    ///
+    /// The node must be from the layout that is running, so that it is still in memory.
+    pub unsafe fn from_opaque(node: OpaqueNode) -> Option<Self> {
+        let node: *const Node = unsafe { Node::from_untrusted_node_address(node.into()) };
+        unsafe { LayoutDom::from_trusted_node_address(TrustedNodeAddress(node.cast())) }
+            .downcast()
+            .map(Into::into)
+    }
+
+    /// The size that styles know. `None` if this was never laid out as a container.
+    pub fn container_size(&self) -> Option<Size2D<Option<Au>>> {
+        self.element.container_size()
+    }
+
+    /// Tells styles the size. An axis that can depend on the content has none.
+    ///
+    /// # Safety
+    ///
+    /// No other thread may use this element meanwhile.
+    pub unsafe fn set_container_size(&self, size: Size2D<Option<Au>>) {
+        unsafe { self.element.set_container_size(size) }
     }
 }
 

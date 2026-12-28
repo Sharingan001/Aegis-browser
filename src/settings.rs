@@ -143,16 +143,11 @@ pub const FONTS: [(&str, &str, &str); 5] = [
 ];
 
 /// Parts of the engine that Servo has not finished. Name, title, and what to expect.
-pub const EXPERIMENTS: [(&str, &str, &str); 4] = [
+pub const EXPERIMENTS: [(&str, &str, &str); 3] = [
     (
         "columns",
         "Columns",
         "Text in several columns, as newspapers have. The engine may lay them out wrongly.",
-    ),
-    (
-        "containers",
-        "Container queries",
-        "Lets a part of a page adapt to its own size. The engine may accept them and do nothing.",
     ),
     (
         "animations",

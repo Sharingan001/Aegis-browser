@@ -463,8 +463,17 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
         self.element.namespace()
     }
 
-    fn query_container_size(&self, _display: &Display) -> Size2D<Option<app_units::Au>> {
-        todo!();
+    /// Aegis patch 46: from the last layout. Before the first one, conditions are not met.
+    fn query_container_size(&self, display: &Display) -> Size2D<Option<app_units::Au>> {
+        let can_be_contained = match display.inside() {
+            DisplayInside::Flow => display.outside() == DisplayOutside::Block,
+            DisplayInside::FlowRoot | DisplayInside::Flex | DisplayInside::Grid => true,
+            _ => false,
+        };
+        self.element
+            .container_size()
+            .filter(|_| can_be_contained)
+            .unwrap_or_default()
     }
 
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
@@ -580,6 +589,9 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
                 if old_box.overflow_x.is_scrollable() != new_box.overflow_x.is_scrollable() ||
                     old_column.is_multicol() != new_column.is_multicol() ||
                     old_column.column_span != new_column.column_span ||
+                    // Aegis patch 45.
+                    old_box.container_type.is_size_container_type() !=
+                        new_box.container_type.is_size_container_type() ||
                     alignment_establishes_new_block_formatting_context(old) !=
                         alignment_establishes_new_block_formatting_context(new)
                 {

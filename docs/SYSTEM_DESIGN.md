@@ -63,8 +63,8 @@ The others, in the order of how much they help and how sure they are:
 | 7 | Revoked certificates are not noticed | Lists of revoked certificates, fetched like the block lists and checked in `vendor/servo-net`. Mozilla publishes compact ones. To check first: their terms, size, and how to read them without new cryptography | Planned |
 | 8 | Every text is English | All texts in one table, then translations by people who speak the language | Open: which languages |
 | 9 | No add-ons | They would run other people's code on every page | The owner decides |
-| 10 | Some sites look wrong or do not work | Case by case, with patches as before. Next: container queries (12 of 27 sites ask for them) and columns (7), both work on Servo's layout | Goes on |
-| 11 | Scrolling stutters | Pictures in step with the screen, with limits that are measured. See "Speed" | Built, for 0.16.0 |
+| 10 | Some sites look wrong or do not work | Case by case, with patches as before. Container queries (12 of 27 sites ask for them) are built, for the version after 0.16.0 (D-068). Next: columns (7), work on Servo's layout | Goes on |
+| 11 | Scrolling stutters | Pictures in step with the screen, with limits that are measured. See "Speed" | 0.16.0 |
 
 ## Speed
 

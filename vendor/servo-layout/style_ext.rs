@@ -771,6 +771,12 @@ impl ComputedValuesExt for ComputedValues {
             return true;
         }
 
+        // Aegis patch 45: nothing in a container can move what is around it.
+        // <https://drafts.csswg.org/css-conditional-5/#container-type>
+        if self.get_box().container_type.is_size_container_type() {
+            return true;
+        }
+
         // TODO: We need to handle CSS Contain here.
         false
     }

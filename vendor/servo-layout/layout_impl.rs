@@ -41,7 +41,7 @@ use profile_traits::time::{
     self as profile_time, TimerMetadata, TimerMetadataFrameType, TimerMetadataReflowType,
 };
 use profile_traits::{path, time_profile};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use script::HTML_INPUT_TYPE_SUBMIT_DEFAULT_VALUE;
 use script::layout_dom::{
     ServoDangerousStyleDocument, ServoDangerousStyleElement, ServoLayoutElement, ServoLayoutNode,
@@ -89,6 +89,7 @@ use webrender_api::ExternalScrollId;
 use webrender_api::units::{DevicePixel, LayoutRect, LayoutVector2D};
 
 use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap, AccessibilityTree};
+use crate::containers::note_sizes;
 use crate::context::{CachedImageOrError, ImageResolver, LayoutContext};
 use crate::display_list::{
     DisplayListBuilder, HitTest, MaskStore, PaintTimingHandler, StackingContextTree,
@@ -1377,7 +1378,7 @@ impl LayoutThread {
                 .clone_from(&reflow_request.new_top_layer);
         }
 
-        let layout_context = LayoutContext {
+        let mut layout_context = LayoutContext {
             style_context: self.build_shared_style_context(
                 guards,
                 &snapshot_map,
@@ -1390,6 +1391,7 @@ impl LayoutThread {
             ),
             font_context: self.font_context.clone(),
             iframe_sizes: Mutex::default(),
+            containers: Mutex::default(),
             allow_parallel_layout: rayon_pool.is_some(),
             image_resolver: image_resolver.clone(),
             painter_id: self.webview_id.into(),
@@ -1402,20 +1404,63 @@ impl LayoutThread {
             .restyle
             .as_ref()
             .expect("Should not get here if there is not restyle.");
+        let original_dirty_root = unsafe {
+            ServoLayoutNode::new(&restyle.dirty_root.unwrap())
+                .as_element()
+                .unwrap()
+                .dangerous_style_element()
+        };
+        let damage_from_environment = if device_has_changed {
+            LayoutDamage::Relayout
+        } else {
+            LayoutDamage::empty()
+        };
 
+        let mut phases_run = self.restyle_and_lay_out(
+            &layout_context,
+            original_dirty_root,
+            root_element,
+            rayon_pool,
+            damage_from_environment,
+            accessibility_damage.as_deref_mut(),
+        );
+        // Aegis patch 46: once more for what is inside containers with another size.
+        let mut done = FxHashSet::default();
+        while let Some(flags) = note_sizes(&layout_context, &mut done) {
+            layout_context.style_context.traversal_flags = flags;
+            phases_run |= self.restyle_and_lay_out(
+                &layout_context,
+                dangerous_root_element,
+                root_element,
+                rayon_pool,
+                LayoutDamage::empty(),
+                accessibility_damage.as_deref_mut(),
+            );
+        }
+
+        (
+            phases_run,
+            layout_context.iframe_sizes.into_inner(),
+            stylist_update.changed_web_fonts,
+        )
+    }
+
+    /// Aegis patch 46: was the second half of [`Self::restyle_and_build_trees`].
+    fn restyle_and_lay_out<'dom>(
+        &self,
+        layout_context: &LayoutContext,
+        original_dirty_root: ServoDangerousStyleElement<'dom>,
+        root_element: ServoLayoutElement<'dom>,
+        rayon_pool: Option<&rayon::ThreadPool>,
+        damage_from_environment: LayoutDamage,
+        mut accessibility_damage: Option<&mut AccessibilityDamageMap<'dom>>,
+    ) -> ReflowPhasesRun {
         let recalc_style_traversal;
         let dirty_root;
         {
             let _span = profile_traits::trace_span!("Styling").entered();
 
-            let original_dirty_root = unsafe {
-                ServoLayoutNode::new(&restyle.dirty_root.unwrap())
-                    .as_element()
-                    .unwrap()
-                    .dangerous_style_element()
-            };
-
-            recalc_style_traversal = RecalcStyle::new(&layout_context);
+            recalc_style_traversal = RecalcStyle::new(layout_context);
             let token = {
                 let shared = DomTraversal::<ServoDangerousStyleElement>::shared_context(
                     &recalc_style_traversal,
@@ -1425,19 +1470,13 @@ impl LayoutThread {
 
             if !token.should_traverse() {
                 layout_context.style_context.stylist.rule_tree().maybe_gc();
-                return Default::default();
+                return ReflowPhasesRun::empty();
             }
 
             dirty_root = driver::traverse_dom(&recalc_style_traversal, token, rayon_pool).as_node();
         }
 
         let root_node = root_element.as_node();
-        let damage_from_environment = if device_has_changed {
-            LayoutDamage::Relayout
-        } else {
-            LayoutDamage::empty()
-        };
-
         let mut box_tree = self.box_tree.borrow_mut();
         let mut layout_roots = Vec::new();
         let damage = {
@@ -1445,7 +1484,7 @@ impl LayoutThread {
             let mut compute_damage_and_build_box_tree = || {
                 compute_damage_and_rebuild_box_tree(
                     box_tree,
-                    &layout_context,
+                    layout_context,
                     dirty_root.layout_node(),
                     root_node,
                     damage_from_environment,
@@ -1489,11 +1528,7 @@ impl LayoutThread {
 
             if !damage.contains(LayoutDamage::DescendantCollectedAsLayoutRoot) {
                 layout_context.style_context.stylist.rule_tree().maybe_gc();
-                return (
-                    ReflowPhasesRun::empty(),
-                    IFrameSizes::default(),
-                    stylist_update.changed_web_fonts,
-                );
+                return ReflowPhasesRun::empty();
             }
 
             debug_assert!(!layout_roots.is_empty());
@@ -1504,13 +1539,9 @@ impl LayoutThread {
 
             if layout_roots
                 .iter()
-                .all(|layout_root| layout_root.try_layout(&layout_context))
+                .all(|layout_root| layout_root.try_layout(layout_context))
             {
-                return (
-                    ReflowPhasesRun::RanLayout,
-                    std::mem::take(&mut *layout_context.iframe_sizes.lock()),
-                    stylist_update.changed_web_fonts,
-                );
+                return ReflowPhasesRun::RanLayout;
             }
 
             // LayoutRoot layout has failed and now the layout root and descendants may have
@@ -1543,7 +1574,9 @@ impl LayoutThread {
         if self.debug.is_enabled(DiagnosticsLoggingOption::StyleTree) {
             println!(
                 "{:?}",
-                ShowSubtreeDataAndPrimaryValues(dangerous_root_element.as_node())
+                ShowSubtreeDataAndPrimaryValues(
+                    unsafe { root_element.dangerous_style_element() }.as_node()
+                )
             );
         }
         if self.debug.is_enabled(DiagnosticsLoggingOption::RuleTree) {
@@ -1558,12 +1591,7 @@ impl LayoutThread {
         // GC the rule tree if some heuristics are met.
         layout_context.style_context.stylist.rule_tree().maybe_gc();
 
-        let mut iframe_sizes = layout_context.iframe_sizes.lock();
-        (
-            ReflowPhasesRun::RanLayout,
-            std::mem::take(&mut *iframe_sizes),
-            stylist_update.changed_web_fonts,
-        )
+        ReflowPhasesRun::RanLayout
     }
 
     fn build_stacking_context_tree_for_reflow(&self, reflow_request: &ReflowRequest) -> bool {

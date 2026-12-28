@@ -331,6 +331,15 @@ trait PrivateMatchMethods: TElement {
             None => return false,
         };
 
+        // Aegis patch 46.
+        if context
+            .shared
+            .traversal_flags
+            .contains(TraversalFlags::WithoutTransitions)
+        {
+            return false;
+        }
+
         if !self.has_css_transitions(context.shared, pseudo_element)
             && !new_style.get_ui().specifies_transitions()
         {
@@ -858,7 +867,12 @@ trait PrivateMatchMethods: TElement {
         if new_container_name != old_values.get_container_name() {
             // If we're becoming or stopped to become a named container, we need to potentially
             // restyle children.
-            children_hint |= RestyleHint::RESTYLE_IF_AFFECTED_BY_NAMED_STYLE_CONTAINER;
+            // Aegis patch 46: also those that ask for a size.
+            children_hint |= if cfg!(feature = "servo") {
+                RestyleHint::restyle_subtree()
+            } else {
+                RestyleHint::RESTYLE_IF_AFFECTED_BY_NAMED_STYLE_CONTAINER
+            };
         } else if custom_properties_changed {
             // Custom property changes affect style queries. How specifically depends on whether
             // we're a named container (more expensive, need to check the subtree) or not.
@@ -1128,7 +1142,16 @@ pub trait MatchMethods: TElement {
         }
 
         let old_container_type = *old_primary_style.get_container_type();
-        if old_container_type != new_container_type && !new_container_type.is_size_container_type()
+        // Aegis patch 46: the layout only notices another size. Whoever starts to be a container
+        // may have the one that is known from an earlier time.
+        if cfg!(feature = "servo")
+            && (old_container_type != new_container_type
+                || new_container_type.is_size_container_type()
+                    && old_primary_style.get_display() != new_primary_style.get_display())
+        {
+            child_restyle_hint |= RestyleHint::restyle_subtree();
+        } else if old_container_type != new_container_type
+            && !new_container_type.is_size_container_type()
         {
             // Stopped being a size container. Re-evaluate container queries and units on all our descendants.
             // Changes into and between different size containment is handled in `UpdateContainerQueryStyles`.

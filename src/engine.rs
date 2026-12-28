@@ -370,8 +370,9 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     prefs.layout_css_font_variations_enabled = true;
     prefs.layout_css_webkit_text_fill_color_enabled = true;
     prefs.layout_css_writing_mode_enabled = true;
-    // Not columns and container queries: Servo 0.9.0 says it has them and does not apply them,
-    // so a site would leave out what it has for older browsers.
+    prefs.layout_css_container_queries_enabled = true;
+    // Not columns: Servo 0.9.0 says it has them and does not apply them, so a site would leave
+    // out what it has for older browsers.
     if preset.surface >= Surface::S3 || settings.plain_scripts {
         prefs.js_disable_jit = true;
         prefs.js_wasm_enabled = false;
@@ -382,7 +383,6 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     // Unfinished code is no place to bank.
     let tries = |name: &str| !preset.is_banking() && settings.experiments.iter().any(|e| e == name);
     prefs.layout_css_columns_enabled = tries("columns");
-    prefs.layout_css_container_queries_enabled = tries("containers");
     prefs.dom_web_animations_enabled = tries("animations");
     prefs.mathml_core_enabled = tries("mathml");
     prefs

@@ -52,7 +52,7 @@ function Measure-Page([string]$Name, [string]$Page, [string]$Does = 'scroll') {
     foreach ($try in 1..4) {
         $seen = Measure-Once $Name $Page $Does
         if ($seen) { return $seen }
-        Write-Host "$Name`: the window was covered or the mouse was used. Again."
+        Write-Host "$Name`: the window was covered, or the mouse was used or not over it. Again."
     }
     throw "$Name`: no quiet moment to measure"
 }
@@ -67,14 +67,17 @@ function Measure-Once([string]$Name, [string]$Page, [string]$Does) {
     try {
         Start-Sleep -Seconds $Load
         $process.Refresh(); $window = $process.MainWindowHandle
-        [void][Screen]::MoveWindow($window, 40, 20, 1500, 960, $true)
+        # Under the real mouse: beside it, Windows says that the mouse has left after each movement.
+        $user = New-Object Screen+Point; [void][Screen]::GetCursorPos([ref]$user)
+        [void][Screen]::MoveWindow($window, [Math]::Max(40, $user.X - 1400), 20, 1500, 960, $true)
         Start-Sleep -Milliseconds 700
         $mouse = New-Object Screen+Point; $mouse.X = 600; $mouse.Y = 600
         $inside = [IntPtr](($mouse.Y -shl 16) -bor $mouse.X)
         [void][Screen]::ClientToScreen($window, [ref]$mouse)
         $onScreen = [IntPtr](($mouse.Y -shl 16) -bor $mouse.X)
-        $user = New-Object Screen+Point; [void][Screen]::GetCursorPos([ref]$user)
+        [void][Screen]::GetCursorPos([ref]$user)
         $quiet = Test-Seen $window
+        if ($Does -eq 'mouse' -and [Screen]::GetAncestor([Screen]::WindowFromPoint($user), 2) -ne $window) { $quiet = $false }
         [void][Screen]::PostMessage($window, 0x200, [IntPtr]::Zero, $inside)
         if ($Does -eq 'minimize') { [void][Screen]::ShowWindow($window, 6) }
         Start-Sleep -Milliseconds 300

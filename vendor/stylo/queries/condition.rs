@@ -766,6 +766,13 @@ impl QueryCondition {
         }
     }
 
+    /// Aegis patch 44: whether there is something in it that this engine does not know.
+    pub fn has_unknown(&self) -> bool {
+        let mut result = false;
+        self.visit(&mut |condition| result |= matches!(condition, Self::GeneralEnclosed(..)));
+        result
+    }
+
     /// Returns the union of all flags in the expression. This is useful for
     /// container queries.
     pub fn cumulative_flags(&self) -> FeatureFlags {

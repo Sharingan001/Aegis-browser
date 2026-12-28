@@ -147,6 +147,10 @@ pub struct ContainerCondition {
     condition: Option<QueryCondition>,
     #[css(skip)]
     flags: FeatureFlags,
+    /// Aegis patch 44: with something unknown in it, no container is asked, also beside an `or`.
+    /// <https://drafts.csswg.org/css-conditional-5/#container-rule>
+    #[css(skip)]
+    has_unknown: bool,
     #[css(skip)]
     attributes_referenced: AttrReferenceSet,
 }
@@ -242,6 +246,7 @@ impl ContainerCondition {
             .map_or(FeatureFlags::empty(), |c| c.cumulative_flags());
         Ok(Self {
             name,
+            has_unknown: condition.as_ref().is_some_and(|c| c.has_unknown()),
             condition,
             flags,
             attributes_referenced,
@@ -334,6 +339,9 @@ impl ContainerCondition {
     where
         E: TElement,
     {
+        if self.has_unknown {
+            return KleeneValue::False;
+        }
         let result = self.find_container(element, originating_element_style);
         let condition = match self.condition {
             Some(ref c) => c,

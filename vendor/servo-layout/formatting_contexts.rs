@@ -8,10 +8,12 @@ use layout_api::LayoutNode;
 use malloc_size_of_derive::MallocSizeOf;
 use script::layout_dom::{ServoDangerousStyleElement, ServoLayoutNode};
 use servo_arc::Arc;
+use style::Zero;
 use style::context::SharedStyleContext;
 use style::logical_geometry::LogicalAxis;
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
+use style::values::computed::ContainerType;
 
 use crate::containing_block::{
     ConstraintSpace, ContainingBlock, ContainingBlockSize, IndefiniteContainingBlock,
@@ -148,6 +150,11 @@ impl IndependentFormattingContext {
         // current layout and not the set that was calculated during previous layouts.
         self.base.base_fragment_info = node_and_style_info.into();
 
+        // Aegis patch 47: a cell of a table stays one. Its text went to the top when it changed.
+        let is_table_cell = matches!(
+            &self.contents,
+            IndependentFormattingContextContents::Flow(bfc) if bfc.is_table_cell
+        );
         self.contents = Self::construct_contents(
             layout_context,
             node_and_style_info,
@@ -156,6 +163,9 @@ impl IndependentFormattingContext {
             contents,
             self.propagated_data,
         );
+        if let IndependentFormattingContextContents::Flow(bfc) = &mut self.contents {
+            bfc.is_table_cell = is_table_cell;
+        }
 
         self.base.clear_fragments_and_dirty_fragment_cache();
         *self.base.cached_inline_content_size.borrow_mut() = None;
@@ -305,12 +315,35 @@ impl IndependentFormattingContext {
         self.base.base_fragment_info
     }
 
+    /// Aegis patch 45: the `container-type`, if this box can be a container. Tables, their cells
+    /// and pictures cannot.
+    /// <https://drafts.csswg.org/css-contain/#containment-size>
+    fn container_type(&self) -> ContainerType {
+        match &self.contents {
+            IndependentFormattingContextContents::Replaced(..) |
+            IndependentFormattingContextContents::Table(_) => ContainerType::NORMAL,
+            IndependentFormattingContextContents::Flow(bfc) if bfc.is_table_cell => {
+                ContainerType::NORMAL
+            },
+            _ => self.style().get_box().container_type,
+        }
+    }
+
     /// Aegis patch 38: was `inline_content_sizes`, which is now in `turned.rs`.
     pub(crate) fn own_inline_content_sizes(
         &self,
         layout_context: &LayoutContext,
         constraint_space: &ConstraintSpace,
     ) -> InlineContentSizesResult {
+        // Aegis patch 45: styles of the content may depend on the width of a container, so that
+        // must not depend on the content.
+        // shortcut: columns of a grid with a fixed width would count, add them if a site needs it.
+        if self.container_type().is_size_container_type() {
+            return InlineContentSizesResult {
+                sizes: ContentSizes::zero(),
+                depends_on_block_constraints: false,
+            };
+        }
         self.base
             .inline_content_sizes(layout_context, constraint_space, &self.contents)
     }
@@ -569,6 +602,19 @@ impl IndependentFormattingContext {
         preferred_aspect_ratio: Option<AspectRatio>,
         lazy_block_size: &LazySize,
     ) -> (IndependentFormattingContextLayoutResult, bool) {
+        let container_type = self.container_type();
+        // Aegis patch 46: its size is read when the layout is done.
+        if container_type.is_size_container_type() &&
+            let Some(tag) = self.base.base_fragment_info.tag &&
+            tag.pseudo_element_chain.is_empty()
+        {
+            layout_context.containers.lock().insert(tag.node);
+        }
+        // Aegis patch 45: with `container-type: size` the height does not depend on it either.
+        let counts_as_empty = container_type.intersects(ContainerType::SIZE);
+        if counts_as_empty {
+            lazy_block_size.resolve(Au::zero);
+        }
         let content_block_size_under_default_constraint = match self
             .base
             .cached_independent_formatting_context_layout_if_applicable(
@@ -587,7 +633,7 @@ impl IndependentFormattingContext {
         );
         let mut child_positioning_context = PositioningContext::default();
         let block_size_was_known = lazy_block_size.known().is_some();
-        let result = self.layout_without_caching(
+        let mut result = self.layout_without_caching(
             layout_context,
             &mut child_positioning_context,
             containing_block_for_children,
@@ -595,6 +641,9 @@ impl IndependentFormattingContext {
             preferred_aspect_ratio,
             lazy_block_size,
         );
+        if counts_as_empty {
+            result.content_block_size = Au::zero();
+        }
         self.base.cache_independent_formatting_context_layout(
             containing_block_for_children,
             &child_positioning_context,

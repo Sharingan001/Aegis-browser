@@ -114,6 +114,10 @@ const SCENARIOS: &[Scenario] = &[
         styles_can_ask_what_is_inside,
     ),
     (
+        "styles_can_ask_how_big_a_box_is",
+        styles_can_ask_how_big_a_box_is,
+    ),
+    (
         "letters_can_have_a_background",
         letters_can_have_a_background,
     ),
@@ -1605,7 +1609,7 @@ fn pages_have_what_sites_expect(dir: &Path) {
     assert_eq!(b.js("String(box.offsetHeight)"), text("100"));
     // The engine would only pretend to have this one.
     assert_eq!(
-        b.js("String(CSS.supports('container-type', 'inline-size'))"),
+        b.js("String(CSS.supports('column-count', '2'))"),
         text("false")
     );
     // Near the edge of the window it left old pixels and cut off buttons (D-058).
@@ -1952,6 +1956,13 @@ fn boxes_lie_as_in_other_browsers(dir: &Path) {
         ));
         assert_eq!(off, text("true"), "a field with '{field}'");
     }
+    // A cell of a table keeps its text in the middle when the text changes (patch 47).
+    let cell = "place.innerHTML = `<table style='border-spacing: 0'><tr>
+            <td style='height: 60px; padding: 0'><b id=inside>a</b></table>`;
+        var before = inside.getBoundingClientRect().y;
+        inside.textContent = 'c d';
+        String(before > 10 && inside.getBoundingClientRect().y === before)";
+    assert_eq!(b.js(cell), text("true"));
     // An icon that was copied out of a template has the size of its place.
     let icon = "var t = document.createElement('template');
         t.innerHTML = `<svg viewBox='0 0 24 12'></svg>`;
@@ -2022,6 +2033,151 @@ fn shared_icons_are_drawn(dir: &Path) {
     assert_eq!(
         b.js("String(document.createElementNS('http://www.w3.org/2000/svg', 'script') instanceof SVGScriptElement)"),
         text("true")
+    );
+}
+
+/// `@container`: 12 of 27 sites style a box by the size of a box around it (patches 44 to 46,
+/// D-068). Edge puts every one of these boxes where it is expected here.
+fn styles_can_ask_how_big_a_box_is(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>start</title><style>
+            body { margin: 0; font: 16px/24px Consolas }
+            #place { position: relative; width: 400px }
+            i { display: block; height: 10px }
+            </style><div id=place></div><script>
+            const wide = '@container (min-width: 300px) { .k { width: 100px } }';
+            // Where the boxes with the class x are, at first and after each step.
+            const lie = (css, html, ...steps) => {
+                place.innerHTML = `<style>${css}</style>${html}`;
+                const look = () => [...place.querySelectorAll('.x')].map(e => {
+                    const r = e.getBoundingClientRect();
+                    return [r.x, r.y, r.width, r.height].map(Math.round).join(' ');
+                }).join(' | ');
+                return [look(), ...steps.map(step => (step(place.children[1].style), look()))].join(' ; ');
+            };
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    for (name, ask, expected) in [
+        (
+            "a size that changes, and the box around the container",
+            "lie(wide, `<div style='container-type: inline-size; padding: 0 5px'><i class='k x'></i></div>`,
+                s => s.width = '200px', s => s.width = '310px', s => place.style.width = '305px',
+                s => s.width = '', s => place.style.width = '')",
+            "5 0 100 10 ; 5 0 200 10 ; 5 0 100 10 ; 5 0 100 10 ; 5 0 295 10 ; 5 0 100 10",
+        ),
+        (
+            "containers in containers, with names",
+            "lie(`@container one (width > 300px) { .k { width: 30px } }
+                @container two (width > 100px) { .k { height: 33px } }
+                @container (width > 300px) { .k { margin: 9px } }
+                @container (width > 1px) or (banana) { .k { margin: 9px } }`,
+                `<div style='container: one / inline-size'><div style='container: two / inline-size; width: 150px'>
+                    <i class='k x'></i></div></div>`, s => s.width = '200px', s => s.width = '')",
+            "0 0 30 33 ; 0 0 150 33 ; 0 0 30 33",
+        ),
+        (
+            "each container changes the one in it",
+            "lie(`.o { container-type: inline-size; height: 4px }
+                @container (width > 300px) { .o { width: 250px } }
+                @container (200px < width < 300px) { .o { width: 150px } }
+                @container (100px < width < 200px) { .o { width: 50px } }`,
+                `<div class='o x'><div class='o x'><div class='o x'><div class='o x'></div></div></div></div>`,
+                s => s.width = '270px')",
+            "0 0 400 4 | 0 0 250 4 | 0 0 150 4 | 0 0 50 4 ; 0 0 270 4 | 0 0 150 4 | 0 0 50 4 | 0 0 50 4",
+        ),
+        (
+            "in a row, and in a grid",
+            "lie(wide, `<div><div style='container-type: inline-size; flex: 1'><i class='k x'></i></div>
+                <i class=x style='width: 60px'></i></div>`, s => s.display = 'flex', s => s.width = '350px',
+                s => s.cssText = 'display: grid; grid-template-columns: 3fr 1fr',
+                s => s.gridTemplateColumns = '1fr 1fr')",
+            "0 0 100 10 | 0 10 60 10 ; 0 0 100 10 | 340 0 60 10 ; 0 0 290 10 | 290 0 60 10 ; \
+             0 0 100 10 | 300 0 60 10 ; 0 0 200 10 | 200 0 60 10",
+        ),
+        (
+            "a name that comes later",
+            "lie(`@container a (width > 1px) { .k { width: 13px } }`,
+                `<div style='container-type: inline-size'><i class='k x'></i></div>`,
+                s => s.containerName = 'b a', s => s.containerName = 'b')",
+            "0 0 400 10 ; 0 0 13 10 ; 0 0 400 10",
+        ),
+        (
+            "heights and units",
+            "lie(`@container (height > 50px) and (orientation: landscape) { .k { width: 10cqw } }
+                .k { height: 50cqh } .m { width: 10cqmin; height: 10cqmax }`,
+                `<div style='container-type: size; height: 60px'><i class='k x'></i><i class='m x'></i></div>`,
+                s => s.height = '40px', s => s.height = '')",
+            "0 0 40 30 | 0 30 6 40 ; 0 0 400 20 | 0 20 4 40 ; 0 0 400 0 | 0 0 0 40",
+        ),
+        (
+            "a container that starts and stops to be one",
+            "lie(wide, `<div class=x><i class='k x'></i></div>`,
+                s => s.containerType = 'inline-size', s => s.containerType = '', s => s.containerType = 'size',
+                s => s.containerType = 'inline-size', s => s.display = 'contents', s => s.display = 'grid',
+                s => s.containerType = 'normal')",
+            "0 0 400 10 | 0 0 400 10 ; 0 0 400 10 | 0 0 100 10 ; 0 0 400 10 | 0 0 400 10 ; \
+             0 0 400 0 | 0 0 100 10 ; 0 0 400 10 | 0 0 100 10 ; 0 0 0 0 | 0 0 400 10 ; \
+             0 0 400 10 | 0 0 100 10 ; 0 0 400 10 | 0 0 400 10",
+        ),
+        (
+            "what is in a container does not make it wider",
+            "lie('', `<div style='display: flex'>
+                <div class=x style='container-type: inline-size'><i style='width: 50px'></i></div>
+                <div class=x style='container-type: inline-size; flex: 1'></div><i class=x style='width: 60px'></i>
+                </div><b class=x style='container-type: inline-size; float: left'>a</b>`)",
+            "0 0 0 10 | 0 0 340 10 | 340 0 60 10 | 0 10 0 24",
+        ),
+        (
+            "and does not move what is around it",
+            "lie('', `<div class=x style='container-type: inline-size'><i class=x style='margin: 20px 0'></i>
+                <i class=x style='float: left; width: 30px; height: 50px'></i></div><i class=x></i>`)",
+            "0 0 400 100 | 0 20 400 10 | 0 50 30 50 | 0 100 400 10",
+        ),
+        (
+            "columns",
+            "lie('@container (inline-size > 80px) { .k { inline-size: 13px } }',
+                `<div style='container-type: inline-size; writing-mode: vertical-lr; height: 90px'><i class='k x'></i></div>`,
+                s => s.height = '70px')",
+            "0 0 0 13 ; 0 0 0 10",
+        ),
+        (
+            "made up boxes",
+            "lie(`.k::before { content: \"\"; display: block; height: 10cqw }`,
+                `<div class='k x' style='container-type: inline-size'></div>`, s => s.width = '100px')",
+            "0 0 400 40 ; 0 0 100 10",
+        ),
+    ] {
+        assert_eq!(b.js(ask), text(expected), "{name}");
+    }
+    // Nothing moves from the place that it had before its container was measured.
+    assert_eq!(
+        b.js(
+            "lie(`.k { width: 10px; transition: width 9s linear } ${wide}`,
+            `<div style='container-type: inline-size'><i class='k x'></i></div>`)"
+        ),
+        text("0 0 100 10")
+    );
+    // Two containers that change each other forever do not stop the page.
+    b.js("lie(`@container (width > 200px) { .a { width: 250px } } @container (width <= 200px) { .a { width: 10px } }`,
+        `<div style='display: flex'><div style='container-type: inline-size; flex: 1'><i class=a></i></div>
+            <div style='container-type: inline-size; flex: 1'><i class='a x'></i></div></div>`)");
+    // Scripts can read the rules. That stopped the page before.
+    let rules = "place.innerHTML = `<style>@container one (width > 300px) { i { width: 1px } }</style>`;
+        var r = place.firstChild.sheet.cssRules[0];
+        [r.constructor.name, r.containerName, r.containerQuery, r.conditionText, r.cssRules.length].join(';')";
+    assert_eq!(
+        b.js(rules),
+        text("CSSContainerRule;one;(width > 300px);one (width > 300px);1")
+    );
+    assert_eq!(
+        b.js("['(container-type: size)', '(container: a / inline-size)', '(width: 1cqi)'].map(s => CSS.supports(s)).join(' ')"),
+        text("true true true")
     );
 }
 

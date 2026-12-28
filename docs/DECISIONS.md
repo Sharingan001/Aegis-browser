@@ -1807,3 +1807,43 @@ other windows (D-059). It is not a mistake of Aegis.
 
 **Limits:** what a page does in its own scripts takes as long as before. A page that moves something draws 165 instead of 60 pictures a second on such a screen, as in other browsers, and that needs more of the
 processor and battery. A page that begins to want the wheel in the middle of a turn gets it only when the wheel has rested for half a second.
+
+## D-068 - 2026-12-28 - Boxes that adapt to the box around them
+
+**Decision (owner):** "Support CSS container queries in Aegis". 12 of 27 popular sites use them: a card asks how wide its column is, not how wide the window is. Servo 0.9.0
+reads them behind a switch that is off, and with the switch on the page process ended at the first one, because the answer was missing.
+
+**The difficulty:** styles decide how big a box is, and now the size of a box decides styles. The standard solves half of it: the size of a container must not depend on what is in it.
+
+**Changes:**
+
+- **Patch 44** (`vendor/stylo`, `vendor/servo-script`, `vendor/servo-script-bindings`): `@container`, the short form `container` and the units `cqw`, `cqh`, `cqi`, `cqb`, `cqmin` and `cqmax`
+  are read like the rest. Scripts can read the rules (`CSSContainerRule`).
+- **Patch 45** (`vendor/servo-layout`, `vendor/servo-script`): a container is as wide as if it were empty, with `container-type: size` also as high, and nothing in it moves what is around it.
+- **Patch 46** (`vendor/servo-layout`, `vendor/servo-script`, `vendor/stylo`): after each layout, the sizes of the containers go back to their elements. What is inside a container with another
+  size gets new styles and a new layout, from the outside to the inside. Each container takes part once in a layout, so this ends on every page, also when two containers change the size of each other
+  forever. Firefox does it the same way. What was styled before any size was known does not move to its place with a transition.
+- **Patch 47** (`vendor/servo-layout`): found on the way. When the text in a cell of a table changed, it jumped from the middle to the top, because the engine forgot that it was a cell. With
+  patch 46 the file list of GitHub showed that, and 0.16.0 does it on other pages.
+
+**Why not only a few cases:** a site asks `@supports` or nothing at all, and leaves out what it has for older browsers as soon as the engine reads the rules. The experiment
+"Container queries" in the settings is gone, because this is on in every Cell.
+
+**Cost:** a page without containers takes as long as before (3,000 list items: 43 to 47 ms before, 42 to 46 ms now). For 500 cards in containers, a new width of the page takes 33 to 36 ms, the same change
+made with a class 24 to 28 ms. Edge takes about 12 ms for both.
+
+**Tests:** `styles_can_ask_how_big_a_box_is` measures 11 arrangements, most of them with several changes, also containers in containers. Edge puts every box in the same place.
+`boxes_lie_as_in_other_browsers` holds patch 47. A page of my own with 74 cases lies as in Edge, except for the limits here.
+
+**Seen on real sites:** of 28 first pages, Reddit (98 containers), Microsoft (52), Amazon (25), LinkedIn, GitHub and NDTV have some without signing in. Those pages look as they did in 0.16.0, so what this
+improves was seen on test pages only, not on a real site. Microsoft's page still has one large picture under the text, for another reason that is not known yet.
+
+**The measuring script** (`tests/smooth.ps1`): it puts its window under the real mouse now. Beside it, Windows says after each movement that the mouse has left, and Aegis draws for that.
+
+**Limits:**
+
+- `@container style(...)` and `scroll-state(...)` are never true.
+- A grid that is a container counts as empty, also if its columns have a fixed width. A picture cannot be a container.
+- What only the first guess of a page shows, such as a background picture for narrow boxes, may be loaded and then not used.
+- A container with `container-type: size` and only a `min-height` has that height for its content, as the standard says. Edge says 0.
+- In a flex container with `container-type: size` and no height, `align-items: end` puts what is inside below the edge and not above it as in Edge.

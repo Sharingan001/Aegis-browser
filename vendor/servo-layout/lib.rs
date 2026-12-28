@@ -9,6 +9,7 @@
 
 mod accessibility;
 mod cell;
+mod containers;
 mod containing_block;
 mod context;
 mod display_list;

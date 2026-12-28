@@ -19,6 +19,7 @@ use net_traits::image_cache::{
 use net_traits::request::InternalRequest;
 use parking_lot::{Mutex, RwLock};
 use pixels::RasterImage;
+use rustc_hash::FxHashSet;
 use script::layout_dom::ServoLayoutNode;
 use servo_base::id::PainterId;
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -42,6 +43,9 @@ pub(crate) struct LayoutContext<'a> {
 
     /// A collection of `<iframe>` sizes to send back to script.
     pub iframe_sizes: Mutex<IFrameSizes>,
+
+    /// Aegis patch 46: the containers that were laid out.
+    pub containers: Mutex<FxHashSet<OpaqueNode>>,
 
     /// An [`ImageResolver`] used for resolving images during box and fragment
     /// tree construction. Later passed to display list construction.

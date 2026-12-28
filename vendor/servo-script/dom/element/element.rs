@@ -20,6 +20,7 @@ use cssparser::match_ignore_ascii_case;
 use dom_struct::dom_struct;
 use embedder_traits::EmbedderMsg;
 use euclid::Rect;
+use euclid::default::Size2D;
 use hashlink::LruCache;
 use html5ever::serialize::TraversalScope;
 use html5ever::serialize::TraversalScope::{ChildrenOnly, IncludeNode};
@@ -1815,6 +1816,26 @@ impl<'dom> LayoutDom<'dom, Element> {
     #[inline]
     pub(crate) fn get_selector_flags(self) -> ElementSelectorFlags {
         self.unsafe_get().get_selector_flags()
+    }
+
+    /// Aegis patch 46.
+    #[expect(unsafe_code)]
+    pub(crate) fn container_size(self) -> Option<Size2D<Option<Au>>> {
+        unsafe { self.unsafe_get().rare_data.borrow_for_layout() }
+            .as_ref()?
+            .container_size
+    }
+
+    /// Aegis patch 46.
+    ///
+    /// # Safety
+    ///
+    /// Nothing else may read or change this element meanwhile.
+    #[expect(unsafe_code)]
+    pub(crate) unsafe fn set_container_size(self, size: Size2D<Option<Au>>) {
+        unsafe { self.unsafe_get().rare_data.borrow_mut_for_layout() }
+            .get_or_insert_default()
+            .container_size = Some(size);
     }
 
     #[inline]
