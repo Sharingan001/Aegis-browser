@@ -1,6 +1,18 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.16.0:**
+
+- **Scroll bars,** for pages and for lists in them, such as a mix on YouTube. With up and down buttons, and a part that you can hold and move. They lie on the
+  edge of the page and can cover a little of it.
+- **Smoother:** pages move in step with your screen, and scrolling no longer waits for the scripts of a page. In our test, a busy page showed about 150 new
+  pictures a second instead of 34, on a screen that can show 165. Moving pages need more battery on such screens. Pages with much script still open slowly.
+- **Fewer parts in the wrong place,** for example on NDTV, Microsoft, Myntra, Instagram and Reddit, and icons that were missing.
+- **Vertical text.** Some of its finer rules are not there yet.
+- **A minimized window rests,** and saving a long history no longer stops the window for a moment.
+- Sites can now count how many pictures a second your screen shows, as in other browsers. In Research (Tor) they always see 60.
+- Newer lists of ads and trackers.
+
 **New in 0.15.0:**
 
 - **Light or dark as Windows:** the window and the pages now follow the app mode of Windows. A window that was dark becomes light if your

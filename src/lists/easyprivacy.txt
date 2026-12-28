@@ -1,9 +1,9 @@
 [Adblock Plus 1.1]
-! Version: 202612272024
+! Version: 202612281106
 ! Title: EasyPrivacy
-! Last modified: 27 Dec 2026 20:24 UTC
+! Last modified: 28 Dec 2026 11:06 UTC
 ! Expires: 4 days (update frequency)
-! Commit: 590cba5551f35dffae2521ce34bcbe0b3d5361ec
+! Commit: b11535fcffc8fd6f25989ed5fe87c3d287117ec0
 ! *** easylist:template_header.txt ***
 ! 
 ! Please report any unblocked adverts or problems
@@ -7251,7 +7251,9 @@ omni.soundestlink.com$image
 ||captivatingpanorama.com^
 ||captivatingperformance.com^
 ||carbongarden.net^
+||carcheetah.com^
 ||cardcoyote.com^
+||cardmanor.com^
 ||cardmethod.com^
 ||cardproducer.com^
 ||carefuldolls.com^
@@ -8153,6 +8155,7 @@ omni.soundestlink.com$image
 ||incompetentjoke.com^
 ||inconclusiveaction.com^
 ||indieskills.com^
+||indoorluxury.com^
 ||indscout.com^
 ||infamousstream.com^
 ||infinityhedge.com^
@@ -8325,6 +8328,7 @@ omni.soundestlink.com$image
 ||longingtrees.com^
 ||longloops.com^
 ||looprecycled.com^
+||loopsknitting.com^
 ||loosecase.com^
 ||looseloaf.com^
 ||looseunits.com^
@@ -8505,6 +8509,7 @@ omni.soundestlink.com$image
 ||mutemailbox.com^
 ||mutualdocs.com^
 ||mysketchpad.com^
+||myskinguru.com^
 ||mysticalagoon.com^
 ||mythweaver.net^
 ||nablounge.com^
@@ -8636,6 +8641,7 @@ omni.soundestlink.com$image
 ||originblocks.com^
 ||orionember.com^
 ||ourblogthing.com^
+||ourcozycubbyhole.com^
 ||oursustainable.com^
 ||outdoorsoil.com^
 ||outdoorthingy.com^
@@ -9167,6 +9173,7 @@ omni.soundestlink.com$image
 ||siliconslow.com^
 ||siliconuser.com^
 ||silkyslumber.com^
+||sillyconfusion.com^
 ||sillyscrew.com^
 ||simplenaming.com^
 ||simplesafari.com^
@@ -15465,6 +15472,7 @@ $third-party,xmlhttprequest,domain=opensubtitles.org
 ||t.seesaa.net^
 ||tag.cribnotes.jp^
 ||tag.eisa.mercari.com^
+||tag.flvcdn.net/ltag.js
 ||tag.flvcdn.net/lytag.js
 ||targeting.focas.jp^
 ||tetori-colorme.com/share/js/tracking.js
