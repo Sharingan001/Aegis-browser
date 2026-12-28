@@ -108,6 +108,7 @@ const SCENARIOS: &[Scenario] = &[
         "boxes_lie_as_in_other_browsers",
         boxes_lie_as_in_other_browsers,
     ),
+    ("text_runs_in_columns", text_runs_in_columns),
     ("shared_icons_are_drawn", shared_icons_are_drawn),
     (
         "styles_can_ask_what_is_inside",
@@ -1611,11 +1612,6 @@ fn pages_have_what_sites_expect(dir: &Path) {
     assert_eq!(b.js("document.all ? 'old' : 'new'"), text("new"));
     assert_eq!(b.js("getComputedStyle(inner).color"), text("rgb(1, 2, 3)"));
     assert_eq!(b.js("String(box.offsetHeight)"), text("100"));
-    // The engine would only pretend to have this one.
-    assert_eq!(
-        b.js("String(CSS.supports('column-count', '2'))"),
-        text("false")
-    );
     // Near the edge of the window it left old pixels and cut off buttons (D-058).
     assert_eq!(
         b.js("String(CSS.supports('backdrop-filter', 'blur(9px)'))"),
@@ -2679,6 +2675,355 @@ fn text_can_run_down(dir: &Path) {
         let near = found.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3);
         assert!(near, "{name}: {found:?}, not {expected:?}");
     }
+}
+
+/// Newspaper columns lie, look and answer as in other browsers (patch 51, D-070). The places are
+/// from Edge.
+fn text_runs_in_columns(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>start</title><style>
+            body { margin: 0 }
+            #place { width: 320px; columns: 3; column-gap: 10px; position: relative; font: 16px/20px Consolas }
+            p, h2 { margin: 0; font: inherit }
+            b { display: block }
+            i { position: absolute; width: 10px; height: 10px }
+            </style><div id=place></div><script>
+            const lines = n => '<span class=x>ab</span><br>'.repeat(n).slice(0, -4);
+            const boxes = (...all) => all.map(h => `<b class=x style=\"height: ${h}px\"></b>`).join('');
+            // Where the boxes with the class x are, all pieces: from the left, from the top, how wide and high.
+            const lie = (style, html) => {
+                place.style.cssText = style;
+                place.innerHTML = html;
+                return place.offsetHeight + ' | ' + [...place.querySelectorAll('.x')].map(e =>
+                    [...e.getClientRects()].map(r => [r.x, r.y, r.width, r.height].map(Math.round).join(' ')).join(' + ')
+                ).join(' | ');
+            };
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    let numbers = |text: &str| -> Vec<Option<i32>> {
+        text.split(' ').map(|part| part.parse().ok()).collect()
+    };
+    for (name, style, html, expected) in [
+        (
+            "lines",
+            "",
+            "${lines(8)}",
+            "60 | 0 0 18 19 | 0 20 18 19 | 0 40 18 19 | 110 0 18 19 | 110 20 18 19 | 110 40 18 19 | 220 0 18 19 | 220 20 18 19",
+        ),
+        (
+            "lines as high as asked",
+            "height: 50px; column-fill: auto",
+            "${lines(9)}",
+            "50 | 0 0 18 19 | 0 20 18 19 | 110 0 18 19 | 110 20 18 19 | 220 0 18 19 | 220 20 18 19 | 330 0 18 19 | 330 20 18 19 | 440 0 18 19",
+        ),
+        (
+            "columns as wide as asked",
+            "column-count: auto; column-width: 90px",
+            "${boxes(20, 20, 20, 20)}",
+            "27 | 0 0 100 20 | 0 20 100 7 + 110 0 100 13 | 110 13 100 13 + 220 0 100 7 | 220 7 100 20",
+        ),
+        (
+            "the old names",
+            "-webkit-columns: 2; -webkit-column-gap: 20px",
+            "${boxes(20, 20)}",
+            "20 | 0 0 150 20 | 170 0 150 20",
+        ),
+        (
+            "a gap in percent",
+            "column-gap: 10%",
+            "${boxes(20, 20, 20)}",
+            "20 | 0 0 85 20 | 117 0 85 20 | 235 0 85 20",
+        ),
+        (
+            "two paragraphs, one of them cut",
+            "",
+            "<p class=x>${lines(1)}</p><p class=x>${lines(5)}</p><p class=x>${lines(2)}</p><p class=x>${lines(4)}</p>",
+            "80 | 0 0 100 20 | 0 0 18 19 | 0 20 100 60 + 110 0 100 40 | 0 20 18 19 | 0 40 18 19 | 0 60 18 19 | 110 0 18 19 | 110 20 18 19 | 110 40 100 40 | 110 40 18 19 | 110 60 18 19 | 220 0 100 80 | 220 0 18 19 | 220 20 18 19 | 220 40 18 19 | 220 60 18 19",
+        ),
+        (
+            "no single line left behind",
+            "height: 80px; column-fill: auto",
+            "<p class=x>${lines(5)}</p><p class=x>${lines(3)}</p>",
+            "80 | 0 0 100 80 + 110 0 100 40 | 0 0 18 19 | 0 20 18 19 | 0 40 18 19 | 110 0 18 19 | 110 20 18 19 | 110 40 100 40 + 220 0 100 20 | 110 40 18 19 | 110 60 18 19 | 220 0 18 19",
+        ),
+        (
+            "a paragraph does not start with one line",
+            "height: 50px; column-fill: auto",
+            "${boxes(30)}<p class=x>${lines(4)}</p>",
+            "50 | 0 0 100 30 | 110 0 100 50 + 220 0 100 40 | 110 0 18 19 | 110 20 18 19 | 220 0 18 19 | 220 20 18 19",
+        ),
+        (
+            "boxes that can be cut",
+            "",
+            "${boxes(100, 20, 30, 60, 10)}",
+            "73 | 0 0 100 73 + 110 0 100 27 | 110 27 100 20 | 110 47 100 27 + 220 0 100 3 | 220 3 100 60 | 220 63 100 10",
+        ),
+        (
+            "boxes that stay whole",
+            "",
+            "<b class=x style='height: 90px; break-inside: avoid'></b><b class=x style='height: 90px; break-inside: avoid'></b><b class=x style='height: 90px; break-inside: avoid'></b><b class=x style='height: 90px; break-inside: avoid'></b>",
+            "180 | 0 0 100 90 | 0 90 100 90 | 110 0 100 90 | 110 90 100 90",
+        ),
+        (
+            "the old name for that",
+            "",
+            "<div class=x style='-webkit-column-break-inside: avoid; margin: 0 0 10px'>${boxes(30, 30)}</div><div class=x style='-webkit-column-break-inside: avoid; margin: 0 0 10px'>${boxes(30, 30)}</div><div class=x style='-webkit-column-break-inside: avoid; margin: 0 0 10px'>${boxes(30, 30)}</div><div class=x style='-webkit-column-break-inside: avoid; margin: 0 0 10px'>${boxes(30, 30)}</div><div class=x style='-webkit-column-break-inside: avoid; margin: 0 0 10px'>${boxes(30, 30)}</div>",
+            "130 | 0 0 100 60 | 0 0 100 30 | 0 30 100 30 | 0 70 100 60 | 0 70 100 30 | 0 100 100 30 | 110 0 100 60 | 110 0 100 30 | 110 30 100 30 | 110 70 100 60 | 110 70 100 30 | 110 100 100 30 | 220 0 100 60 | 220 0 100 30 | 220 30 100 30",
+        ),
+        (
+            "margins at a cut",
+            "height: 50px; column-fill: auto",
+            "<b class=x style='height: 45px; margin: 0 0 20px'></b>${boxes(20)}",
+            "50 | 0 0 100 45 | 110 0 100 20",
+        ),
+        (
+            "a border around the cut",
+            "",
+            "<div class=x style='padding: 10px; border: 2px solid'>${lines(9)}</div>",
+            "72 | 0 0 100 72 + 110 0 100 72 + 220 0 100 72 | 12 12 18 19 | 12 32 18 19 | 12 52 18 19 | 122 0 18 19 | 122 20 18 19 | 122 40 18 19 | 232 0 18 19 | 232 20 18 19 | 232 40 18 19",
+        ),
+        (
+            "a heading stays with its text",
+            "height: 100px; column-fill: auto",
+            "${boxes(70)}<h2 class=x style='break-after: avoid'>T</h2><p class=x>${lines(5)}</p>",
+            "100 | 0 0 100 70 | 110 0 100 20 | 110 20 100 80 + 220 0 100 40 | 110 20 18 19 | 110 40 18 19 | 110 60 18 19 | 220 0 18 19 | 220 20 18 19",
+        ),
+        (
+            "a column that starts where asked",
+            "",
+            "${boxes(20)}<b class=x style='height: 20px; margin: 12px 0; break-before: column'></b>${boxes(20)}",
+            "32 | 0 0 100 20 | 110 12 100 20 | 220 0 100 20",
+        ),
+        (
+            "the end of a column in a box",
+            "",
+            "<div class=x><b class=x style='height: 20px; break-after: column'></b></div>${boxes(20)}",
+            "20 | 0 0 100 20 | 0 0 100 20 | 110 0 100 20",
+        ),
+        (
+            "across all columns",
+            "",
+            "${boxes(30, 30, 30)}<h2 class=x style='column-span: all; margin: 10px 0'>T</h2>${boxes(30, 30, 30, 30)}",
+            "110 | 0 0 100 30 | 110 0 100 30 | 220 0 100 30 | 0 40 320 20 | 0 70 100 30 | 0 100 100 10 + 110 70 100 20 | 110 90 100 20 + 220 70 100 10 | 220 80 100 30",
+        ),
+        (
+            "across all columns of a high box",
+            "height: 120px",
+            "${boxes(30, 30, 30, 30)}<h2 class=x style='column-span: all'>T</h2>${boxes(30, 30, 30, 30, 30, 30)}",
+            "120 | 0 0 100 30 | 0 30 100 10 + 110 0 100 20 | 110 20 100 20 + 220 0 100 10 | 220 10 100 30 | 0 40 320 20 | 0 60 100 30 | 0 90 100 30 | 110 60 100 30 | 110 90 100 30 | 220 60 100 30 | 220 90 100 30",
+        ),
+        (
+            "more columns than asked",
+            "height: 60px",
+            "${boxes(30, 30, 30, 30, 30, 30, 30, 30, 30)}",
+            "60 | 0 0 100 30 | 0 30 100 30 | 110 0 100 30 | 110 30 100 30 | 220 0 100 30 | 220 30 100 30 | 330 0 100 30 | 330 30 100 30 | 440 0 100 30",
+        ),
+        (
+            "not higher than allowed",
+            "max-height: 60px",
+            "${boxes(30, 30, 30, 30, 30, 30, 30, 30)}",
+            "60 | 0 0 100 30 | 0 30 100 30 | 110 0 100 30 | 110 30 100 30 | 220 0 100 30 | 220 30 100 30 | 330 0 100 30 | 330 30 100 30",
+        ),
+        (
+            "too high for a column",
+            "height: 60px; column-fill: auto",
+            "${boxes(20)}<img class=x style='display: block; width: 50px; height: 90px'>${boxes(20)}",
+            "60 | 0 0 100 20 | 110 0 50 90 | 220 0 100 20",
+        ),
+        (
+            "a list that scrolls stays whole",
+            "",
+            "<div class=x style='height: 200px; overflow: auto'></div>${boxes(20)}",
+            "200 | 0 0 100 200 | 110 0 100 20",
+        ),
+        (
+            "floats",
+            "",
+            "<b class=x style='float: left; width: 40px; height: 30px; margin: 2px'></b><b class=x style='float: left; width: 40px; height: 30px; margin: 2px'></b><b class=x style='float: left; width: 40px; height: 30px; margin: 2px'></b><b class=x style='float: left; width: 40px; height: 30px; margin: 2px'></b><b class=x style='float: left; width: 40px; height: 30px; margin: 2px'></b><b class=x style='float: left; width: 40px; height: 30px; margin: 2px'></b><b class=x style='float: left; width: 40px; height: 30px; margin: 2px'></b><b class=x style='float: left; width: 40px; height: 30px; margin: 2px'></b><b class=x style='float: left; width: 40px; height: 30px; margin: 2px'></b><b class=x style='float: left; width: 40px; height: 30px; margin: 2px'></b><b class=x style='float: left; width: 40px; height: 30px; margin: 2px'></b><b class=x style='float: left; width: 40px; height: 30px; margin: 2px'></b>",
+            "68 | 2 2 40 30 | 46 2 40 30 | 2 36 40 30 | 46 36 40 30 | 112 2 40 30 | 156 2 40 30 | 112 36 40 30 | 156 36 40 30 | 222 2 40 30 | 266 2 40 30 | 222 36 40 30 | 266 36 40 30",
+        ),
+        (
+            "a box that was moved",
+            "",
+            "${boxes(30, 30)}<b class=x style='position: relative; top: 5px; left: 7px; height: 30px'></b>${boxes(30, 30, 30)}",
+            "60 | 0 0 100 30 | 0 30 100 30 | 117 5 100 30 | 110 30 100 30 | 220 0 100 30 | 220 30 100 30",
+        ),
+        (
+            "placed in a box that was cut",
+            "",
+            "${boxes(30, 30)}<div class=x style='position: relative; height: 60px'><i class=x style='bottom: 0; right: 0'></i><i class=x style='top: 0'></i></div>",
+            "40 | 0 0 100 30 | 0 30 100 10 + 110 0 100 20 | 110 20 100 20 + 220 0 100 40 | 310 30 10 10 | 110 20 10 10",
+        ),
+        (
+            "placed where it would be",
+            "",
+            "${boxes(30, 30, 30)}<i class=x></i>${boxes(30, 30, 30)}",
+            "60 | 0 0 100 30 | 0 30 100 30 | 110 0 100 30 | 110 30 10 10 | 110 30 100 30 | 220 0 100 30 | 220 30 100 30",
+        ),
+        (
+            "a grid",
+            "",
+            "<div class=x style='display: grid; grid-template-columns: 1fr 1fr'>${boxes(40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40)}</div>",
+            "80 | 0 0 100 80 + 110 0 100 80 + 220 0 100 80 | 0 0 50 40 | 50 0 50 40 | 0 40 50 40 | 50 40 50 40 | 110 0 50 40 | 160 0 50 40 | 110 40 50 40 | 160 40 50 40 | 220 0 50 40 | 270 0 50 40 | 220 40 50 40 | 270 40 50 40",
+        ),
+        (
+            "a list in one row",
+            "height: 60px; column-fill: auto",
+            "<div class=x style='display: flex; flex-wrap: wrap; gap: 10px'><b class=x style='width: 40px; height: 25px'></b><b class=x style='width: 40px; height: 25px'></b><b class=x style='width: 40px; height: 25px'></b><b class=x style='width: 40px; height: 25px'></b><b class=x style='width: 40px; height: 25px'></b><b class=x style='width: 40px; height: 25px'></b></div>",
+            "60 | 0 0 100 60 + 110 0 100 25 | 0 0 40 25 | 50 0 40 25 | 0 35 40 25 | 50 35 40 25 | 110 0 40 25 | 160 0 40 25",
+        ),
+        (
+            "a table",
+            "height: 50px; column-fill: auto",
+            "<table cellspacing=0 cellpadding=0><tr><td>${lines(2)}<td>${lines(1)}<tr><td>${lines(2)}<td>${lines(1)}<tr><td>${lines(2)}<td>${lines(1)}</table>",
+            "50 | 0 0 18 19 | 0 20 18 19 | 18 10 18 19 | 110 0 18 19 | 110 20 18 19 | 128 10 18 19 | 220 0 18 19 | 220 20 18 19 | 238 10 18 19",
+        ),
+        (
+            "as wide as the content",
+            "width: fit-content; column-width: 50px",
+            "${lines(6)}",
+            "40 | 0 0 18 19 | 0 20 18 19 | 60 0 18 19 | 60 20 18 19 | 120 0 18 19 | 120 20 18 19",
+        ),
+        (
+            "from right to left",
+            "direction: rtl",
+            "${boxes(30, 30, 30)}",
+            "30 | 220 0 100 30 | 110 0 100 30 | 0 0 100 30",
+        ),
+        (
+            "vertical text",
+            "writing-mode: vertical-rl; width: auto; height: 320px",
+            "${lines(6)}",
+            "320 | 21 0 19 18 | 1 0 19 18 | 21 110 19 18 | 1 110 19 18 | 21 220 19 18 | 1 220 19 18",
+        ),
+    ] {
+        let JSValue::String(found) = b.js(&format!("lie(`{style}`, `{html}`)")) else {
+            panic!("{name}: no places");
+        };
+        // Both round, and letters are a little higher here.
+        let (ours, theirs) = (numbers(&found), numbers(expected));
+        let near = ours.len() == theirs.len()
+            && ours.iter().zip(&theirs).all(|pair| match pair {
+                (Some(a), Some(b)) => a.abs_diff(*b) <= 1,
+                (a, b) => a == b,
+            });
+        assert!(near, "{name}: {found}, not {expected}");
+    }
+
+    // A later layout uses what is still right, and must come to the same places as a new one.
+    b.js("const again = (style, html, change) => {
+            lie(style, html);
+            change(place);
+            const places = () => [place, ...place.querySelectorAll('*')].map(e =>
+                [...e.getClientRects()].map(r => [r.x, r.y, r.width, r.height].map(Math.round))
+                    + ' ' + e.offsetHeight + ' ' + e.scrollHeight).join(' | ');
+            const now = places();
+            const html_now = place.innerHTML;
+            place.innerHTML = '';
+            place.innerHTML = html_now;
+            const fresh = places();
+            return now === fresh ? 'same' : now + ' ; fresh: ' + fresh;
+        }; 0");
+    let boxes =
+        "${boxes(30)}<div style='padding: 5px'>${lines(4)}</div><p>${lines(3)}</p>${boxes(60)}";
+    for change in [
+        "e => e.firstElementChild.style.height = '75px'",
+        "e => e.firstElementChild.style.display = 'none'",
+        "e => e.querySelector('span').textContent = 'a longer text for more lines'",
+        "e => e.querySelector('p').style.breakBefore = 'column'",
+        "e => e.querySelector('div').style.breakInside = 'avoid'",
+        "e => e.querySelector('p').style.columnSpan = 'all'",
+        "e => e.style.columnCount = 2",
+        "e => e.style.columns = 'auto'",
+        "e => e.style.width = '200px'",
+        "e => e.style.height = '50px'",
+        "e => e.lastElementChild.remove()",
+    ] {
+        let found = b.js(&format!("again('', `{boxes}`, {change})"));
+        assert_eq!(found, text("same"), "{change}");
+    }
+
+    // What was cut is one element: for clicks, and for the size that scripts read.
+    b.js("lie('', '<div class=x id=cut style=\"position: relative; background: #0f0; height: 90px\"><i id=low style=\"right: 0; bottom: 0; background: #f00\"></i></div>'); 0");
+    assert_eq!(
+        b.js("[[5, 5], [115, 5], [225, 5], [105, 5], [315, 25]]
+            .map(([x, y]) => document.elementFromPoint(x, y).id).join(' ')"),
+        text("cut cut cut place low")
+    );
+    assert_eq!(
+        b.js(
+            "[cut.offsetHeight, cut.clientHeight, getComputedStyle(cut).height,
+            cut.getBoundingClientRect().width].join(' ')"
+        ),
+        text("90 90 90px 320")
+    );
+    // It goes to another column when a script moves it, and stays above the box.
+    for (top, expected) in [
+        ("5px", "90 5 low"),
+        ("35px", "200 5 low"),
+        ("70px", "310 10 low"),
+    ] {
+        let found = b.js(&format!(
+            "low.style.bottom = 'auto'; low.style.top = '{top}'; var r = low.getBoundingClientRect();
+            [Math.round(r.x), Math.round(r.y), document.elementFromPoint(r.x + 5, r.y + 5).id].join(' ')"
+        ));
+        assert_eq!(found, text(expected), "{top}");
+    }
+    b.js("low.style.top = 'auto'; low.style.bottom = 0; 0");
+    b.js("place.style.columnRule = '4px solid #00f'; 0");
+    let colors = b.see(|at| {
+        let points = [
+            (5, 5),
+            (101, 5),
+            (105, 5),
+            (115, 25),
+            (215, 5),
+            (225, 5),
+            (315, 25),
+        ];
+        let colors = points.map(|(x, y)| match at(x, y) {
+            [0, 255, 0, ..] => 'g',
+            [255, 0, 0, ..] => 'r',
+            [0, 0, 255, ..] => 'b',
+            [255, 255, 255, ..] => 'w',
+            _ => '?',
+        });
+        (colors[0] != 'w').then(|| String::from_iter(colors))
+    });
+    assert_eq!(colors.as_deref(), Some("gwbgbgr"));
+
+    // Names of the properties that sites use, old and new. A made up one must not count.
+    assert_eq!(
+        b.js("['columns: 2', '-webkit-column-count: 2', 'column-rule: 1px solid red', 'column-fill: auto',
+            'break-inside: avoid', 'page-break-inside: avoid', '-webkit-column-break-inside: avoid',
+            'break-before: column', '-webkit-column-break-after: always', 'break-inside: often']
+            .map(p => Number(CSS.supports(p))).join('')"),
+        text("1111111110")
+    );
+
+    // Not only in columns: a page does not scroll beyond its end after something became smaller
+    // (patch 52).
+    assert_eq!(
+        b.js("lie('columns: auto; height: 60px; overflow: auto',
+                '<p style=\"height: 155px\">a</p><div><p>b</p></div>');
+            const before = place.scrollHeight;
+            place.firstElementChild.style.height = '5px';
+            before + ' ' + place.scrollHeight"),
+        text("175 60")
+    );
+    // It scrolls as far as a script puts something in it.
+    assert_eq!(
+        b.js("lie('columns: auto; height: 60px; overflow: auto',
+                '<div style=\"position: relative\"><p>a</p><i id=low></i></div>');
+            ['150px', '5px'].map(top => { low.style.top = top; return place.scrollHeight }).join(' ')"),
+        text("160 60")
+    );
 }
 
 /// Bars at the edge of pages and of the lists in them (patch 39, D-066).
@@ -5499,12 +5844,12 @@ fn sites_do_not_share_the_cache(dir: &Path) {
 fn engine_choices(id: &str, dir: &Path) {
     let mut b = Browser::start_set(id, dir, |s| {
         s.page_text = 20;
-        s.experiments = vec!["columns".into()];
+        s.experiments = vec!["animations".into()];
     });
     let size = b.js("getComputedStyle(document.documentElement).fontSize");
     assert_eq!(size, JSValue::String("20px".into()));
-    let columns = b.js("CSS.supports('column-count', '2')");
-    assert_eq!(columns, JSValue::Boolean(id != "banking"));
+    let animates = b.js("'animate' in Element.prototype");
+    assert_eq!(animates, JSValue::Boolean(id != "banking"));
 }
 
 fn reading_list(id: &str, dir: &Path) {

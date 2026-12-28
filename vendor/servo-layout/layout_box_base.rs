@@ -131,6 +131,19 @@ impl LayoutBoxBase {
         self.fragments.borrow()
     }
 
+    /// Aegis patch 51: where the box is, if columns cut it into pieces.
+    pub(crate) fn fragments_in_columns(&self) -> Option<Vec<Fragment>> {
+        let fragments = self.fragments();
+        if fragments.iter().all(|fragment| fragment.pieces().is_empty()) {
+            return None;
+        }
+        let pieces = fragments.iter().flat_map(|fragment| match fragment.pieces() {
+            pieces if pieces.is_empty() => vec![fragment.clone()],
+            pieces => pieces,
+        });
+        Some(pieces.collect())
+    }
+
     pub(crate) fn add_fragment(&self, fragment: Fragment) {
         self.fragments.borrow_mut().push(fragment);
     }
@@ -171,6 +184,9 @@ impl LayoutBoxBase {
     pub(crate) fn invalidate_caches(&self, damage_set: &ElementDamageSet) -> bool {
         self.cached_layout_result_dirty
             .store(true, Ordering::Relaxed);
+        // Aegis patch 52: when only something placed in this box moves, the box itself stays, but
+        // there may be more or less to scroll.
+        self.clear_scrollable_overflow_all_on_fragments();
         if !damage_set.on_element.is_empty() ||
             damage_set
                 .from_children
@@ -386,6 +402,10 @@ impl LayoutBoxBase {
     pub(crate) fn clear_scrollable_overflow_all_on_fragments(&self) {
         for fragment in self.fragments.borrow().iter() {
             fragment.clear_scrollable_overflow();
+            // Aegis patch 51.
+            for piece in fragment.pieces() {
+                piece.clear_scrollable_overflow();
+            }
         }
     }
 

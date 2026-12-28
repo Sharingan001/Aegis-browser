@@ -2005,9 +2005,50 @@ pub enum BreakBetween {
     Avoid,
     Left,
     Right,
+    // Aegis patch 51: the others of the specification.
+    Recto,
+    Verso,
+    Column,
+    AvoidPage,
+    AvoidColumn,
 }
 
 impl BreakBetween {
+    /// Aegis patch 51: whether the next box starts a column. `page` does it too, in Chrome.
+    pub fn starts_column(self) -> bool {
+        matches!(self, Self::Always | Self::Page | Self::Column)
+    }
+
+    /// Aegis patch 51: the values of `-webkit-column-break-{before,after}`.
+    pub(crate) fn parse_column_legacy(
+        _: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Self, ParseError> {
+        match BreakBetween::parse(input)? {
+            BreakBetween::Auto => Ok(BreakBetween::Auto),
+            BreakBetween::Always => Ok(BreakBetween::Column),
+            BreakBetween::Avoid => Ok(BreakBetween::AvoidColumn),
+            _ => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+        }
+    }
+
+    pub(crate) fn to_css_column_legacy<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: Write,
+    {
+        match *self {
+            BreakBetween::Auto => dest.write_str("auto"),
+            BreakBetween::Column => dest.write_str("always"),
+            BreakBetween::AvoidColumn => dest.write_str("avoid"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Aegis patch 51: whether the boxes should stay in one column.
+    pub fn avoids_column(self) -> bool {
+        matches!(self, Self::Avoid | Self::AvoidColumn)
+    }
+
     /// Parse a legacy break-between value for `page-break-{before,after}`.
     ///
     /// See https://drafts.csswg.org/css-break/#page-break-properties.
@@ -2020,7 +2061,7 @@ impl BreakBetween {
             BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                 Ok(break_value)
             },
-            BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+            _ => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
         }
     }
 
@@ -2037,7 +2078,7 @@ impl BreakBetween {
                 self.to_css(dest)
             },
             BreakBetween::Page => dest.write_str("always"),
-            BreakBetween::Always => Ok(()),
+            _ => Ok(()),
         }
     }
 }
@@ -2071,6 +2112,34 @@ pub enum BreakWithin {
 }
 
 impl BreakWithin {
+    /// Aegis patch 51: the values of `-webkit-column-break-inside`.
+    pub(crate) fn parse_column_legacy(
+        _: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Self, ParseError> {
+        match BreakWithin::parse(input)? {
+            BreakWithin::Auto => Ok(BreakWithin::Auto),
+            BreakWithin::Avoid => Ok(BreakWithin::AvoidColumn),
+            _ => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+        }
+    }
+
+    pub(crate) fn to_css_column_legacy<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: Write,
+    {
+        match *self {
+            BreakWithin::Auto => dest.write_str("auto"),
+            BreakWithin::AvoidColumn => dest.write_str("avoid"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Aegis patch 51.
+    pub fn avoids_column(self) -> bool {
+        matches!(self, Self::Avoid | Self::AvoidColumn)
+    }
+
     /// Parse a legacy break-between value for `page-break-inside`.
     ///
     /// See https://drafts.csswg.org/css-break/#page-break-properties.

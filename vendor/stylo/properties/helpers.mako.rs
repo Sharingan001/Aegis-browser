@@ -746,12 +746,14 @@ pub mod ${property.ident} {
 </%def>
 
 <%def name="legacy_shorthand(shorthand)">
+    ## Aegis patch 51: the two old names of the same property do not take the same values.
+    <% legacy = "column_legacy" if shorthand.name.startswith("-webkit-column-break") else "legacy" %>
     type Value = crate::properties::longhands::${shorthand.sub_properties[0].ident}::SpecifiedValue;
     fn parse_value(
         context: &ParserContext,
         input: &mut Parser,
     ) -> Result<Longhands, ParseError> {
-        let v = Value::parse_legacy(context, input)?;
+        let v = Value::parse_${legacy}(context, input)?;
         Ok(crate::properties::shorthands::expanded! {
             ${shorthand.sub_properties[0].ident}: v,
         })
@@ -760,7 +762,7 @@ pub mod ${property.ident} {
     % if not shorthand.derive_serialize:
     impl<'a> ToCss for LonghandsToSerialize<'a>  {
         fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result where W: fmt::Write {
-            self.${shorthand.sub_properties[0].ident}.to_css_legacy(dest)
+            self.${shorthand.sub_properties[0].ident}.to_css_${legacy}(dest)
         }
     }
     % endif

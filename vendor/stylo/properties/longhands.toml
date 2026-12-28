@@ -469,29 +469,32 @@ ignored_when_colors_disabled = true
 spec = "https://drafts.csswg.org/css-backgrounds/#box-shadow"
 affects = "overflow"
 
+# Aegis patch 51: was only for Gecko (D-070).
 [break-after]
 type = "BreakBetween"
 initial = "computed::BreakBetween::Auto"
 struct = "box"
-engine = "gecko"
+servo_pref = "layout.css.columns.enabled"
 spec = "https://drafts.csswg.org/css-break/#propdef-break-after"
 animation_type = "discrete"
 affects = "layout"
 
+# Aegis patch 51: was only for Gecko (D-070).
 [break-before]
 type = "BreakBetween"
 initial = "computed::BreakBetween::Auto"
 struct = "box"
-engine = "gecko"
+servo_pref = "layout.css.columns.enabled"
 spec = "https://drafts.csswg.org/css-break/#propdef-break-before"
 animation_type = "discrete"
 affects = "layout"
 
+# Aegis patch 51: was only for Gecko (D-070).
 [break-inside]
 type = "BreakWithin"
 initial = "computed::BreakWithin::Auto"
 struct = "box"
-engine = "gecko"
+servo_pref = "layout.css.columns.enabled"
 spec = "https://drafts.csswg.org/css-break/#propdef-break-inside"
 animation_type = "discrete"
 affects = "layout"
@@ -577,42 +580,51 @@ servo_pref = "layout.css.columns.enabled"
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-count"
 servo_restyle_damage = "rebuild_box"
 affects = "layout"
+aliases = ["-webkit-column-count"]
 
 [column-gap]
 type = "length::NonNegativeLengthPercentageOrNormal"
 initial = "computed::length::NonNegativeLengthPercentageOrNormal::normal()"
 struct = "position"
-aliases = ["grid-column-gap"]
+aliases = ["grid-column-gap", "-webkit-column-gap:layout.css.columns.enabled"]
 spec = "https://drafts.csswg.org/css-align-3/#propdef-column-gap"
 servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
+# Aegis patch 51: was only for Gecko (D-070).
 [column-rule-color]
 type = "Color"
 initial = "computed_value::T::currentcolor()"
 struct = "column"
-engine = "gecko"
+servo_pref = "layout.css.columns.enabled"
 ignored_when_colors_disabled = true
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-color"
 affects = "paint"
+servo_restyle_damage = "repaint"
+aliases = ["-webkit-column-rule-color"]
 
+# Aegis patch 51: was only for Gecko (D-070).
 [column-rule-style]
 type = "BorderStyle"
 initial = "computed::BorderStyle::None"
 struct = "column"
-engine = "gecko"
+servo_pref = "layout.css.columns.enabled"
 animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-style"
 affects = "paint"
+servo_restyle_damage = "repaint"
+aliases = ["-webkit-column-rule-style"]
 
+# Aegis patch 51: was only for Gecko (D-070).
 [column-rule-width]
 type = "BorderSideWidth"
 initial = "computed::BorderSideWidth::medium()"
 struct = "column"
-engine = "gecko"
+servo_pref = "layout.css.columns.enabled"
 initial_specified_value = "specified::BorderSideWidth::medium()"
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-width"
 affects = "layout"
+aliases = ["-webkit-column-rule-width"]
 
 [column-width]
 type = "length::NonNegativeLengthOrAuto"
@@ -622,6 +634,7 @@ servo_pref = "layout.css.columns.enabled"
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-width"
 servo_restyle_damage = "rebuild_box"
 affects = "layout"
+aliases = ["-webkit-column-width"]
 
 [contain]
 type = "Contain"
@@ -3768,9 +3781,10 @@ gecko_ffi_name = "mOrient"
 type = "Orient"
 initial = "computed::Orient::Inline"
 
+# Aegis patch 51: was only for Gecko (D-070).
 [column-fill]
 struct = "column"
-engine = "gecko"
+servo_pref = "layout.css.columns.enabled"
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
 animation_type = "discrete"
 affects = "layout"
@@ -3785,6 +3799,7 @@ affects = "layout"
 servo_pref = "layout.css.columns.enabled"
 type = "ColumnSpan"
 initial = "computed::ColumnSpan::None"
+aliases = ["-webkit-column-span"]
 
 [font-variant-caps]
 struct = "font"

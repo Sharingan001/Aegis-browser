@@ -11,7 +11,7 @@ An engineering summary, not legal advice.
 | `derive_more` 2.1.1 (`vendor/`) | MIT | One feature changed (D-031); its license is in the folder |
 | `ipc-channel` 0.23.2 (`vendor/`) | MIT or Apache 2.0 | Made by the Servo project, changed for the sandbox (D-032); its licenses are in the folder |
 | `servo-script-bindings` 0.9.0 (`vendor/`) | MPL 2.0 | Part of Servo. The names of `MediaSource` and a few others are added (D-058, D-064, D-068) |
-| `stylo` 0.25.0 (`vendor/`) | MPL 2.0 | Reads the styles of pages. Made by Mozilla and the Servo project; a few places are changed, each marked `Aegis patch` (D-061, D-063, D-064, D-068, D-069) |
+| `stylo` 0.25.0 (`vendor/`) | MPL 2.0 | Reads the styles of pages. Made by Mozilla and the Servo project; a few places are changed, each marked `Aegis patch` (D-061, D-063, D-064, D-068 to D-070) |
 | `surfman` 0.14.0 (`vendor/`) | MIT, Apache 2.0 or MPL 2.0 | Made by the Servo project. It no longer takes Windows' software for a graphics card (D-059); its licenses are in the folder |
 | ANGLE (`mozangle` 0.7.1), as `libEGL.dll` and `libGLESv2.dll` | BSD 3-Clause | By the ANGLE Project Authors, who are part of the Chromium project; Mozilla's copy, also used by Firefox, unmodified. It translates drawing commands and is no browser engine (D-059). Inside are zlib, xxHash, volk and code by Apple, all named in `LICENSES.txt` |
 | `adblock` 0.14.0 (`vendor/`) | MPL 2.0 | Made by Brave Software. One feature of another library is off (D-050) |

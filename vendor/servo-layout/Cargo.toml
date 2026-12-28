@@ -247,14 +247,6 @@ version = "0.70"
 [dependencies.writeable]
 version = "0.6"
 
-[dev-dependencies.fonts]
-version = "=0.9.0"
-features = ["harfrust"]
-package = "servo-fonts"
-
-[dev-dependencies.quickcheck]
-version = "1"
-
 [lints.clippy]
 manual_string_new = "warn"
 

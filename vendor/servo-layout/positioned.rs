@@ -249,6 +249,26 @@ impl PositioningContext {
         }
     }
 
+    /// Aegis patch 51: moves what comes after this index to the columns. The closure gets the
+    /// block position in the strip.
+    pub(crate) fn move_static_positions(
+        &mut self,
+        index: PositioningContextLength,
+        writing_mode: WritingMode,
+        distance: impl Fn(Au) -> LogicalVec2<Au>,
+    ) {
+        for hoisted_box in &mut self.absolutes[index.0..] {
+            let rect = hoisted_box
+                .static_position_rect()
+                .in_writing_mode(LogicalVec2::zero(), writing_mode);
+            let moved = LogicalRect {
+                start_corner: distance(rect.rect.start_corner.block),
+                size: LogicalVec2::zero(),
+            };
+            hoisted_box.adjust_static_position_rect(&moved, writing_mode);
+        }
+    }
+
     /// Given `fragment_layout_fn`, a closure which lays out a fragment in a provided
     /// `PositioningContext`, create a new positioning context if necessary for the fragment and
     /// lay out the fragment and all its children. Returns the newly created `BoxFragment`.

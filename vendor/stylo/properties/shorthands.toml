@@ -218,21 +218,45 @@ spec = "https://drafts.csswg.org/css-contain-3/#container-shorthand"
 sub_properties = ["alignment-baseline", "baseline-shift", "baseline-source"]
 spec = "https://drafts.csswg.org/css-inline-3/#transverse-alignment"
 
+# Aegis patch 51: was only for Gecko (D-070).
 [page-break-before]
-engine = "gecko"
+servo_pref = "layout.css.columns.enabled"
 flags = "IS_LEGACY_SHORTHAND"
 sub_properties = ["break-before"]
 spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
 
+# Aegis patch 51: was only for Gecko (D-070).
 [page-break-after]
-engine = "gecko"
+servo_pref = "layout.css.columns.enabled"
 flags = "IS_LEGACY_SHORTHAND"
 sub_properties = ["break-after"]
 spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
 
+# Aegis patch 51: was only for Gecko (D-070).
 [page-break-inside]
-engine = "gecko"
+servo_pref = "layout.css.columns.enabled"
 flags = "IS_LEGACY_SHORTHAND"
+sub_properties = ["break-inside"]
+spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
+
+# Aegis patch 51: the names from before 2017, which many sites still write beside the new ones.
+[-webkit-column-break-before]
+flags = "IS_LEGACY_SHORTHAND"
+servo_pref = "layout.css.columns.enabled"
+sub_properties = ["break-before"]
+spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
+
+# Aegis patch 51: the names from before 2017, which many sites still write beside the new ones.
+[-webkit-column-break-after]
+flags = "IS_LEGACY_SHORTHAND"
+servo_pref = "layout.css.columns.enabled"
+sub_properties = ["break-after"]
+spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
+
+# Aegis patch 51: the names from before 2017, which many sites still write beside the new ones.
+[-webkit-column-break-inside]
+flags = "IS_LEGACY_SHORTHAND"
+servo_pref = "layout.css.columns.enabled"
 sub_properties = ["break-inside"]
 spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
 
@@ -475,12 +499,15 @@ spec = "https://drafts.csswg.org/css-ui/#propdef-outline"
 sub_properties = ["column-width", "column-count"]
 spec = "https://drafts.csswg.org/css-multicol/#propdef-columns"
 servo_pref = "layout.css.columns.enabled"
+aliases = ["-webkit-columns"]
 
+# Aegis patch 51: was only for Gecko (D-070).
 [column-rule]
-engine = "gecko"
+servo_pref = "layout.css.columns.enabled"
 sub_properties = ["column-rule-width", "column-rule-style", "column-rule-color"]
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule"
 derive_serialize = true
+aliases = ["-webkit-column-rule"]
 
 [text-decoration]
 sub_properties = ["text-decoration-color", "text-decoration-line", "text-decoration-style", "text-decoration-thickness"]

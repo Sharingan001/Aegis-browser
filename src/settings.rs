@@ -143,12 +143,7 @@ pub const FONTS: [(&str, &str, &str); 5] = [
 ];
 
 /// Parts of the engine that Servo has not finished. Name, title, and what to expect.
-pub const EXPERIMENTS: [(&str, &str, &str); 3] = [
-    (
-        "columns",
-        "Columns",
-        "Text in several columns, as newspapers have. The engine may lay them out wrongly.",
-    ),
+pub const EXPERIMENTS: [(&str, &str, &str); 2] = [
     (
         "animations",
         "Animations by scripts",
@@ -546,9 +541,10 @@ mod tests {
             let again = serde_json::from_slice::<Settings>(&serde_json::to_vec(&read).unwrap());
             assert_eq!(again.unwrap().repaired(), read);
         }
-        let odd = read(r#"{"font": "../x", "experiments": ["columns", "x"], "page_text": 900}"#);
+        let odd =
+            read(r#"{"font": "../x", "experiments": ["mathml", "columns"], "page_text": 900}"#);
         assert_eq!(odd.font, "Segoe UI");
-        assert_eq!(odd.experiments, ["columns"]);
+        assert_eq!(odd.experiments, ["mathml"]);
         assert_eq!(odd.page_text, 32);
     }
 

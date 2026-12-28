@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use app_units::{Au, MAX_AU, MIN_AU};
@@ -28,7 +28,8 @@ use crate::formatting_contexts::Baselines;
 use crate::fragment_tree::debug::{PrintableRect, PrintableSides};
 use crate::fragment_tree::{CumulativeContentRectCalculation, FragmentChildren};
 use crate::geom::{
-    AuOrAuto, LogicalSides, LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSides,
+    AuOrAuto, LogicalRect, LogicalSides, LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSides,
+    PhysicalVec,
     SyncPhysicalRectAu,
 };
 use crate::style_ext::{ComputedValuesExt, PaddingBorderMargin};
@@ -61,6 +62,8 @@ pub(crate) enum SpecificLayoutInfo {
     TableCellWithCollapsedBorders,
     TableGridWithCollapsedBorders(Box<SpecificTableGridInfo>),
     TableWrapper,
+    /// Aegis patch 51: the lines between columns, in the content box. They have no width here.
+    Columns(Box<[LogicalRect<Au>]>),
 }
 
 #[derive(Clone, MallocSizeOf)]
@@ -93,6 +96,18 @@ pub(crate) struct BoxFragmentRareData {
     /// If the associated [`BoxFragment`] establishes a spatial node via CSS this holds the
     /// [`ScrollTreeNodeId`] for the generated node set during stacking context tree construction.
     pub generated_scroll_tree_node_id: Option<ScrollTreeNodeId>,
+
+    /// Aegis patch 51: what takes the place of this box if it was cut for columns. Weak, so that
+    /// they count only as long as the tree with the columns is there.
+    #[ignore_malloc_size_of = "They are in the fragment tree"]
+    pieces: Vec<Weak<BoxFragment>>,
+
+    /// Aegis patch 51: the sides at which this piece was cut off.
+    cut_sides: PhysicalSides<bool>,
+
+    /// Aegis patch 51: how far an absolutely positioned box has to go to its column, if the box
+    /// that it is placed in was cut.
+    column_offset: Option<PhysicalVec<Au>>,
 }
 
 impl BoxFragmentRareData {
@@ -104,8 +119,7 @@ impl BoxFragmentRareData {
                 OnceBox::with_value(Box::new(AtomicRefCell::new(BoxFragmentRareData {
                     resolved_sticky_insets: None,
                     specific_layout_info: Some(info),
-                    generated_clip_id: None,
-                    generated_scroll_tree_node_id: None,
+                    ..Default::default()
                 })))
             })
             .unwrap_or_default()
@@ -266,6 +280,73 @@ impl BoxFragment {
             block_level_layout_info: None,
             spatial_tree_node: Default::default(),
         }
+    }
+
+    /// Aegis patch 51: a part of this box that lies in one column.
+    pub(crate) fn piece(
+        &self,
+        children: Vec<Fragment>,
+        content_rect: PhysicalRect<Au>,
+        sides: PhysicalBoxSides,
+        cut_sides: PhysicalSides<bool>,
+    ) -> Self {
+        let rare_data = BoxFragmentRareData {
+            specific_layout_info: self.specific_layout_info().as_deref().cloned(),
+            cut_sides,
+            ..Default::default()
+        };
+        let base_fragment_info = BaseFragmentInfo {
+            tag: self.base.tag,
+            flags: self.base.flags,
+        };
+        Self {
+            base: BaseFragment::new(base_fragment_info, content_rect),
+            style: self.style.clone(),
+            children,
+            cumulative_parent_content_rect: Default::default(),
+            sides,
+            baselines: Baselines::default(),
+            scrollable_overflow: Default::default(),
+            scrollable_overflow_is_up_to_date: AtomicBool::new(false),
+            background_mode: self.background_mode.clone(),
+            rare_data: OnceBox::with_value(Box::new(AtomicRefCell::new(rare_data))),
+            block_level_layout_info: self.block_level_layout_info.clone(),
+            spatial_tree_node: Default::default(),
+        }
+    }
+
+    pub(crate) fn set_pieces(&self, pieces: Vec<Weak<BoxFragment>>) {
+        if !pieces.is_empty() || self.rare_data.get().is_some() {
+            self.ensure_rare_data().pieces = pieces;
+        }
+    }
+
+    /// Aegis patch 51: the parts of this box in the columns, if it was cut.
+    pub(crate) fn pieces(&self) -> Vec<Arc<BoxFragment>> {
+        let Some(rare_data) = self.rare_data.get() else {
+            return Vec::new();
+        };
+        let pieces = &rare_data.borrow().pieces;
+        pieces.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    pub(crate) fn cut_sides(&self) -> PhysicalSides<bool> {
+        self.rare_data
+            .get()
+            .map(|rare_data| rare_data.borrow().cut_sides)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn is_piece(&self) -> bool {
+        self.cut_sides() != PhysicalSides::default()
+    }
+
+    pub(crate) fn set_column_offset(&self, offset: PhysicalVec<Au>) {
+        self.ensure_rare_data().column_offset = Some(offset);
+    }
+
+    pub(crate) fn column_offset(&self) -> Option<PhysicalVec<Au>> {
+        self.rare_data.get()?.borrow().column_offset
     }
 
     pub(crate) fn with_baselines(mut self, baselines: Baselines) -> Self {
@@ -708,14 +789,18 @@ impl<'a> BoxFragmentWithStyle<'a> {
     /// block, recalculating scrollable overflow when necessary, for instance after a
     /// style change.
     pub(crate) fn scrollable_overflow(&self) -> PhysicalRect<Au> {
+        // Aegis patch 52: kept as a place in this box, because a later layout may move the box and
+        // keep all that is in it. Without this, a page could be scrolled beyond its end after
+        // something in it became smaller.
+        let origin = self.base.rect().origin.to_vector();
         if self
             .scrollable_overflow_is_up_to_date
             .load(Ordering::Acquire)
         {
-            self.scrollable_overflow.get()
+            self.scrollable_overflow.get().translate(origin)
         } else {
             let rect = self.calculate_scrollable_overflow();
-            self.scrollable_overflow.set(rect);
+            self.scrollable_overflow.set(rect.translate(-origin));
             self.scrollable_overflow_is_up_to_date
                 .store(true, Ordering::Release);
             rect

@@ -3,7 +3,6 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use app_units::Au;
 use atomic_refcell::AtomicRefCell;
@@ -19,7 +18,16 @@ use crate::SharedStyle;
 use crate::flow::inline::line_cut::{LineCut, LineEnd};
 use crate::fragment_tree::debug::PrintableRect;
 use crate::fragment_tree::{CumulativeContentRectCalculation, FragmentChildren};
-use crate::geom::{LogicalVec2, PhysicalRect, SyncPhysicalRectAu};
+use crate::geom::{LogicalVec2, PhysicalRect, PhysicalVec, SyncPhysicalRectAu};
+
+/// Aegis patch 51: a box that was cut for columns, as `position: absolute` in it still sees it.
+#[derive(Clone, Copy, MallocSizeOf)]
+pub(crate) struct ColumnStrip {
+    /// From the column of this fragment back to the strip that was cut.
+    pub offset: PhysicalVec<Au>,
+    /// Whether `position: fixed` counts from this box too.
+    pub is_for_fixed: bool,
+}
 
 /// Can contain child fragments with relative coordinates, but does not contribute to painting
 /// itself. [`PositioningFragment`]s may be completely anonymous, or just non-painting Fragments
@@ -32,10 +40,6 @@ pub(crate) struct PositioningFragment {
     pub style: SharedStyle,
 
     pub children: Vec<Fragment>,
-
-    /// The scrollable overflow of this anonymous fragment's children.
-    scrollable_overflow: SyncPhysicalRectAu,
-    scrollable_overflow_is_up_to_date: AtomicBool,
 
     /// The cumulative content rect of this [`PositioningFragment`]'s parent in
     /// coordinates relative to the initial containing block, but not taking into account
@@ -50,6 +54,13 @@ pub(crate) struct PositioningFragment {
 
     /// Aegis patch 26: where the rest of this line is hidden, if it is.
     pub cut: AtomicRefCell<Option<LineCut>>,
+
+    /// Aegis patch 51: whether this is a column. One can scroll to its edge, also if the text in
+    /// it is shorter.
+    is_column: bool,
+
+    /// Aegis patch 51: set if the box around it was cut and is one that others are placed in.
+    pub column_strip: Option<ColumnStrip>,
 
     /// The containing spatial tree node of this [`PositioningFragment`]. This is assigned
     /// during `StackingContextTree` construction, so isn't available before that time.
@@ -110,18 +121,56 @@ impl PositioningFragment {
         children: Vec<Fragment>,
         is_line_box: bool,
     ) -> Arc<Self> {
+        Arc::new(Self::own(base_fragment_info, style, rect, children, is_line_box))
+    }
+
+    /// Aegis patch 51.
+    pub fn new_for_columns(
+        style: ServoArc<ComputedValues>,
+        rect: PhysicalRect<Au>,
+        children: Vec<Fragment>,
+        is_line_box: bool,
+        column_strip: Option<ColumnStrip>,
+    ) -> Arc<Self> {
+        let info = BaseFragmentInfo::anonymous();
         Arc::new(Self {
+            column_strip,
+            ..Self::own(info, style, rect, children, is_line_box)
+        })
+    }
+
+    /// Aegis patch 51.
+    pub fn new_column(
+        style: ServoArc<ComputedValues>,
+        rect: PhysicalRect<Au>,
+        content: Fragment,
+    ) -> Arc<Self> {
+        let info = BaseFragmentInfo::anonymous();
+        Arc::new(Self {
+            is_column: true,
+            ..Self::own(info, style, rect, vec![content], false)
+        })
+    }
+
+    fn own(
+        base_fragment_info: BaseFragmentInfo,
+        style: ServoArc<ComputedValues>,
+        rect: PhysicalRect<Au>,
+        children: Vec<Fragment>,
+        is_line_box: bool,
+    ) -> Self {
+        Self {
             base: BaseFragment::new(base_fragment_info, rect),
             style: style.into(),
             children,
-            scrollable_overflow: Default::default(),
-            scrollable_overflow_is_up_to_date: AtomicBool::new(false),
             cumulative_parent_content_rect: Default::default(),
             is_line_box,
             line_end: None,
             cut: Default::default(),
+            is_column: false,
+            column_strip: None,
             spatial_tree_node: Default::default(),
-        })
+        }
     }
 
     #[inline]
@@ -139,35 +188,18 @@ impl PositioningFragment {
     }
 
     /// Get the scrollable overflow for this [`PositioningFragment`] relative to its
-    /// containing block, recalculating scrollable overflow when necessary, for instance
-    /// after a style change.
+    /// containing block.
+    ///
+    /// Aegis patch 52: not kept here, because no element knows a line, so nothing would tell it that
+    /// something in it has moved. The box around it keeps the sum.
     pub(crate) fn scrollable_overflow_for_parent(&self) -> PhysicalRect<Au> {
-        if self
-            .scrollable_overflow_is_up_to_date
-            .load(Ordering::Acquire)
-        {
-            self.scrollable_overflow.get()
-        } else {
-            let rect = self.calculate_scrollable_overflow();
-            self.scrollable_overflow.set(rect);
-            self.scrollable_overflow_is_up_to_date
-                .store(true, Ordering::Release);
-            rect
-        }
-    }
-
-    /// Clear the scrollable overflow on this [`PositioningFragment`]. This is called
-    /// during damage propagation when a fragment is preserved, itself or one of its
-    /// descendants has scrollable overflow damage.
-    pub(crate) fn clear_scrollable_overflow(&self) {
-        self.scrollable_overflow_is_up_to_date
-            .store(false, Ordering::Release);
-    }
-
-    fn calculate_scrollable_overflow(&self) -> PhysicalRect<Au> {
+        let own = match self.is_column {
+            true => self.base.rect(),
+            false => PhysicalRect::zero(),
+        };
         self.children
             .iter()
-            .fold(PhysicalRect::zero(), |acc, child| {
+            .fold(own, |acc, child| {
                 acc.union(
                     &child
                         .scrollable_overflow_for_parent()
@@ -184,7 +216,7 @@ impl PositioningFragment {
         tree.new_level(format!(
             "PositioningFragment {:?}\nscrollable-overflow={:?}",
             self.base,
-            PrintableRect(self.scrollable_overflow.get()),
+            PrintableRect(self.scrollable_overflow_for_parent()),
         ));
 
         for child in &self.children {

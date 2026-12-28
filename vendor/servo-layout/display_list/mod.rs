@@ -69,7 +69,8 @@ use crate::fragment_tree::{
     IFrameFragment, ImageFragment, PositioningFragment, SpecificLayoutInfo, Tag, TextFragment,
 };
 use crate::geom::{
-    AuOrAuto, LengthPercentageOrAuto, PhysicalPoint, PhysicalRect, PhysicalSides, PhysicalSize,
+    AuOrAuto, LengthPercentageOrAuto, LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSides,
+    PhysicalSize,
 };
 use crate::replaced::NaturalSizes;
 use crate::style_ext::{BorderStyleColor, ComputedValuesExt};
@@ -1888,6 +1889,7 @@ impl<'a> BuilderForBoxFragment<'a> {
         if !self.fragment.is_table_grid_with_collapsed_borders() {
             self.build_border(builder, state);
         }
+        self.build_column_rules(builder, state);
 
         let overflow = self
             .fragment
@@ -2289,6 +2291,59 @@ impl<'a> BuilderForBoxFragment<'a> {
                 BorderStyle::Inset => wr::BorderStyle::Inset,
                 BorderStyle::Outset => wr::BorderStyle::Outset,
             },
+        }
+    }
+
+    /// Aegis patch 51: the lines between columns.
+    // shortcut: they do not move if the box itself is scrolled. Add it if a site needs it.
+    fn build_column_rules(&self, builder: &mut DisplayListBuilder, state: &TraversalState) {
+        let layout_info = self.fragment.specific_layout_info();
+        let Some(SpecificLayoutInfo::Columns(rules)) = layout_info.as_deref() else {
+            return;
+        };
+        let style = self.fragment.style();
+        let mode = style.writing_mode;
+        let column = style.get_column();
+        let width = column.column_rule_width.0;
+        if width <= Au::zero() {
+            return;
+        }
+        let side = self.build_border_side(BorderStyleColor::new(
+            column.column_rule_style,
+            style.resolve_color(&column.column_rule_color),
+        ));
+        let none = wr::BorderSide {
+            color: side.color,
+            style: wr::BorderStyle::None,
+        };
+        let is_vertical = mode.is_vertical();
+        let details = wr::BorderDetails::Normal(wr::NormalBorder {
+            left: if is_vertical { none } else { side },
+            right: none,
+            top: if is_vertical { side } else { none },
+            bottom: none,
+            radius: BorderRadius::zero(),
+            do_aa: true,
+        });
+        let widths = match is_vertical {
+            true => PhysicalSides::new(width, Au::zero(), Au::zero(), Au::zero()),
+            false => PhysicalSides::new(Au::zero(), Au::zero(), Au::zero(), width),
+        };
+        let content = self.fragment.content_rect();
+        let size = LogicalVec2::from_physical_size(&content.size, mode);
+        for rule in rules {
+            let mut rule = *rule;
+            rule.start_corner.inline -= width / 2;
+            rule.size.inline = width;
+            let rect = rule
+                .as_physical(mode, size)
+                .translate(content.origin.to_vector())
+                .translate(self.containing_block_origin.to_vector())
+                .to_webrender();
+            let common = builder.common_properties(state, rect, style);
+            builder
+                .wr()
+                .push_border(&common, rect, widths.to_webrender(), details);
         }
     }
 
@@ -2918,6 +2973,18 @@ impl BoxFragment {
             bottom_right: corner(&border.border_bottom_right_radius),
             bottom_left: corner(&border.border_bottom_left_radius),
         };
+        // Aegis patch 51: a box that goes on in the next column has no corners where it was cut.
+        let cut = self.cut_sides();
+        for (is_cut, corner) in [
+            (cut.top || cut.left, &mut radius.top_left),
+            (cut.top || cut.right, &mut radius.top_right),
+            (cut.bottom || cut.right, &mut radius.bottom_right),
+            (cut.bottom || cut.left, &mut radius.bottom_left),
+        ] {
+            if is_cut {
+                *corner = Size2D::zero();
+            }
+        }
 
         normalize_radii(&border_rect.to_webrender(), &mut radius);
         radius

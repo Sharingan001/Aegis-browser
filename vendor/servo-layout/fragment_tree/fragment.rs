@@ -247,7 +247,6 @@ impl Fragment {
             Fragment::Box(fragment) | Fragment::Float(fragment) => {
                 fragment.clear_scrollable_overflow()
             },
-            Fragment::Positioning(fragment) => fragment.clear_scrollable_overflow(),
             _ => {},
         }
     }
@@ -458,6 +457,18 @@ impl Fragment {
             },
             _ => None,
         }
+    }
+
+    /// Aegis patch 51: the parts of this fragment in the columns, if it was cut.
+    pub(crate) fn pieces(&self) -> Vec<Fragment> {
+        let as_fragment = match self {
+            Fragment::Box(..) => Fragment::Box,
+            Fragment::Float(..) => Fragment::Float,
+            _ => return Vec::new(),
+        };
+        self.retrieve_box_fragment()
+            .map(|fragment| fragment.pieces().into_iter().map(as_fragment).collect())
+            .unwrap_or_default()
     }
 
     pub(crate) fn is_box_fragment(&self, box_fragment: &BoxFragment) -> bool {

@@ -30,7 +30,7 @@ version was removed (D-029).
 | The sandboxed page process loads the C++ runtime from Aegis' folder only with the right the installer sets; otherwise it takes the copy in System32, if there is one | By hand, by listing the files of the process; `setup/tests/install.rs` checks the right |
 | Sites inside other sites get no cookies and no storage, `SameSite` is applied, and an exception works at once in open page processes | `other_sites_get_no_cookies`, `links_from_other_sites_carry_fewer_cookies`; need our changed `servo-net` and `servo-script` |
 | Everything a page copies passes `ClipboardDelegate::set_text` | `clipboard_commands_are_held` tests the copy event; the other ways were read in the source |
-| `IntersectionObserver`, `adoptedStyleSheets` and `aspect-ratio` work when their preferences are on (columns did not, 2026-12-25, and pages are told so); a user script defines `document.all` before the first script of pages, frames and new tabs; an icon with `xmlns` is drawn | `pages_have_what_sites_expect`; the icon and frames need our changed `servo-script` |
+| `IntersectionObserver`, `adoptedStyleSheets` and `aspect-ratio` work when their preferences are on; a user script defines `document.all` before the first script of pages, frames and new tabs; an icon with `xmlns` is drawn | `pages_have_what_sites_expect`; the icon and frames need our changed `servo-script` |
 | Our layout cuts long texts and limits their lines, while pages still measure the whole text | `long_texts_end_with_dots`; needs our changed `servo-layout` and `stylo` |
 | A user stylesheet wins over the engine's own rule that hides the inside of `<svg>`, also in frames; icons take the colors of the page | `icons_take_the_pages_colors` for pages and frames; needs our changed `servo-script` and `servo-net` |
 | `ServoMedia` keeps the first player it gets, so Aegis can bring its own; the H.264, AAC and MP3 decoders of Windows work in the sandbox; the starter process can play what the page sends; no sound starts before a click | `sound_and_video_play`; the last part needs our changed `servo-script`. That the speakers really sound was measured by hand on 2026-12-25 |
@@ -40,6 +40,7 @@ version was removed (D-029).
 | Everything that can be scrolled has a bar, and the page hears nothing of it | `scroll_bars_work` (D-066) |
 | Scrolling goes on while the scripts of a page work, and a page can still keep the wheel | `busy_pages_go_on_scrolling`; needs our changed `servo-paint` (D-067). `tests/smooth.ps1` measures the real window, by hand: on 2026-12-29, 0.17.0 kept every limit |
 | Container queries: a box gets new styles when the box around it changes its size | `styles_can_ask_how_big_a_box_is` (D-068) |
+| Text runs in columns, is cut where Edge cuts it, and a box that was cut stays one element | `text_runs_in_columns`; needs our changed `servo-layout` and `stylo` (D-070) |
 | Styles that are kept for hidden elements are never old ones | `styles_of_hidden_boxes_follow_every_change` (D-069) |
 
 ## Read in the source, not tested

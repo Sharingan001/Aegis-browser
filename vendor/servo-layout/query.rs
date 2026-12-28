@@ -74,8 +74,7 @@ fn root_transform_for_fragments(
 }
 
 pub(crate) fn process_padding_request(node: ServoLayoutNode<'_>) -> Option<PhysicalSides<Au>> {
-    let fragments = node.fragments_for_pseudo(None);
-    let fragment = fragments.first()?;
+    let fragment = node.whole_fragment_for_pseudo(None)?;
     Some(
         fragment
             .retrieve_box_fragment()
@@ -156,8 +155,8 @@ pub(crate) fn process_box_areas_request(
 }
 
 pub fn process_client_rect_request(node: ServoLayoutNode<'_>) -> Rect<i32, CSSPixel> {
-    node.fragments_for_pseudo(None)
-        .first()
+    node.whole_fragment_for_pseudo(None)
+        .as_ref()
         .map(Fragment::client_rect)
         .unwrap_or_default()
 }
@@ -195,7 +194,18 @@ pub fn process_node_scroll_area_request(
         Some(node) => node
             .fragments_for_pseudo(None)
             .first()
-            .map(|fragment| fragment.scrolling_area(layout_thread))
+            .map(|fragment| {
+                let mut area = fragment.scrolling_area(layout_thread);
+                // Aegis patch 51: as high as the whole box, at the place of its first part.
+                if fragment
+                    .retrieve_box_fragment()
+                    .is_some_and(|fragment| fragment.is_piece()) &&
+                    let Some(whole) = node.whole_fragment_for_pseudo(None)
+                {
+                    area.size = whole.scrolling_area(layout_thread).size;
+                }
+                area
+            })
             .unwrap_or_default(),
         None => tree
             .scrollable_overflow()
@@ -439,8 +449,8 @@ pub fn process_resolved_style_request(
         .to_css_string()
     };
 
-    node.fragments_for_pseudo(*pseudo)
-        .first()
+    node.whole_fragment_for_pseudo(*pseudo)
+        .as_ref()
         .map(resolve_for_fragment)
         .unwrap_or_else(|| computed_style(None))
 }
@@ -707,6 +717,15 @@ pub fn process_offset_parent_query(
             .cast_unit()
     });
     border_box = border_box.translate(cumulative_sticky_offsets.unwrap_or_default());
+    // Aegis patch 51: as high as all its pieces in columns together.
+    if fragment
+        .retrieve_box_fragment()
+        .is_some_and(|fragment| fragment.is_piece()) &&
+        let Some(whole) = node.whole_fragment_for_pseudo(None) &&
+        let Some(whole) = whole.retrieve_box_fragment()
+    {
+        border_box.size = whole.border_rect().size;
+    }
 
     // 2.  If the offsetParent of the element is null return the x-coordinate of the left
     //     border edge of the first CSS layout box associated with the element, relative to

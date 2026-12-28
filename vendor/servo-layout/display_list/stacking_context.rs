@@ -82,6 +82,9 @@ pub(crate) struct ContainingBlock {
 
     /// Whether current containing block established a scroll frame.
     established_scroll_frame: bool,
+
+    /// Aegis patch 51: whether this is a box that was cut for columns, as it was before the cut.
+    is_column_strip: bool,
 }
 
 impl ContainingBlock {
@@ -100,6 +103,7 @@ impl ContainingBlock {
             rect,
             accumulated_reference_frame_offset,
             established_scroll_frame,
+            is_column_strip: false,
         }
     }
 
@@ -592,6 +596,35 @@ impl StackingContext {
         }
     }
 
+    /// Aegis patch 51: the parts of a box that was cut for columns lie below all that is placed on
+    /// this box, as the whole box does. So a part comes directly after the part before it.
+    fn add_child(&mut self, mut child: Self) {
+        let tag = |context: &Self| {
+            let fragment = context.fragment()?;
+            fragment.is_piece().then_some(fragment.base.tag)
+        };
+        let before = tag(&child)
+            .and_then(|own| self.children.iter().rposition(|it| tag(it) == Some(own)));
+        let Some(before) = before else {
+            self.children.push(child);
+            return;
+        };
+        let mut above = Vec::new();
+        for placed in std::mem::take(&mut self.children[before].children) {
+            match placed.z_index < 0 {
+                true => self.children[before].children.push(placed),
+                false => above.push(placed),
+            }
+        }
+        if !above.is_empty() {
+            for own in std::mem::replace(&mut child.children, above) {
+                child.add_child(own);
+            }
+            child.sort();
+        }
+        self.children.insert(before + 1, child);
+    }
+
     /// Aegis patch 39: the bars are drawn like something at this place of the page.
     fn add_scroll_bars(&mut self, bars: ScrollBars, z_index: i32) {
         self.children.push(Self {
@@ -739,7 +772,19 @@ impl BoxFragment {
         parent_stacking_context: &mut StackingContext,
         parent_info: &StackingContextParentInfo,
     ) {
-        let containing_block = containing_block_info.containing_block_for_box(self);
+        let mut containing_block = containing_block_info.containing_block_for_box(self);
+        // Aegis patch 51: from its place in the strip to its column.
+        let in_column;
+        if containing_block.is_column_strip &&
+            self.style().get_box().position.is_absolutely_positioned()
+        {
+            let offset = self.column_offset().unwrap_or_default();
+            in_column = ContainingBlock {
+                is_column_strip: false,
+                ..containing_block.new_replacing_rect(&containing_block.rect.translate(offset))
+            };
+            containing_block = &in_column;
+        }
         let cumulative_containing_block = containing_block
             .rect
             .translate(containing_block.accumulated_reference_frame_offset);
@@ -932,18 +977,15 @@ impl BoxFragment {
 
         let mut stolen_children = vec![];
         if stacking_context_type != StackingContextType::StackingContext {
-            stolen_children =
-                std::mem::replace(&mut child_stacking_context.children, stolen_children);
+            stolen_children = std::mem::take(&mut child_stacking_context.children);
         } else {
             child_stacking_context.sort();
         }
 
-        parent_stacking_context
-            .children
-            .push(child_stacking_context);
-        parent_stacking_context
-            .children
-            .append(&mut stolen_children);
+        parent_stacking_context.add_child(child_stacking_context);
+        for child in stolen_children {
+            parent_stacking_context.add_child(child);
+        }
     }
 }
 
@@ -1603,6 +1645,21 @@ impl PositioningFragment {
             .rect()
             .translate(containing_block.rect.origin.to_vector());
         let new_containing_block = containing_block.new_replacing_rect(&rect);
+        // Aegis patch 51.
+        let strip_containing_block;
+        let mut containing_block_info =
+            containing_block_info.new_for_non_absolute_descendants(&new_containing_block);
+        if let Some(strip) = &self.column_strip {
+            strip_containing_block = ContainingBlock {
+                is_column_strip: true,
+                ..new_containing_block.new_replacing_rect(&rect.translate(strip.offset))
+            };
+            containing_block_info = match strip.is_for_fixed {
+                true => containing_block_info
+                    .new_for_absolute_and_fixed_descendants(&strip_containing_block),
+                false => containing_block_info.new_for_absolute_descendants(&strip_containing_block),
+            };
+        }
         let new_containing_block_info =
             containing_block_info.new_for_non_absolute_descendants(&new_containing_block);
 

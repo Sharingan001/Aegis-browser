@@ -57,6 +57,7 @@ use crate::sizing::{
 use crate::style_ext::{
     AspectRatio, ComputedValuesExt, ContentBoxSizesAndPBM, LayoutStyle, PaddingBorderMargin,
 };
+mod columns;
 mod construct;
 pub mod float;
 pub mod inline;
@@ -504,14 +505,21 @@ impl BlockFormattingContext {
         // adjust the static positions of the abspos within this BFC.
         let previous_positioning_context_len = positioning_context.len();
 
-        let mut flow_layout = self.contents.layout(
-            layout_context,
-            positioning_context,
-            containing_block,
-            sequential_layout_state.as_mut(),
-            CollapsibleWithParentStartMargin(false),
-            ignore_block_margins_for_stretch,
-        );
+        let mut flow_layout = match base {
+            // Aegis patch 51.
+            Some(base) if self.has_columns(Some(base)) => {
+                sequential_layout_state = None;
+                self.layout_in_columns(layout_context, positioning_context, containing_block, base)
+            },
+            _ => self.contents.layout(
+                layout_context,
+                positioning_context,
+                containing_block,
+                sequential_layout_state.as_mut(),
+                CollapsibleWithParentStartMargin(false),
+                ignore_block_margins_for_stretch,
+            ),
+        };
         debug_assert!(
             !flow_layout
                 .collapsible_margins_in_children
@@ -632,7 +640,7 @@ impl BlockFormattingContext {
             content_inline_size_for_table: None,
             baselines: flow_layout.baselines,
             depends_on_block_constraints: flow_layout.depends_on_block_constraints,
-            specific_layout_info: None,
+            specific_layout_info: flow_layout.specific_layout_info,
             collapsible_margins_in_children: CollapsedBlockMargins::zero(),
         }
     }
@@ -740,8 +748,14 @@ impl ComputeInlineContentSizes for BlockFormattingContext {
                 depends_on_block_constraints: false,
             };
         }
-        self.contents
-            .compute_inline_content_sizes(layout_context, constraint_space)
+        let sizes = self
+            .contents
+            .compute_inline_content_sizes(layout_context, constraint_space);
+        // Aegis patch 51.
+        if constraint_space.style.get_column().is_multicol() {
+            return columns::inline_content_sizes(constraint_space.style, sizes);
+        }
+        sizes
     }
 }
 

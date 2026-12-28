@@ -1876,3 +1876,54 @@ Four pages of my own (544 rows, 63 pages, 29 changes and 27 states of fields) ag
   Aegis follows the standard and keeps it. The other way round, Edge keeps the margin in a body with `display: flex`. There Aegis did the same before, and no longer does.
 - With `overflow: hidden` on the body, its margin and that of the first paragraph add up, where other browsers take the larger one. This is so on modern pages, too, and was not repaired.
 - The first question for a hidden element is as slow as before, and every change of the page empties the memory. A page that changes and asks in turn gains nothing.
+
+## D-070 - 2026-12-29 - Newspaper columns
+
+**Decision (owner):** "Start CSS columns, build and test it as an engine patch". Seven of 27 sites that were looked at ask for columns. Servo 0.9.0 has three of the properties behind a switch, but
+only pretends: with the switch on, the text stays in one column.
+
+**How it works (patch 51, `vendor/servo-layout` and `vendor/stylo`):** the content is laid out once, as one long strip that is as wide as a column. Then the strip is cut, and the parts are placed beside
+each other. Nearly all of it is in one new file, `flow/columns.rs`.
+
+- A cut never goes through a line, a picture, a field, a row of a table or a box that scrolls. Everything else can be cut, as in Edge.
+- `break-inside`, `break-before` and `break-after`, with their two older families of names, decide where a cut may or must be. A paragraph never leaves a single line behind.
+- Without a height, the columns get the smallest height that is enough, so they end at about the same place. `column-fill: auto` fills one after the other.
+- `column-span: all` places a title across all columns, and `column-rule` draws lines between them.
+- A box that was cut stays one element for scripts, clicks and `position: absolute`. Only boxes that a cut goes through are copied, and the original is kept, so a later layout can use it again.
+
+The switch is on in every Cell, and the experiment "CSS columns" in the settings is gone.
+
+**Why not lay out column by column, as other browsers do:** every kind of box (rows, grids, tables, floats) would have to be able to stop in the middle and go on later. That is most of the layout, and
+a change of that size could not be carried to the next version of Servo. What the strip costs is in the limits below.
+
+**Three older faults, found by the tests for this:**
+
+- **Patch 52** (`vendor/servo-layout`): how far one can scroll was sometimes remembered from before a change. A list could be scrolled beyond its end after something in it became smaller. It could not
+  be scrolled far enough after a script moved something in it down. 0.17.0 has both.
+- **Patch 53** (`vendor/servo-layout`): **a page stopped answering** when a box with vertical text was in a flex row that is as wide as its content, as in
+  `<div style="float: left"><div style="display: flex"><div style="writing-mode: vertical-rl">word`. Servo stops there on purpose, because it does not expect this. It is possible since patch 38
+  (D-065), so 0.17.0 has it. Only that page stops, not the browser.
+- Not repaired: see the last two limits.
+
+**Tests:** `text_runs_in_columns` compares 32 arrangements with the places from Edge. It also makes 11 changes by script, clicks into a cut box, moves a box from column to column, and looks at the colors
+of the lines. `boxes_lie_as_in_other_browsers` still passes, and `text_can_run_down` holds patch 53. Seven unit tests of the cutting run with
+`cargo test --release -p servo-layout --lib`. For that, two test libraries
+that nothing uses were taken out of its `Cargo.toml`.
+
+By hand: 193 measurements on two pages of my own agree with Edge, except for the limits here. For 2,352 changes by script, the result is the same as on a fresh page. On 2,977 pages made by chance, no page
+stopped. On 32 of them a changed page lay differently from a fresh one. Without any columns, that was as frequent (20 of 1,570), so those faults are older.
+
+**Cost:** for 3,000 list items, a new width of the page takes 22 to 23 ms without columns and 23 to 24 ms with three. One small change takes 1.5 to 2.0 ms
+without columns, as before, and 2.7 to 3.7 ms with them. `tests/smooth.ps1` keeps every limit.
+
+**Seen on a real site:** Wikipedia's list of programming languages has 26 blocks in columns. They look as in Edge, and the page is about 12,000 pixels high and no longer 21,000.
+
+**Limits:**
+
+- A title with `column-span: all` that is not directly in the box with the columns stays in its column.
+- Columns in columns are not cut. Rows of tables stay whole, too. The boxes of a flex row are cut at the same height.
+- What hangs out of a box with a fixed height is not carried on in the next column, and neither is what is placed below the end of a cut box.
+- The lines between columns do not move when the box is scrolled. The shadow and the picture behind a box start again in each part.
+- `orphans` and `widows` cannot be set, and `column-height` and `column-wrap` are missing. Pages are told so.
+- Older: after some changes by a script, a box in the cell of a table that the page did not write itself has no place until the next full layout. Seen on pages made by chance only.
+- Older: one table at the end of long Wikipedia pages gets twice as wide as the window, so the page can be scrolled sideways.

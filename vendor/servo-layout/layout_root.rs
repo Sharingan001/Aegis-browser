@@ -49,7 +49,10 @@ impl<'dom> TryFrom<ServoLayoutNode<'dom>> for LayoutRoot<'dom> {
         let is_layout_root = node
             .with_layout_box_base(|base| {
                 let fragments = base.fragments();
-                fragments.len() == 1 && matches!(fragments.first(), Some(Fragment::LayoutRoot(..)))
+                // Aegis patch 51: in a box that was cut, it may have to go to another column.
+                fragments.len() == 1 &&
+                    matches!(fragments.first(), Some(Fragment::LayoutRoot(fragment))
+                        if fragment.inner_box_fragment().column_offset().is_none())
             })
             .unwrap_or(false);
 

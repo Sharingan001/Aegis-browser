@@ -186,4 +186,4 @@ BBC, New York Times.
 | 7 | Empty for more than 14 seconds, complete after 24 | Outlook's start page | Unknown. Ten pages were loading at once | Open |
 | 8 | Square code for signing in is empty | Facebook | Unknown | Open |
 
-Also missing on the own page: `:has()`, repaired in 0.16.0 (D-064), and `columns`, still open. Reddit still fails 31 times at `Element.animate`.
+Also missing on the own page: `:has()`, repaired in 0.16.0 (D-064), and `columns`, built on 2026-12-29 (D-070). Reddit still fails 31 times at `Element.animate`.
