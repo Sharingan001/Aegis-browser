@@ -1836,7 +1836,7 @@ made with a class 24 to 28 ms. Edge takes about 12 ms for both.
 `boxes_lie_as_in_other_browsers` holds patch 47. A page of my own with 74 cases lies as in Edge, except for the limits here.
 
 **Seen on real sites:** of 28 first pages, Reddit (98 containers), Microsoft (52), Amazon (25), LinkedIn, GitHub and NDTV have some without signing in. Those pages look as they did in 0.16.0, so what this
-improves was seen on test pages only, not on a real site. Microsoft's page still has one large picture under the text, for another reason that is not known yet.
+improves was seen on test pages only, not on a real site. Microsoft's page had one large picture under the text, for another reason (D-069).
 
 **The measuring script** (`tests/smooth.ps1`): it puts its window under the real mouse now. Beside it, Windows says after each movement that the mouse has left, and Aegis draws for that.
 
@@ -1847,3 +1847,32 @@ improves was seen on test pages only, not on a real site. Microsoft's page still
 - What only the first guess of a page shows, such as a background picture for narrow boxes, may be loaded and then not used.
 - A container with `container-type: size` and only a `min-height` has that height for its content, as the standard says. Edge says 0.
 - In a flex container with `container-type: size` and no height, `align-items: end` puts what is inside below the edge and not above it as in Edge.
+
+## D-069 - 2026-12-28 - Reversed rows, pages without a doctype, and styles of hidden elements
+
+**Decision (owner):** "Repair two layout faults and slow style questions", three old faults that were found while testing D-068. All three are in Servo 0.9.0 itself.
+
+**Changes:**
+
+- **Patch 48** (`vendor/servo-layout`): in a flex container with `row-reverse` or `column-reverse`, the engine took `justify-content: flex-start` for `start` and `flex-end` for `end`, and the other way
+  round. Without a value it was right. On microsoft.com the text of a banner stood on its picture and not beside it.
+- **Patch 49** (`vendor/servo-layout`, `vendor/servo-script`, `vendor/stylo`): pages without a doctype. The body fills the window together with the margins of what is in it, so a short page no longer
+  gets a scroll bar with nothing to scroll. The first paragraph in the body or in a cell of a table has no margin above it, and the last one in a cell none below, as the HTML standard asks. The engine
+  has these rules in its style sheet for old pages. It kept that sheet when such a page became a modern one, as every frame does that a script fills. Now it goes away then.
+- **Patch 50** (`vendor/servo-layout`, `vendor/servo-script`, `vendor/stylo`): `getComputedStyle` for an element inside something hidden worked out the styles of all hidden elements around it, for each
+  question. Now they are kept until the next layout or the next change of the page, whichever comes first.
+
+**Why not keep them longer:** only what is certainly unchanged may be answered from memory. The engine already counts every change of a page, for its lists of elements, and this uses the same number.
+
+**Measured:** on nytimes.com, the same script asked every element. Before, 2,621 answers took 1.5 seconds, up to 5 ms for one, because a rule there gives 180 variables to every element. Now all 7,804
+take 0.5 seconds, at most 1.3 ms for one.
+
+**Tests:** in `boxes_lie_as_in_other_browsers`, 10 reversed and normal rows and 12 pages, with the places from Edge. `styles_of_hidden_boxes_follow_every_change` asks twice after each of 17 changes.
+Four pages of my own (544 rows, 63 pages, 29 changes and 27 states of fields) agree with Edge, except for the limits here.
+
+**Limits:**
+
+- Edge decides by the place of a paragraph, the standard by its parent. So Edge leaves the margin out in `<body><div><p>`, after an element that floats or is empty, and for `<pre>` at the end of a cell.
+  Aegis follows the standard and keeps it. The other way round, Edge keeps the margin in a body with `display: flex`. There Aegis did the same before, and no longer does.
+- With `overflow: hidden` on the body, its margin and that of the first paragraph add up, where other browsers take the larger one. This is so on modern pages, too, and was not repaired.
+- The first question for a hidden element is as slow as before, and every change of the page empties the memory. A page that changes and asks in turn gains nothing.

@@ -16,6 +16,7 @@ use style::values::AtomIdent;
 
 use crate::dom::bindings::root::LayoutDom;
 use crate::dom::document::Document;
+use crate::dom::node::Node;
 use crate::event_loop::script_thread::SharedRwLocks;
 use crate::layout_dom::{ServoDangerousStyleElement, ServoDangerousStyleNode, ServoLayoutElement};
 
@@ -88,6 +89,13 @@ impl<'dom> ServoDangerousStyleDocument<'dom> {
     /// Get the shared style lock for author stylesheets for this [`ServoDangerousStyleDocument`].
     pub fn shared_style_locks(&self) -> &SharedRwLocks {
         self.document.shared_style_locks()
+    }
+
+    /// Aegis patch 50: another number after every change of the document.
+    pub fn version(&self) -> u64 {
+        self.document
+            .upcast::<Node>()
+            .inclusive_descendants_version_for_layout()
     }
 
     /// The encoding that was used to decode the document.

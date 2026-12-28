@@ -44,6 +44,11 @@ impl<'dom> LayoutDom<'dom, Node> {
         unsafe { self.unsafe_get().parent_node().to_layout() }
     }
 
+    /// Aegis patch 50.
+    pub(crate) fn inclusive_descendants_version_for_layout(self) -> u64 {
+        self.unsafe_get().inclusive_descendants_version()
+    }
+
     #[inline]
     pub(crate) fn type_id_for_layout(self) -> NodeTypeId {
         self.unsafe_get().type_id()

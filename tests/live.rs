@@ -114,6 +114,10 @@ const SCENARIOS: &[Scenario] = &[
         styles_can_ask_what_is_inside,
     ),
     (
+        "styles_of_hidden_boxes_follow_every_change",
+        styles_of_hidden_boxes_follow_every_change,
+    ),
+    (
         "styles_can_ask_how_big_a_box_is",
         styles_can_ask_how_big_a_box_is,
     ),
@@ -2119,6 +2123,110 @@ fn shared_icons_are_drawn(dir: &Path) {
         b.js("String(document.createElementNS('http://www.w3.org/2000/svg', 'script') instanceof SVGScriptElement)"),
         text("true")
     );
+}
+
+/// The styles of what is not shown are kept until something changes (patch 50, D-069). Edge gives
+/// the same answers.
+fn styles_of_hidden_boxes_follow_every_change(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>start</title><style id=rules>
+            #hidden { color: rgb(1, 1, 1) } .c { color: rgb(2, 2, 2) } .up .leaf { margin-left: 3px }
+            i + .leaf { padding-top: 4px } input:checked ~ .leaf { top: 5px } .leaf:empty { right: 6px }
+            #wrap { display: contents }</style>
+            <div id=outer><div id=hidden style='display: none'>
+                <div id=near><input type=checkbox id=check><b></b><span class=leaf id=leaf>a</span></div>
+                <div style='display: flex'><div id=wrap><span id=word>a</span></div></div>
+            </div></div><script>
+            const style = getComputedStyle(leaf), rules = document.styleSheets[0];
+            // Asked twice, so that the second answer comes from memory.
+            const ask = () => {
+                const once = () => [style.color, style.marginLeft, style.paddingTop, style.top, style.right,
+                    style.getPropertyValue('--v'), getComputedStyle(word).display].join(' ');
+                const first = once();
+                return first === once() ? first : 'two answers';
+            };
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    for (change, expected) in [
+        ("0", "rgb(1, 1, 1) 0px 0px auto auto  block"),
+        (
+            "near.className = 'c'",
+            "rgb(2, 2, 2) 0px 0px auto auto  block",
+        ),
+        (
+            "near.className = ''",
+            "rgb(1, 1, 1) 0px 0px auto auto  block",
+        ),
+        (
+            "outer.className = 'up'",
+            "rgb(1, 1, 1) 3px 0px auto auto  block",
+        ),
+        (
+            "leaf.before(document.createElement('i'))",
+            "rgb(1, 1, 1) 3px 4px auto auto  block",
+        ),
+        (
+            "leaf.previousSibling.remove()",
+            "rgb(1, 1, 1) 3px 0px auto auto  block",
+        ),
+        (
+            "check.checked = true",
+            "rgb(1, 1, 1) 3px 0px 5px auto  block",
+        ),
+        (
+            "check.checked = false",
+            "rgb(1, 1, 1) 3px 0px auto auto  block",
+        ),
+        (
+            "leaf.textContent = ''",
+            "rgb(1, 1, 1) 3px 0px auto 6px  block",
+        ),
+        ("leaf.append('b')", "rgb(1, 1, 1) 3px 0px auto auto  block"),
+        (
+            "leaf.style.color = 'rgb(9, 9, 9)'",
+            "rgb(9, 9, 9) 3px 0px auto auto  block",
+        ),
+        (
+            "leaf.style.color = ''",
+            "rgb(1, 1, 1) 3px 0px auto auto  block",
+        ),
+        (
+            "document.documentElement.style.setProperty('--v', 'y')",
+            "rgb(1, 1, 1) 3px 0px auto auto y block",
+        ),
+        (
+            "rules.insertRule('.leaf { color: rgb(7, 7, 7) }', 0)",
+            "rgb(7, 7, 7) 3px 0px auto auto y block",
+        ),
+        (
+            "rules.cssRules[0].style.color = 'rgb(8, 8, 8)'",
+            "rgb(8, 8, 8) 3px 0px auto auto y block",
+        ),
+        (
+            "rules.deleteRule(0)",
+            "rgb(1, 1, 1) 3px 0px auto auto y block",
+        ),
+        (
+            "outer.append(near)",
+            "rgb(0, 0, 0) 3px 0px auto auto y block",
+        ),
+        (
+            "hidden.prepend(near)",
+            "rgb(1, 1, 1) 3px 0px auto auto y block",
+        ),
+    ] {
+        assert_eq!(
+            b.js(&format!("ask(); {change}; ask()")),
+            text(expected),
+            "{change}"
+        );
+    }
 }
 
 /// `@container`: 12 of 27 sites style a box by the size of a box around it (patches 44 to 46,

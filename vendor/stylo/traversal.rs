@@ -263,6 +263,8 @@ where
         }
         if let Some(ref mut cache) = undisplayed_style_cache
             && let Some(s) = cache.get(&current.opaque())
+            // Aegis patch 50: below, the search for a parent with a box needs the elements above it.
+            && !s.is_display_contents()
         {
             style = Some(s.clone());
             break;

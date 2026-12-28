@@ -76,7 +76,7 @@ use style::servo::media_features::PointerCapabilities;
 use style::shared_lock::{SharedRwLock, StylesheetGuards};
 use style::stylesheets::{DocumentStyleSheet, Origin, Stylesheet};
 use style::stylist::Stylist;
-use style::traversal::DomTraversal;
+use style::traversal::{DomTraversal, UndisplayedStyleCache};
 use style::traversal_flags::TraversalFlags;
 use style::values::computed::font::GenericFontFamily;
 use style::values::computed::{CSSPixelLength, FontSize, Length, NonNegativeLength};
@@ -226,6 +226,10 @@ pub struct LayoutThread {
 
     /// The masks of boxes (Aegis patch 28).
     masks: RefCell<MaskStore>,
+
+    /// Aegis patch 50: styles of elements that are not shown, and the version of the document that
+    /// they belong to. Emptied by every layout and by every change of the document.
+    hidden_styles: RefCell<(u64, UndisplayedStyleCache)>,
 
     /// Debug options, copied from configuration to this `LayoutThread` in order
     /// to avoid having to constantly access the thread-safe global options.
@@ -568,12 +572,18 @@ impl Layout for LayoutThread {
                 .as_ref()
                 .map(|fragment_tree| &fragment_tree.initial_containing_block);
 
+            let mut hidden_styles = self.hidden_styles.borrow_mut();
+            if hidden_styles.0 != document.version() {
+                *hidden_styles = (document.version(), Default::default());
+            }
+
             process_resolved_style_request(
                 &shared_style_context,
                 initial_containing_block,
                 node,
                 &pseudo,
                 &property_id,
+                &mut hidden_styles.1,
             )
         })
     }
@@ -949,6 +959,7 @@ impl LayoutThread {
             fragment_tree: Default::default(),
             stacking_context_tree: Default::default(),
             masks: RefCell::new(masks),
+            hidden_styles: Default::default(),
             paint_api: config.paint_api,
             stylist: Stylist::new(device, QuirksMode::NoQuirks),
             resolved_images_cache: Default::default(),
@@ -1150,6 +1161,8 @@ impl LayoutThread {
                     ..Default::default()
                 });
         }
+
+        self.hidden_styles.get_mut().1.clear();
 
         let document = unsafe { ServoLayoutNode::new(&reflow_request.document) };
         let document = unsafe { document.dangerous_style_node() }
