@@ -73,6 +73,28 @@ impl<'dom> ServoDangerousStyleElement<'dom> {
     }
 }
 
+impl<'dom> ServoDangerousStyleElement<'dom> {
+    /// Aegis patch 49: whether there is no other element and no text in one direction.
+    /// <https://html.spec.whatwg.org/multipage/#margin-collapsing-quirks>
+    fn has_no_substantial_sibling(
+        &self,
+        next: impl Fn(&ServoDangerousStyleNode<'dom>) -> Option<ServoDangerousStyleNode<'dom>>,
+    ) -> bool {
+        // The page changes a child at the edge, and its style is looked at again.
+        self.apply_selector_flags(ElementSelectorFlags::HAS_EDGE_CHILD_SELECTOR);
+        std::iter::successors(next(&self.as_node()), &next).all(|node| {
+            match node.node.type_id_for_layout() {
+                NodeTypeId::Element(..) => false,
+                NodeTypeId::CharacterData(CharacterDataTypeId::Text(..)) => {
+                    let text = node.node.downcast().unwrap().data_for_layout();
+                    text.chars().all(|c| c.is_ascii_whitespace())
+                },
+                _ => true,
+            }
+        })
+    }
+}
+
 impl<'dom> From<LayoutDom<'dom, Element>> for ServoDangerousStyleElement<'dom> {
     fn from(element: LayoutDom<'dom, Element>) -> Self {
         Self { element }
@@ -811,6 +833,13 @@ impl<'dom> ::selectors::Element for ServoDangerousStyleElement<'dom> {
             NonTSPseudoClass::CustomState(ref state) => self.has_custom_state(&state.0),
             NonTSPseudoClass::Lang(ref lang) => self.match_element_lang(None, lang),
 
+            // Aegis patch 49.
+            NonTSPseudoClass::ServoFirstNode => {
+                self.has_no_substantial_sibling(|node| node.prev_sibling())
+            },
+            NonTSPseudoClass::ServoLastNode => {
+                self.has_no_substantial_sibling(|node| node.next_sibling())
+            },
             NonTSPseudoClass::ServoNonZeroBorder => !matches!(
                 self.element
                     .get_attr_for_layout(&ns!(), &local_name!("border")),

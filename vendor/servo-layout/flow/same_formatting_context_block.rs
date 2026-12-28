@@ -32,7 +32,7 @@ use crate::fragment_tree::{
 use crate::geom::{LogicalRect, LogicalSides1D, LogicalVec2};
 use crate::layout_box_base::LayoutBoxBase;
 use crate::positioned::PositioningContext;
-use crate::sizing::{InlineContentSizesResult, compute_ratio_dependent_block_size};
+use crate::sizing::{InlineContentSizesResult, Size, compute_ratio_dependent_block_size};
 use crate::style_ext::LayoutStyle;
 
 /// A block in block flow that does not establish a new formatting context.
@@ -345,6 +345,23 @@ impl SameFormattingContextBlock {
             content_block_size += collapsible_margins_in_children.end.solve();
         }
 
+        // Aegis patch 49: the body of a page without a doctype fills the window together with the
+        // margins of its children, and those at its end still collapse with its own.
+        let fills_page = matches!(automatic_block_size, Size::QuirkyStretch) &&
+            block_sizes.preferred.is_initial();
+        let block_stretch_size = block_stretch_size.map(|size| {
+            if !fills_page {
+                return size;
+            }
+            let mut end = CollapsedMargin::new(margin.block_end);
+            if end_margin_can_collapse_with_children {
+                end.adjoin_assign(&collapsible_margins_in_children.end);
+            }
+            size + margin.block_start + margin.block_end -
+                block_margins_collapsed_with_children.start.solve() -
+                end.solve()
+        });
+
         let block_size = block_sizes.resolve(
             LogicalAxis::Block,
             automatic_block_size,
@@ -374,9 +391,12 @@ impl SameFormattingContextBlock {
         // It would probably make more sense to check the definiteness of the containing
         // block in the logic above (when we check if there is some block-end padding or
         // border), or maybe drop the condition altogether. But for now, we match Blink.
+        let fills_page = fills_page &&
+            (block_size == content_block_size || Some(block_size) == block_stretch_size);
         let end_margin_can_collapse_with_children = end_margin_can_collapse_with_children &&
-            block_size == content_block_size &&
-            (collapsed_through || !tentative_block_size.is_definite());
+            (fills_page ||
+                (block_size == content_block_size &&
+                    (collapsed_through || !tentative_block_size.is_definite())));
         if end_margin_can_collapse_with_children {
             block_margins_collapsed_with_children
                 .end
@@ -399,12 +419,19 @@ impl SameFormattingContextBlock {
             // block size was specified, but the content inside overflowed this container in
             // the block direction. In that case, the ceiling for floats is effectively raised
             // as long as no floats in the overflowing content lowered it.
-            sequential_layout_state.advance_block_position(
-                block_size - content_block_size + pbm.padding.block_end + pbm.border.block_end,
-            );
+            let mut left = block_size - content_block_size;
+            if fills_page && end_margin_can_collapse_with_children {
+                // Aegis patch 49: the margin of the children lies in the part that is filled.
+                sequential_layout_state.commit_margin();
+                left -= collapsible_margins_in_children.end.solve();
+            }
+            sequential_layout_state
+                .advance_block_position(left + pbm.padding.block_end + pbm.border.block_end);
 
             if !end_margin_can_collapse_with_children {
                 sequential_layout_state.commit_margin();
+            } else if fills_page {
+                sequential_layout_state.adjoin_assign(&collapsible_margins_in_children.end);
             }
             sequential_layout_state.adjoin_assign(&CollapsedMargin::new(margin.block_end));
         }

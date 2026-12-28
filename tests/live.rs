@@ -1985,6 +1985,69 @@ fn boxes_lie_as_in_other_browsers(dir: &Path) {
         ));
         assert_eq!(row, text(expected), "{direction} with {value}");
     }
+    // Pages without a doctype: how far they can scroll, and where the body and the box are
+    // (patch 49).
+    for (html, expected) in [
+        ("<p class=x>a", "0 | 8 276 | 8 20"),
+        ("<!doctype html><p class=x>a", "0 | 16 20 | 16 20"),
+        ("a<p class=x>b", "0 | 8 276 | 44 20"),
+        ("<p class=x style='margin: 9px 0'>a", "0 | 9 282 | 9 20"),
+        (
+            "<div class=x style='margin: 30px 0'>a</div>",
+            "0 | 30 240 | 30 20",
+        ),
+        (
+            "<div class=x style='height: 290px; margin: 40px 0'>a</div>",
+            "70 | 40 290 | 40 290",
+        ),
+        ("<body style='margin: 0'><p class=x>a", "0 | 0 284 | 0 20"),
+        (
+            "<body style='min-height: 400px'><p class=x>a",
+            "116 | 8 400 | 8 20",
+        ),
+        (
+            "<div style='float: left; height: 500px'>a</div><div class=x style='margin: 20px 0'>a</div>",
+            "220 | 20 260 | 20 20",
+        ),
+        (
+            "<table cellspacing=0 cellpadding=0><td class=x><p>a",
+            "0 | 8 284 | 8 20",
+        ),
+        (
+            "<table cellspacing=0 cellpadding=0><td class=x>a<p>b",
+            "0 | 8 284 | 8 56",
+        ),
+        (
+            "<table cellspacing=0 cellpadding=0><td class=x><p></p>a",
+            "0 | 8 284 | 8 20",
+        ),
+    ] {
+        let page = b.js(&format!(
+            "place.innerHTML = '<iframe style=\"border: 0; width: 400px; height: 300px\"></iframe>';
+            var frame = place.firstChild, inside = frame.contentDocument;
+            inside.open();
+            inside.write(`{html}`.replace(/^(<!doctype html>)?/, '$1<style>* {{ font: 16px/20px Consolas }}</style>'));
+            inside.close();
+            [
+                String(inside.documentElement.scrollHeight - frame.contentWindow.innerHeight),
+                ...[inside.body, inside.querySelector('.x')].map(e => e.getBoundingClientRect())
+                    .map(r => `${{Math.round(r.y)}} ${{Math.round(r.height)}}`),
+            ].join(' | ')"
+        ));
+        assert_eq!(page, text(expected), "{html}");
+    }
+    // Text before the first paragraph gives it its margin back.
+    let first = "inside.open();
+        inside.write('<style>* { font: 16px/20px Consolas }</style><p>a');
+        inside.close();
+        var p = inside.querySelector('p'), y = () => p.getBoundingClientRect().y;
+        var seen = [y()];
+        inside.body.prepend('b');
+        seen.push(y());
+        inside.body.firstChild.remove();
+        seen.push(y());
+        seen.join()";
+    assert_eq!(b.js(first), text("8,44,8"));
     // An icon that was copied out of a template has the size of its place.
     let icon = "var t = document.createElement('template');
         t.innerHTML = `<svg viewBox='0 0 24 12'></svg>`;

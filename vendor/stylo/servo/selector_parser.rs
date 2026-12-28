@@ -403,6 +403,10 @@ pub enum NonTSPseudoClass {
     ReadOnly,
     ReadWrite,
     Required,
+    /// Aegis patch 49: no element or text before it. Only for the engine's own style sheets.
+    ServoFirstNode,
+    /// Aegis patch 49: no element or text after it. Only for the engine's own style sheets.
+    ServoLastNode,
     ServoNonZeroBorder,
     Target,
     UserInvalid,
@@ -479,6 +483,8 @@ impl ToCss for NonTSPseudoClass {
             Self::ReadOnly => ":read-only",
             Self::ReadWrite => ":read-write",
             Self::Required => ":required",
+            Self::ServoFirstNode => ":-servo-first-node",
+            Self::ServoLastNode => ":-servo-last-node",
             Self::ServoNonZeroBorder => ":-servo-nonzero-border",
             Self::Target => ":target",
             Self::UserInvalid => ":user-invalid",
@@ -531,9 +537,11 @@ impl NonTSPseudoClass {
             Self::UserValid => ElementState::USER_VALID,
             Self::Valid => ElementState::VALID,
             Self::Visited => ElementState::VISITED,
-            Self::CustomState(_) | Self::Lang(_) | Self::ServoNonZeroBorder => {
-                ElementState::empty()
-            },
+            Self::CustomState(_)
+            | Self::Lang(_)
+            | Self::ServoFirstNode
+            | Self::ServoLastNode
+            | Self::ServoNonZeroBorder => ElementState::empty(),
         }
     }
 
@@ -668,6 +676,12 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
                     ))
                 }
                 NonTSPseudoClass::MozTopmostModal
+            },
+            "-servo-first-node" if self.in_user_agent_stylesheet() => {
+                NonTSPseudoClass::ServoFirstNode
+            },
+            "-servo-last-node" if self.in_user_agent_stylesheet() => {
+                NonTSPseudoClass::ServoLastNode
             },
             "-servo-nonzero-border" => {
                 if !self.in_user_agent_stylesheet() {

@@ -37,7 +37,11 @@ tbody {
 }
 
 
-/* FIXME: https://html.spec.whatwg.org/multipage/#margin-collapsing-quirks */
+/* Aegis patch 49: https://html.spec.whatwg.org/multipage/#margin-collapsing-quirks */
+:is(body, td, th) > :is(blockquote, dir, dl, h1, h2, h3, h4, h5, h6, listing, menu, ol, p, plaintext, pre, ul, xmp):-servo-first-node { margin-block-start: 0; }
+:is(body, td, th) > :is(blockquote, dir, dl, h1, h2, h3, h4, h5, h6, listing, menu, ol, p, plaintext, pre, ul, xmp):empty:-servo-first-node { margin-block-end: 0; }
+:is(td, th) > :is(blockquote, dir, dl, h1, h2, h3, h4, h5, h6, listing, menu, ol, p, plaintext, pre, ul, xmp):empty:-servo-last-node { margin-block-start: 0; }
+:is(td, th) > p:-servo-last-node { margin-block-end: 0; }
 
 
 input:not([type=image]), textarea { box-sizing: border-box; }

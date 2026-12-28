@@ -167,6 +167,9 @@ pub struct LayoutThread {
     /// Whether or not user agent stylesheets have been added to the Stylist or not.
     have_added_user_agent_stylesheets: bool,
 
+    /// Aegis patch 49: whether the stylesheet for pages without a doctype is in the [`Stylist`].
+    has_quirks_mode_stylesheet: bool,
+
     // A vector of parsed `DocumentStyleSheet`s representing the corresponding `UserStyleSheet`s
     // associated with the `WebView` to which this `Layout` belongs. The `DocumentStylesheet`s might
     // be shared with `Layout`s in the same `ScriptThread`.
@@ -935,6 +938,7 @@ impl LayoutThread {
             image_cache: config.image_cache,
             font_context: config.font_context,
             have_added_user_agent_stylesheets: false,
+            has_quirks_mode_stylesheet: false,
             have_ever_generated_display_list: Cell::new(false),
             last_display_list_was_empty: Cell::new(true),
             device_has_changed: false,
@@ -1274,13 +1278,22 @@ impl LayoutThread {
                     .append_stylesheet(user_stylesheet.clone(), guards.ua_or_user);
             }
 
-            if self.stylist.quirks_mode() == QuirksMode::Quirks {
-                self.stylist.append_stylesheet(
-                    ua_stylesheets.quirks_mode_stylesheet.clone(),
-                    guards.ua_or_user,
-                );
-            }
             self.have_added_user_agent_stylesheets = true;
+        }
+
+        // Aegis patch 49: a frame that a script fills begins as an empty page without a doctype,
+        // and kept this stylesheet when it got one.
+        let is_quirky = self.stylist.quirks_mode() == QuirksMode::Quirks;
+        if is_quirky != self.has_quirks_mode_stylesheet {
+            let stylesheet = ua_stylesheets.quirks_mode_stylesheet.clone();
+            if is_quirky {
+                self.stylist
+                    .append_stylesheet(stylesheet, guards.ua_or_user);
+            } else {
+                self.stylist
+                    .remove_stylesheet(stylesheet, guards.ua_or_user);
+            }
+            self.has_quirks_mode_stylesheet = is_quirky;
         }
 
         if reflow_request.stylesheets_changed() {
