@@ -38,7 +38,7 @@ version was removed (D-029).
 | `:has()` notices changes; icons that are drawn elsewhere in the page appear; a background can fill only the letters | `styles_can_ask_what_is_inside`, `shared_icons_are_drawn`, `letters_can_have_a_background` (D-064) |
 | Vertical text is laid out and drawn | `text_can_run_down`; needs our changed `servo-layout` and `servo-fonts` (D-065) |
 | Everything that can be scrolled has a bar, and the page hears nothing of it | `scroll_bars_work` (D-066) |
-| Scrolling goes on while the scripts of a page work, and a page can still keep the wheel | `busy_pages_go_on_scrolling`; needs our changed `servo-paint` (D-067). `tests/smooth.ps1` measures the real window, by hand: on 2026-12-29, 0.17.0 kept every limit |
+| Scrolling goes on while the scripts of a page work, and a page can still keep the wheel | `busy_pages_go_on_scrolling`; needs our changed `servo-paint` (D-067). `tests/smooth.ps1` measures the real window, by hand: on 2026-12-29, 0.17.0 and 0.18.0 kept every limit |
 | Container queries: a box gets new styles when the box around it changes its size | `styles_can_ask_how_big_a_box_is` (D-068) |
 | Text runs in columns, is cut where Edge cuts it, and a box that was cut stays one element | `text_runs_in_columns`; needs our changed `servo-layout` and `stylo` (D-070) |
 | Styles that are kept for hidden elements are never old ones | `styles_of_hidden_boxes_follow_every_change` (D-069) |

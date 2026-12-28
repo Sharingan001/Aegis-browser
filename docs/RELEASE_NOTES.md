@@ -1,6 +1,15 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.18.0:**
+
+- **Text and cards in columns,** as in a newspaper. 7 of 27 sites we looked at ask for this. Long lists on Wikipedia now stand side by side.
+- **A page no longer freezes** when it has vertical text in some kinds of rows. 0.16.0 and 0.17.0 had this fault. It stopped the page, not the browser.
+- **Lists can be scrolled exactly to their end** after a page has changed them.
+- The experiment "CSS columns" in the settings is gone, because columns are always on.
+- Still open: some long pages of Wikipedia can be moved sideways although nothing is there.
+- Newer lists of ads and trackers.
+
 **New in 0.17.0:**
 
 - **Sites can fit a part of a page to the space it has** ("container queries"). 12 of 27 sites we looked at ask for this, for example Reddit, Microsoft and Amazon.

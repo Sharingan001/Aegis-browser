@@ -1,9 +1,9 @@
 [Adblock Plus 1.1]
-! Version: 202612281619
+! Version: 202612282103
 ! Title: EasyPrivacy
-! Last modified: 28 Dec 2026 16:19 UTC
+! Last modified: 28 Dec 2026 21:03 UTC
 ! Expires: 4 days (update frequency)
-! Commit: 78ff4247fbd7306cc0daa1672e51fa77701e63d3
+! Commit: 8a2b5c7ebd848b97f5ab75122dd1a05382360c19
 ! *** easylist:template_header.txt ***
 ! 
 ! Please report any unblocked adverts or problems
@@ -7945,6 +7945,7 @@ omni.soundestlink.com$image
 ||geckohost.net^
 ||geekactive.com^
 ||geekbackyard.com^
+||geekexcess.com^
 ||gemlithium.com^
 ||gemorganic.com^
 ||generalprose.com^
@@ -8660,6 +8661,7 @@ omni.soundestlink.com$image
 ||owlthegoodies.com^
 ||owltin.com^
 ||oxygenfuse.com^
+||packetgarden.com^
 ||paidjourneys.com^
 ||pailcrime.com^
 ||pailpatch.com^
@@ -8749,6 +8751,7 @@ omni.soundestlink.com$image
 ||pluckypocket.com^
 ||pluckyzone.com^
 ||pluggedlabs.com^
+||pluginsforyou.com^
 ||pluxpdzouwubj.space^
 ||pocketfaucet.com^
 ||podname.com^
@@ -9453,6 +9456,7 @@ omni.soundestlink.com$image
 ||supportwaves.com^
 ||surfacesmedia.com^
 ||surfform.com^
+||surfingfor.com^
 ||surftogether.net^
 ||sushivolant.com^
 ||sustaindenim.com^
