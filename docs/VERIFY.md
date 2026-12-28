@@ -38,7 +38,7 @@ version was removed (D-029).
 | `:has()` notices changes; icons that are drawn elsewhere in the page appear; a background can fill only the letters | `styles_can_ask_what_is_inside`, `shared_icons_are_drawn`, `letters_can_have_a_background` (D-064) |
 | Vertical text is laid out and drawn | `text_can_run_down`; needs our changed `servo-layout` and `servo-fonts` (D-065) |
 | Everything that can be scrolled has a bar, and the page hears nothing of it | `scroll_bars_work` (D-066) |
-| Scrolling goes on while the scripts of a page work, and a page can still keep the wheel | `busy_pages_go_on_scrolling`; needs our changed `servo-paint` (D-067). `tests/smooth.ps1` measures the real window, by hand |
+| Scrolling goes on while the scripts of a page work, and a page can still keep the wheel | `busy_pages_go_on_scrolling`; needs our changed `servo-paint` (D-067). `tests/smooth.ps1` measures the real window, by hand: on 2026-12-29, 0.17.0 kept every limit |
 | Container queries: a box gets new styles when the box around it changes its size | `styles_can_ask_how_big_a_box_is` (D-068) |
 | Styles that are kept for hidden elements are never old ones | `styles_of_hidden_boxes_follow_every_change` (D-069) |
 
@@ -67,7 +67,6 @@ version was removed (D-029).
 | Item | Why it matters | Phase |
 |---|---|---|
 | The window on a computer that really has no graphics driver, and on one with Intel or AMD graphics alone | Everybody's Aegis draws with ANGLE since D-059. Only a computer with NVIDIA and Intel graphics was tried | 7 |
-| `tests/smooth.ps1` to its end on 0.17.0 | Scrolling and the resting page kept their limits with the repairs of D-069, before the version was raised. The mouse over a page and the minimized window were not measured since, because the computer was in use | 7 |
 | Smooth scrolling on other screens and on weaker graphics cards, and what it costs in battery | Measured on one computer only, with 165 pictures a second (D-067) | 7 |
 | Scroll bars by hand on everyday sites | Tested in the engine. Only the mix of YouTube was looked at (D-066) | 7 |
 | A whole page in vertical text (`<html>`) | Only parts of pages were tried (D-065) | 7 |
