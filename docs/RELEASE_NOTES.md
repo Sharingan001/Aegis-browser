@@ -1,6 +1,15 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.17.0:**
+
+- **Sites can fit a part of a page to the space it has** ("container queries"). 12 of 27 sites we looked at ask for this, for example Reddit, Microsoft and Amazon.
+- **Text no longer stands on a picture on microsoft.com.** Other sites that turn the order of a row around gain from this, too.
+- **Old pages:** short ones no longer get a scroll bar with nothing to scroll, and their tables no longer have extra space above and below the text.
+- **Large pages with many hidden parts answer their own scripts faster,** for example the New York Times.
+- Text in a table stays in its place when the page changes it.
+- Newer lists of ads and trackers.
+
 **New in 0.16.0:**
 
 - **Scroll bars,** for pages and for lists in them, such as a mix on YouTube. With up and down buttons, and a part that you can hold and move. They lie on the

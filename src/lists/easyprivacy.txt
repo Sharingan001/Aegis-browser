@@ -1,9 +1,9 @@
 [Adblock Plus 1.1]
-! Version: 202612281106
+! Version: 202612281619
 ! Title: EasyPrivacy
-! Last modified: 28 Dec 2026 11:06 UTC
+! Last modified: 28 Dec 2026 16:19 UTC
 ! Expires: 4 days (update frequency)
-! Commit: b11535fcffc8fd6f25989ed5fe87c3d287117ec0
+! Commit: 78ff4247fbd7306cc0daa1672e51fa77701e63d3
 ! *** easylist:template_header.txt ***
 ! 
 ! Please report any unblocked adverts or problems
@@ -7252,6 +7252,7 @@ omni.soundestlink.com$image
 ||captivatingperformance.com^
 ||carbongarden.net^
 ||carcheetah.com^
+||carconqueror.com^
 ||cardcoyote.com^
 ||cardmanor.com^
 ||cardmethod.com^
@@ -8800,6 +8801,7 @@ omni.soundestlink.com$image
 ||pricklypollution.com^
 ||prideproms.com^
 ||princessbeak.com^
+||printasylum.com^
 ||pristinecanyon.com^
 ||pristinegale.com^
 ||privyrecords.com^
@@ -8840,6 +8842,7 @@ omni.soundestlink.com$image
 ||puppetcorp.com^
 ||puppiesart.com^
 ||purebloom.net^
+||puritytowers.com^
 ||purposepipe.com^
 ||pursuitwomen.com^
 ||q20jqurls0y7gk8.info^
