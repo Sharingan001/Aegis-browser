@@ -63,10 +63,62 @@ The others, in the order of how much they help and how sure they are:
 | 7 | Revoked certificates are not noticed | Lists of revoked certificates, fetched like the block lists and checked in `vendor/servo-net`. Mozilla publishes compact ones. To check first: their terms, size, and how to read them without new cryptography | Planned |
 | 8 | Every text is English | All texts in one table, then translations by people who speak the language | Open: which languages |
 | 9 | No add-ons | They would run other people's code on every page | The owner decides |
-| 10 | Some sites look wrong or do not work | Case by case, with patches as before. `mask-image`, columns and `:has()` need work on Servo's layout | Goes on |
+| 10 | Some sites look wrong or do not work | Case by case, with patches as before. Next: container queries (12 of 27 sites ask for them) and columns (7), both work on Servo's layout | Goes on |
+| 11 | Scrolling stutters | Pictures in step with the screen, with limits that are measured. See "Speed" | Built, for 0.16.0 |
+
+## Speed
+
+Decided in D-067. A browser feels slow when a picture comes late, so the unit here is one picture of the screen: 16.7 ms at 60 a second, 6.1 ms at 165.
+
+```mermaid
+flowchart LR
+  W[Wheel, keys, mouse] --> B[Window<br/>src/window]
+  B -- "first step of a turn" --> P[Page process<br/>scripts and layout]
+  P -- "the page leaves it to the browser" --> R
+  B -- "all other steps" --> R[Painter<br/>vendor/servo-paint]
+  P -- "what to draw, when it is ready" --> R
+  R -- "moves what is painted already" --> G[Graphics card]
+  S[Screen<br/>src/window/beat.rs] -- "the next picture begins" --> R
+  G --> S
+```
+
+**The rules.** They have no exceptions. A change that needs one changes this list first, with a decision of its own.
+
+1. **The screen sets the beat.** Nothing that is seen waits for a clock of its own.
+2. **The hand comes first.** Turning the wheel moves the page even while its scripts are busy. Only the first step of a turn may ask the page.
+3. **The window never waits for a page.** Scripts and layout run in the process of the page. What the window needs from it arrives as a message, and until then the window shows what it has.
+4. **What is painted is kept.** Scrolling moves it. Only what is new is painted.
+5. **Nothing changes, nothing is done.** No picture and no work for a page that rests, for a mouse that only passes over it, for a tab in the back, or for a minimized window.
+6. **The window's thread does no slow work.** Lists, downloads, updates and the network have threads of their own. The disk is touched there only for small files that must be safe before it goes on, such as the sealed log and the settings.
+7. **Exact time only while it is needed.** Windows is asked for a finer clock only while a timer of a page is due soon.
+8. **No speed for less protection.** The sandbox, the relay and the checks of each request stay as they are, also where they cost time.
+
+**The limits.** `tests/smooth.ps1 -Browser <aegis.exe>` opens a real window on this computer, turns the wheel, and fails if one is broken. "Now" was measured on the author's computer: 165 pictures a second, NVIDIA RTX 4050.
+
+| What | Limit | Now | Before D-067 |
+|---|---|---|---|
+| Scrolling while something moves on the page: 95 of 100 pictures come within | 2.5 pictures of the screen (15.2 ms) | 7 to 14 ms | 31 ms |
+| The same: 99 of 100 | 4 pictures (24.2 ms) | 12 to 21 ms | 49 ms |
+| Scrolling while scripts work 45 of every 100 ms: 95 of 100 | 2.5 pictures (15.2 ms) | 6 to 12 ms | 57 ms |
+| The window's own work for a picture, 95 of 100 | 5 ms | 2 to 3 ms | 3 to 4 ms |
+| Work of all processes for a page that rests | 1 % of one core | 0 % | 0 % |
+| Pictures a second while the mouse passes over such a page | 5 | 1 | over 90 |
+| Pictures a second in a minimized window whose page always moves | 1 | 0 to 1 | 165 |
+| Work of all processes for such a window | 2 % of one core | 1 % | 66 % |
+| Pause of the window when 20,000 visits are saved (unit test, not `smooth.ps1`) | a third of the time that saving takes | 3 ms of 146 | 147 ms |
+
+It needs a screen and a window that nothing covers, so it cannot run on GitHub. **Run it before every release, and after every change to `src/window`, `vendor/servo-paint` or `vendor/servo-layout/display_list`.**
+What GitHub can check is in the live tests: `busy_pages_go_on_scrolling`.
+
+**What is slow and known**, in the order of what a user would notice most:
+
+| Part | Why | Way out |
+|---|---|---|
+| Pages with much script take longer to open than in other browsers | One thread lays out the page and runs its scripts | Measure the popular sites one by one. Not begun |
+| A page that moves something is laid out and painted again for each step | Servo has no movements that run in the painter alone, as other browsers have for `transform` and `opacity` | Work on the engine, large |
+| Films in 4K on 4K screens | Pictures go through the memory of the processor (see "Step 3") | Keep them in the graphics card |
 
 ## Step 3: video that arrives in pieces
-
 ```mermaid
 flowchart LR
   P[Script of the page] -- pieces of MP4 or WebM --> M[MediaSource and SourceBuffer<br>vendor/servo-script]
@@ -101,6 +153,7 @@ one of three kinds:
 | Installed fonts | Those that every Windows 11 has | The same |
 | Picture drawn on a canvas | Lowest bits replaced where it is not flat, differently for each site and each window | The same |
 | Clock | Steps of 0.1 milliseconds | The same |
+| Pictures a second of the screen | Real, so that pages move smoothly (D-067) | Always 60 |
 | Time zone | Real, because calendars and shops need it | UTC |
 | Language | Real | English (US) |
 | Graphics card, sound hardware, battery, sensors, cameras | No such feature | No such feature |

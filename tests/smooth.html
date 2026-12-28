@@ -1,0 +1,25 @@
+<!doctype html><meta charset=utf-8><title>smooth</title><style>
+body { margin: 0; font: 15px/22px Arial; background: #fff }
+header { position: sticky; top: 0; z-index: 3; height: 56px; background: #fffc; box-shadow: 0 2px 8px #0004 }
+main { margin: 16px 200px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px }
+main div { border-radius: 12px; box-shadow: 0 2px 10px #0003; overflow: hidden; background: #fafafa }
+main i { display: block; height: 160px; border-radius: 12px; background: linear-gradient(45deg, hsl(var(--h) 60% 60%), hsl(calc(var(--h) + 90) 60% 40%)) }
+main p { margin: 8px }
+#moves { position: fixed; z-index: 4; right: 20px; top: 80px; width: 40px; height: 40px; background: red }
+</style><header>Header</header><main id=cards></main><div id=moves></div><script>
+// A long page like those of video sites. Something always moves, and the scripts work 45 of every 100 ms.
+cards.innerHTML = Array.from({ length: 400 }, (_, i) => `<div style="--h:${i * 7 % 360}"><i></i><p><b>Film number ${i}</b> with a title that is long enough for two lines</p><p>Channel ${i % 23} - ${i * 37 % 900} thousand views</p></div>`).join('');
+const work = ms => { const end = performance.now() + ms; while (performance.now() < end); };
+let steps = 0, timers = 0, since = performance.now();
+const step = t => { steps++; moves.style.transform = `translateY(${t / 5 % 300}px)`; requestAnimationFrame(step); };
+requestAnimationFrame(step);
+const timer = () => { timers++; setTimeout(timer, 16); };
+timer();
+if (location.search === '?busy') setInterval(() => work(45), 100);
+setInterval(() => {
+    const seconds = (performance.now() - since) / 1000;
+    document.title = `steps ${Math.round(steps / seconds)} timers ${Math.round(timers / seconds)}`;
+    steps = timers = 0;
+    since = performance.now();
+}, 1000);
+</script>

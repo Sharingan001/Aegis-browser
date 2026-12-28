@@ -35,6 +35,7 @@ use crate::layout_box_base::LayoutBoxBase;
 use crate::positioned::AbsolutelyPositionedBox;
 use crate::style_ext::{ComputedValuesExt, DisplayGeneratingBox, DisplayInside, DisplayOutside};
 use crate::table::{AnonymousTableContent, AnonymousTableContentElement, Table};
+use crate::turned::flows_differently;
 
 impl BlockFormattingContext {
     pub(crate) fn construct(
@@ -100,6 +101,7 @@ pub(crate) enum BlockLevelCreator {
 impl BlockLevelCreator {
     pub(crate) fn new_for_inflow_block_level_element<'dom>(
         info: &NodeAndStyleInfo<'dom>,
+        container_style: &ComputedValues,
         display_inside: DisplayInside,
         contents: Contents,
         propagated_data: PropagatedBoxTreeData,
@@ -113,7 +115,8 @@ impl BlockLevelCreator {
                     // TODO(#39932): empty flags are wrong when propagating `overflow` to the viewport.
                     if !info.style.establishes_block_formatting_context(
                         FragmentFlags::empty()
-                    ) =>
+                    // Aegis patch 38.
+                    ) && !flows_differently(info.style.writing_mode, container_style.writing_mode) =>
                 {
                     Self::SameFormattingContextBlock(
                         IntermediateBlockContainer::Deferred {
@@ -542,7 +545,10 @@ impl<'dom> BlockContainerBuilder<'dom, '_> {
             (
                 DisplayInside::Flow { is_list_item },
                 Contents::NonReplaced(non_replaced_contents),
-            ) => (is_list_item, non_replaced_contents),
+            // Aegis patch 38: otherwise it is an `inline-block`.
+            ) if !flows_differently(info.style.writing_mode, self.info.style.writing_mode) => {
+                (is_list_item, non_replaced_contents)
+            },
             (_, contents) => {
                 // If this inline element is an atomic, handle it and return.
                 let propagated_data = self.propagated_data;
@@ -608,6 +614,7 @@ impl<'dom> BlockContainerBuilder<'dom, '_> {
         let propagated_data = self.propagated_data;
         let kind = BlockLevelCreator::new_for_inflow_block_level_element(
             info,
+            &self.info.style,
             display_inside,
             contents,
             propagated_data,

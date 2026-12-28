@@ -6,6 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,7 @@ use crate::downloads::{Record, State};
 use crate::history::History;
 use crate::ledger::Ledger;
 use crate::settings::Settings;
-use crate::store::{Form, load, save};
+use crate::store::{Form, load, save, save_later};
 
 /// Held open while a window uses the folder.
 pub const LOCK: &str = "in-use.lock";
@@ -72,6 +73,8 @@ pub struct Profile {
     pub audit: AuditLog,
     /// Files that could not be read. They were set aside, not overwritten.
     pub problems: Vec<String>,
+    /// The history on its way to the disk.
+    saving: Option<JoinHandle<io::Result<()>>>,
     _lock: File,
 }
 
@@ -126,6 +129,7 @@ impl Profile {
             dir: dir.to_owned(),
             audit,
             problems,
+            saving: None,
             _lock: lock,
         })
     }
@@ -139,13 +143,38 @@ impl Profile {
         save(&self.dir, "ledger.json", Form::Plain, &self.ledger)
     }
 
-    /// Writes the history, if it changed.
+    /// Writes the history, if it changed, and returns when it is on the disk.
     pub fn save_history(&mut self) -> io::Result<()> {
+        self.finish_saving()?;
         if self.history.unsaved && !self.forgets {
             save(&self.dir, "history.bin", Form::Locked, &self.history)?;
             self.history.unsaved = false;
         }
         Ok(())
+    }
+
+    /// The same without waiting for the disk, so that the window does not stop. A mistake is
+    /// told the next time.
+    pub fn save_history_soon(&mut self) -> io::Result<()> {
+        if self.saving.as_ref().is_some_and(|s| !s.is_finished()) {
+            return Ok(());
+        }
+        self.finish_saving()?;
+        if self.history.unsaved && !self.forgets {
+            self.saving = Some(save_later(&self.dir, "history.bin", &self.history)?);
+            self.history.unsaved = false;
+        }
+        Ok(())
+    }
+
+    fn finish_saving(&mut self) -> io::Result<()> {
+        let saved = self.saving.take().map_or(Ok(()), |saving| {
+            saving
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("the history was not saved")))
+        });
+        self.history.unsaved |= saved.is_err();
+        saved
     }
 
     /// Writes the bookmarks and other kept pages, the list of downloads and the open tabs.
@@ -218,6 +247,37 @@ mod tests {
             stale_sites(&stored, &visits, &settings, now),
             ["old.example"]
         );
+    }
+
+    #[test]
+    fn saving_a_full_history_does_not_stop_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut profile = Profile::open(dir.path()).unwrap();
+        for i in 0..20_000 {
+            let url = format!(
+                "https://site-{}.example/some/long/path/{i}?with=words",
+                i % 300
+            );
+            profile.history.add(&url.parse().unwrap(), now());
+        }
+        let mut time = |save: fn(&mut Profile) -> io::Result<()>| {
+            profile.history.unsaved = true;
+            let began = std::time::Instant::now();
+            save(&mut profile).unwrap();
+            began.elapsed()
+        };
+        let whole = time(Profile::save_history);
+        let soon = time(Profile::save_history_soon);
+        println!("a full history stops the window for {soon:?}, and is saved after {whole:?}");
+        assert!(soon * 3 < whole);
+        // What came in between is not lost, and the older file does not win.
+        let last = "https://last.example/".parse().unwrap();
+        profile.history.add(&last, now());
+        profile.save_history().unwrap();
+        drop(profile);
+        let again = Profile::open(dir.path()).unwrap();
+        assert_eq!(again.history.recent(1)[0].url, last.as_str());
+        assert_eq!(again.history.len(), 20_000);
     }
 
     #[test]

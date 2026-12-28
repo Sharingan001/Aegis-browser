@@ -188,14 +188,16 @@ impl<'a> PlacementAmongFloats<'a> {
     /// Find the total inline size provided by the current set of bands under consideration.
     fn calculate_viable_inline_size(&self) -> Au {
         let (inline_start, inline_end) = self.calculate_inline_start_and_end();
-        inline_end - inline_start
+        // Aegis patch 32: beside a float that is wider than its container there is no space, not
+        // less than none. So a line without any width still starts beside it.
+        (inline_end - inline_start).max(Au::zero())
     }
 
     fn try_place_once(&mut self) -> Option<LogicalRect<Au>> {
         assert!(!self.current_bands.is_empty());
         self.accumulate_enough_bands_for_block_size();
-        let (inline_start, inline_end) = self.calculate_inline_start_and_end();
-        let available_inline_size = inline_end - inline_start;
+        let (inline_start, _) = self.calculate_inline_start_and_end();
+        let available_inline_size = self.calculate_viable_inline_size();
         if available_inline_size < self.object_size.inline {
             return None;
         }

@@ -1392,6 +1392,7 @@ impl ScriptThread {
         // Receive at least one message so we don't spinloop.
         debug!("Waiting for event.");
         let fully_active = self.get_fully_active_document_ids();
+        crate::fine_time::before_waiting(self.timer_scheduler.borrow().next_deadline());
         let mut event = self.receivers.recv(
             &self.task_queue,
             &self.timer_scheduler.borrow(),

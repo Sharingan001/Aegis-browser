@@ -1432,7 +1432,9 @@ impl InlineFormattingContextLayout<'_> {
                 styles: self.ifc.shared_inline_styles.clone(),
             });
             // Sizes that were rounded are no reason to hide a letter.
-            if line_end > logical_line_rect.size.inline + Au(6) &&
+            // The dots are placed from left to right, so not in vertical text (patch 38).
+            if containing_block_writing_mode.is_horizontal() &&
+                line_end > logical_line_rect.size.inline + Au(6) &&
                 let Some(sign) = &self.ifc.sign_of_overflow
             {
                 cut_line(self.layout_context, &line, sign, false);

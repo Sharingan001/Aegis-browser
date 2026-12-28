@@ -1036,7 +1036,7 @@ impl Browser {
             (last.tabs, last.active, last.restarting) = (tabs, active, restart);
             changed
         });
-        self.engine().save_history();
+        self.engine().save_history_soon();
         if changed {
             self.engine().save_lists();
         }

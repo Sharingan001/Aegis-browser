@@ -31,7 +31,7 @@ use super::{
     TableLayoutStyle, TableSlot, TableSlotCell, TableSlotCoordinates, TableTrack, TableTrackGroup,
 };
 use crate::containing_block::{
-    ConstraintSpace, ContainingBlock, ContainingBlockSize, IndefiniteContainingBlock,
+    ConstraintSpace, ContainingBlock, ContainingBlockSize, IndefiniteContainingBlock, IndefiniteContainingBlockSize,
 };
 use crate::context::LayoutContext;
 use crate::dom::WeakLayoutBox;
@@ -283,6 +283,11 @@ impl<'a> TableLayout<'a> {
                 }
                 .borrow();
 
+                // Aegis patch 38.
+                let around = IndefiniteContainingBlock {
+                    size: IndefiniteContainingBlockSize::new(None, None),
+                    style: &self.table.style,
+                };
                 let layout_style = cell.context.layout_style();
                 let padding = layout_style
                     .padding(writing_mode)
@@ -334,7 +339,7 @@ impl<'a> TableLayout<'a> {
                     );
                     let inline_content_sizes = cell
                         .context
-                        .inline_content_sizes(layout_context, &constraint_space)
+                        .inline_content_sizes(layout_context, &constraint_space, &around)
                         .sizes +
                         padding_border_sums.inline.into();
                     assert!(

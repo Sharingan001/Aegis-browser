@@ -9,6 +9,7 @@ use app_units::Au;
 use servo_base::id::ScrollTreeNodeId;
 use style::values::computed::TextDecorationLine;
 
+use crate::display_list::scroll_bars::ScrollBars;
 use crate::display_list::{
     ClipId, ContainerTimingRootChain, ContainerTimingRoots, FragmentTextDecoration,
     StackingContext, StackingContextFragments, resolve_underline_offset,
@@ -42,6 +43,12 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         state: &TraversalState,
         stacking_context: &StackingContext,
     ) {
+        // Aegis patch 39.
+        if let StackingContextFragments::ScrollBars(bars) = &stacking_context.fragment {
+            self.handler.visit_scroll_bars(bars);
+            return;
+        }
+
         let old_outlines_length = self.outlines.len();
         let state = state.push_stacking_context(stacking_context);
         let stacking_context_state = self.handler.visit_stacking_context(stacking_context);
@@ -574,6 +581,8 @@ pub(crate) trait PaintTraversalHandler {
     }
 
     fn visit_box_for_root_background(&mut self, _state: &TraversalState) {}
+    /// Aegis patch 39.
+    fn visit_scroll_bars(&mut self, _bars: &ScrollBars) {}
     fn visit_box_for_outline(&mut self, _state: &TraversalState, _fragment: &Arc<BoxFragment>) {}
     fn visit_box_for_collapsed_table_borders(
         &mut self,

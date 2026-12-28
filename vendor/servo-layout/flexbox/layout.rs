@@ -226,10 +226,12 @@ impl FlexLineItem<'_> {
         );
 
         let adjust_baseline = |baseline: Au| {
+            // Aegis patch 31: the baseline does not yet count an automatic margin, so do not
+            // subtract it. The text of an `<input>` is centered with such margins.
             baseline + item_content_cross_start_position -
                 self.item.border.cross_start -
                 self.item.padding.cross_start -
-                item_margin.cross_start
+                self.item.margin.cross_start.auto_is(Au::zero)
         };
 
         let baselines = self
@@ -404,8 +406,9 @@ struct FlexItemBoxInlineContentSizesInfo {
     outer_flex_base_size: Au,
     outer_min_main_size: Au,
     outer_max_main_size: Option<Au>,
-    min_flex_factors: DesiredFlexFractionAndGrowOrShrinkFactor,
     max_flex_factors: DesiredFlexFractionAndGrowOrShrinkFactor,
+    /// Aegis patch 30: what the item adds to the sizes of a row.
+    row_sizes: ContentSizes,
     min_content_main_size_for_multiline_container: Au,
     depends_on_block_constraints: bool,
 }
@@ -486,7 +489,6 @@ impl FlexContainer {
         // > 1. For each flex item, subtract its outer flex base size from its max-content
         // > contribution size.
         let mut chosen_max_flex_fraction = f32::NEG_INFINITY;
-        let mut chosen_min_flex_fraction = f32::NEG_INFINITY;
         let mut sum_of_flex_grow_factors = 0.0;
         let mut sum_of_flex_shrink_factors = 0.0;
         let mut item_infos = vec![];
@@ -511,8 +513,6 @@ impl FlexContainer {
                     // > fraction.
                     chosen_max_flex_fraction =
                         chosen_max_flex_fraction.max(info.max_flex_factors.desired_flex_fraction);
-                    chosen_min_flex_fraction =
-                        chosen_min_flex_fraction.max(info.min_flex_factors.desired_flex_fraction);
 
                     item_infos.push(info)
                 },
@@ -536,7 +536,6 @@ impl FlexContainer {
             }
         };
 
-        let chosen_min_flex_fraction = normalize_flex_fraction(chosen_min_flex_fraction);
         let chosen_max_flex_fraction = normalize_flex_fraction(chosen_max_flex_fraction);
 
         let main_gap = match self.config.flex_axis {
@@ -562,44 +561,35 @@ impl FlexContainer {
             outer_flex_base_size,
             outer_min_main_size,
             outer_max_main_size,
-            min_flex_factors,
             max_flex_factors,
+            row_sizes,
             min_content_main_size_for_multiline_container,
             depends_on_block_constraints,
         } in item_infos.iter()
         {
-            // > 4. Add each item’s flex base size to the product of its flex grow factor (scaled flex shrink
-            // > factor, if shrinking) and the chosen flex fraction, then clamp that result by the max main size
-            // > floored by the min main size.
-            // > 5. The flex container’s max-content size is the largest sum (among all the lines) of the
-            // > afore-calculated sizes of all items within a single line.
-            container_max_content_size += (*outer_flex_base_size +
-                Au::from_f32_px(
-                    max_flex_factors.flex_grow_or_shrink_factor * chosen_max_flex_fraction,
-                ))
-            .clamp_between_extremums(*outer_min_main_size, *outer_max_main_size);
-
-            // > The min-content main size of a single-line flex container is calculated
-            // > identically to the max-content main size, except that the flex items’
-            // > min-content contributions are used instead of their max-content contributions.
-            //
-            // > However, for a multi-line container, the min-content main size is simply the
-            // > largest min-content contribution of all the non-collapsed flex items in the
-            // > flex container. For this purpose, each item’s contribution is capped by the
-            // > item’s flex base size if the item is not growable, floored by the item’s flex
-            // > base size if the item is not shrinkable, and then further clamped by the item’s
-            // > min and max main sizes.
-            if self.config.flex_wrap == FlexWrap::NOWRAP {
-                container_min_content_size += (*outer_flex_base_size +
+            // Aegis patch 30: a row, as other browsers do it. The way of the specification is the
+            // one below. There, one empty item made a whole row as wide as all its texts in one
+            // line, because it cannot shrink, and so its row could not either.
+            if self.config.flex_axis == FlexAxis::Row {
+                container_max_content_size += row_sizes.max_content;
+                if self.config.flex_wrap == FlexWrap::NOWRAP {
+                    container_min_content_size += row_sizes.min_content;
+                } else {
+                    container_min_content_size
+                        .max_assign(*min_content_main_size_for_multiline_container);
+                }
+            } else {
+                // > 4. Add each item’s flex base size to the product of its flex grow factor (scaled flex shrink
+                // > factor, if shrinking) and the chosen flex fraction, then clamp that result by the max main size
+                // > floored by the min main size.
+                // > 5. The flex container’s max-content size is the largest sum (among all the lines) of the
+                // > afore-calculated sizes of all items within a single line.
+                container_max_content_size += (*outer_flex_base_size +
                     Au::from_f32_px(
-                        min_flex_factors.flex_grow_or_shrink_factor * chosen_min_flex_fraction,
+                        max_flex_factors.flex_grow_or_shrink_factor * chosen_max_flex_fraction,
                     ))
                 .clamp_between_extremums(*outer_min_main_size, *outer_max_main_size);
-            } else {
-                container_min_content_size
-                    .max_assign(*min_content_main_size_for_multiline_container);
             }
-
             container_depends_on_block_constraints |= depends_on_block_constraints;
         }
 
@@ -1570,7 +1560,11 @@ impl InitialFlexLineLayout<'_> {
                 FlexAxis::Column => LogicalAxis::Inline,
             };
             let layout = &mut item.layout_result;
+            // Aegis patch 38: the cross axis of a turned item is its other one.
+            let is_turned = item.item.is_turned(flex_context);
             let get_content_size = || match cross_axis {
+                LogicalAxis::Block if is_turned => layout.hypothetical_cross_size.into(),
+                LogicalAxis::Inline if is_turned => layout.content_block_size.into(),
                 LogicalAxis::Block => layout.content_block_size.into(),
                 LogicalAxis::Inline => item
                     .item
@@ -1862,8 +1856,12 @@ impl FlexItem<'_> {
             (used_main_size, cross_size)
         } else {
             let cross_size = used_cross_size_override.unwrap_or_else(|| {
-                let stretch_size =
-                    containing_block.inline_stretch_size(self.pbm_auto_is_zero.cross);
+                // Aegis patch 38.
+                let stretch_size = if flex_axis == FlexAxis::Row {
+                    containing_block.block_stretch_size(self.pbm_auto_is_zero.cross)
+                } else {
+                    containing_block.inline_stretch_size(self.pbm_auto_is_zero.cross)
+                };
                 self.content_cross_sizes.resolve(
                     LogicalAxis::Inline,
                     Size::FitContent,
@@ -1920,7 +1918,7 @@ impl FlexItem<'_> {
             )
         };
 
-        let layout = independent_formatting_context.layout(
+        let (layout, _) = independent_formatting_context.layout_in_own_axes(
             flex_context.layout_context,
             &mut positioning_context,
             &item_as_containing_block,
@@ -2190,6 +2188,14 @@ impl FlexItem<'_> {
         outer_cross_start + margin.cross_start + self.border.cross_start + self.padding.cross_start
     }
 
+    /// Aegis patch 38.
+    #[inline]
+    fn is_turned(&self, flex_context: &FlexContext) -> bool {
+        self.box_
+            .independent_formatting_context
+            .is_turned(flex_context.containing_block.style.writing_mode)
+    }
+
     #[inline]
     fn inline_content_sizes(&self, flex_context: &FlexContext, block_size: Au) -> ContentSizes {
         self.box_.inline_content_sizes(
@@ -2233,6 +2239,8 @@ impl FlexItem<'_> {
         line_cross_size: Au,
     ) -> Option<Au> {
         match flex_context.config.flex_axis {
+            // Aegis patch 38.
+            FlexAxis::Column if self.is_turned(flex_context) => None,
             FlexAxis::Column => Some(self.used_cross_size(
                 LogicalAxis::Inline,
                 line_cross_size,
@@ -2407,7 +2415,7 @@ impl FlexItemBox {
                 let constraint_space =
                     ConstraintSpace::new(cross_size, style, preferred_aspect_ratio);
                 let content_sizes = flex_item
-                    .inline_content_sizes(layout_context, &constraint_space)
+                    .own_inline_content_sizes(layout_context, &constraint_space)
                     .sizes;
                 if let Some(ratio) = preferred_aspect_ratio {
                     let transferred_min = ratio.compute_dependent_size(main_axis, min_cross_size);
@@ -2528,6 +2536,7 @@ impl FlexItemBox {
         // we compute the base sizes of the items twice. We should consider caching.
         let FlexItem {
             flex_base_size,
+            flex_base_size_is_definite,
             content_min_main_size,
             content_max_main_size,
             pbm_auto_is_zero,
@@ -2586,41 +2595,29 @@ impl FlexItemBox {
             outer_flex_base_size,
         );
 
-        // > The min-content main size of a single-line flex container is calculated
-        // > identically to the max-content main size, except that the flex items’
-        // > min-content contributions are used instead of their max-content contributions.
-        let min_flex_factors = self.desired_flex_factors_for_preferred_width(
-            content_contribution_sizes.min_content,
-            flex_base_size,
-            outer_flex_base_size,
-        );
-
-        // > However, for a multi-line container, the min-content main size is simply the
-        // > largest min-content contribution of all the non-collapsed flex items in the
-        // > flex container. For this purpose, each item’s contribution is capped by the
-        // > item’s flex base size if the item is not growable, floored by the item’s flex
-        // > base size if the item is not shrinkable, and then further clamped by the item’s
-        // > min and max main sizes.
-        let mut min_content_main_size_for_multiline_container =
-            content_contribution_sizes.min_content;
+        // Aegis patch 30: an item counts with the sizes of its content. Only a `flex-basis` with a
+        // fixed length, which the item may not leave in that direction, counts instead.
         let style_position = &self.style().get_position();
-        if style_position.flex_grow.is_zero() {
-            min_content_main_size_for_multiline_container.min_assign(outer_flex_base_size);
-        }
-        if style_position.flex_shrink.is_zero() {
-            min_content_main_size_for_multiline_container.max_assign(outer_flex_base_size);
-        }
-        min_content_main_size_for_multiline_container =
-            min_content_main_size_for_multiline_container
-                .clamp_between_extremums(outer_min_main_size, outer_max_main_size);
-
+        let row_sizes = content_contribution_sizes.map(|size| {
+            let is_kept = if size > outer_flex_base_size {
+                style_position.flex_grow.is_zero()
+            } else {
+                style_position.flex_shrink.is_zero()
+            };
+            if flex_base_size_is_definite && is_kept {
+                outer_flex_base_size
+                    .clamp_between_extremums(outer_min_main_size, outer_max_main_size)
+            } else {
+                size
+            }
+        });
         FlexItemBoxInlineContentSizesInfo {
             outer_flex_base_size,
             outer_min_main_size,
             outer_max_main_size,
-            min_flex_factors,
             max_flex_factors,
-            min_content_main_size_for_multiline_container,
+            row_sizes,
+            min_content_main_size_for_multiline_container: content_contribution_sizes.min_content,
             depends_on_block_constraints,
         }
     }
@@ -2729,6 +2726,54 @@ impl FlexItemBox {
         automatic_inline_size: Size<Au>,
         intrinsic_sizing_mode: IntrinsicSizingMode,
     ) -> Au {
+        // Aegis patch 38: its main size is the height of its lines in a row, and their length in
+        // a column. The sizes that the page gives count in the axes of the container.
+        let containing_block = flex_context.containing_block;
+        if self
+            .independent_formatting_context
+            .is_turned(containing_block.style.writing_mode)
+        {
+            let style = self.independent_formatting_context.style();
+            let is_row = flex_context.config.flex_axis == FlexAxis::Row;
+            let (sizes, cross_pbm) = if is_row {
+                (&content_box_sizes.inline, pbm_auto_is_zero.cross)
+            } else {
+                (&content_box_sizes.block, pbm_auto_is_zero.main)
+            };
+            let block_size = content_box_sizes.block.resolve_extrinsic(
+                Size::FitContent,
+                Au::zero(),
+                containing_block.block_stretch_size(cross_pbm),
+            );
+            let content_size = || {
+                if is_row {
+                    let space = ConstraintSpace::new(block_size, style, None);
+                    self.independent_formatting_context
+                        .inline_content_sizes(
+                            flex_context.layout_context,
+                            &space,
+                            &containing_block.into(),
+                        )
+                        .sizes
+                } else {
+                    self.inline_content_sizes(flex_context, SizeConstraint::default(), None)
+                }
+            };
+            return match intrinsic_sizing_mode {
+                IntrinsicSizingMode::Size => content_size().max_content,
+                IntrinsicSizingMode::Contribution => {
+                    sizes.resolve(
+                        LogicalAxis::Block,
+                        Size::FitContent,
+                        Au::zero,
+                        None,
+                        content_size,
+                        false,
+                        || None,
+                    ) + pbm_auto_is_zero.main
+                },
+            };
+        }
         let mut positioning_context = PositioningContext::default();
 
         let inline_stretch_size = flex_context
@@ -2824,7 +2869,7 @@ impl FlexItemBox {
         let style = self.independent_formatting_context.style();
         let constraint_space = ConstraintSpace::new(block_size, style, preferred_aspect_ratio);
         self.independent_formatting_context
-            .inline_content_sizes(flex_context.layout_context, &constraint_space)
+            .own_inline_content_sizes(flex_context.layout_context, &constraint_space)
             .sizes
     }
 }

@@ -449,11 +449,11 @@ impl LineItemLayout<'_, '_> {
         let pbm_sums = padding + border + margin;
 
         // Make `content_rect` relative to the parent Fragment.
-        let content_rect = LogicalRect {
+        let mut content_rect = LogicalRect {
             start_corner: LogicalVec2 {
                 inline: self.current_state.inline_advance + pbm_sums.inline_start,
                 block: inner_state.parent_offset.block - self.current_state.parent_offset.block,
-            } + inner_state.relative_offset,
+            },
             size: LogicalVec2 {
                 inline: inner_state.inline_advance,
                 block: if self.is_phantom_line {
@@ -463,6 +463,8 @@ impl LineItemLayout<'_, '_> {
                 },
             },
         };
+        self.place_from_the_top_of_the_line(&mut content_rect, Au::zero());
+        content_rect.start_corner += inner_state.relative_offset;
 
         let mut fragment = BoxFragment::new_with_writing_mode_override(
             inline_box.base.base_fragment_info,
@@ -508,6 +510,24 @@ impl LineItemLayout<'_, '_> {
         self.current_state
             .fragments_and_logical_rect
             .push(FragmentAndLogicalRect::new(fragment, content_rect));
+    }
+
+    /// Aegis patch 38: lines of `vertical-lr` go to the right, and so does the top of their words.
+    /// Until here their parts were placed as if the top was where the line begins. `more` is how
+    /// much wider the box is at its block start than at its end.
+    fn place_from_the_top_of_the_line(&self, rect: &mut LogicalRect<Au>, more: Au) {
+        let mode = self.containing_block().style.writing_mode;
+        if !mode.is_vertical_lr() || mode.is_sideways() {
+            return;
+        }
+        let around = match self.current_state.identifier {
+            Some(id) => {
+                let state = &self.layout.inline_box_states[id.index_in_inline_boxes as usize];
+                state.base.font_metrics.line_gap
+            },
+            None => self.line_metrics.block_size,
+        };
+        rect.start_corner.block = around - rect.start_corner.block - rect.size.block + more;
     }
 
     fn calculate_inline_box_block_start(
@@ -575,13 +595,14 @@ impl LineItemLayout<'_, '_> {
                 font_metrics.ascent -
                 self.current_state.parent_offset.block,
         };
-        let content_rect = LogicalRect {
+        let mut content_rect = LogicalRect {
             start_corner,
             size: LogicalVec2 {
                 block: font_metrics.line_gap,
                 inline: inline_advance,
             },
         };
+        self.place_from_the_top_of_the_line(&mut content_rect, Au::zero());
 
         let font_key = text_item.info.font_info.font.key(
             self.layout.layout_context.painter_id,
@@ -601,6 +622,7 @@ impl LineItemLayout<'_, '_> {
                     justification_adjustment: self.justification_adjustment,
                     character_range_in_dom_node: text_item.character_range_in_dom_node,
                     is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
+                    is_upright: text_item.info.font_info.is_upright,
                 })),
                 content_rect,
             ));
@@ -621,27 +643,30 @@ impl LineItemLayout<'_, '_> {
                 ifc_writing_mode,
             );
 
-            let mut atomic_offset = LogicalVec2 {
+            let atomic_offset = LogicalVec2 {
                 inline: self.current_state.inline_advance +
                     padding_border_margin_sides.inline_start,
                 block: block_start - self.current_state.parent_offset.block +
                     padding_border_margin_sides.block_start,
             };
 
-            let style = atomic_fragment.style();
-            if style.get_box().position == Position::Relative {
-                atomic_offset += relative_adjustement(&style, containing_block);
-            }
-
             // Reconstruct a logical rectangle relative to the inline box container that will be used
             // after the inline box is processed to find a final physical rectangle.
-            LogicalRect {
+            let mut rect = LogicalRect {
                 start_corner: atomic_offset,
                 size: LogicalVec2::from_physical_size(
                     &atomic_fragment.content_rect().size,
                     ifc_writing_mode,
                 ),
+            };
+            let sides = &padding_border_margin_sides;
+            self.place_from_the_top_of_the_line(&mut rect, sides.block_start - sides.block_end);
+
+            let style = atomic_fragment.style();
+            if style.get_box().position == Position::Relative {
+                rect.start_corner += relative_adjustement(&style, containing_block);
             }
+            rect
         };
 
         let mut positioning_context = atomic.positioning_context;

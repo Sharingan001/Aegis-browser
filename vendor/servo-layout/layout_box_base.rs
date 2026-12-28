@@ -31,7 +31,9 @@ use crate::fragment_tree::{
 };
 use crate::geom::{LogicalRect, LogicalSides1D};
 use crate::positioned::{PositioningContext, relative_adjustement};
-use crate::sizing::{ComputeInlineContentSizes, InlineContentSizesResult, SizeConstraint};
+use crate::sizing::{
+    ComputeInlineContentSizes, InlineContentSizesResult, LazySize, SizeConstraint,
+};
 use crate::traversal::ElementDamageSet;
 
 /// A box tree node that handles containing information about style and the original DOM
@@ -234,6 +236,7 @@ impl LayoutBoxBase {
         &self,
         positioning_context: &mut PositioningContext,
         containing_block_for_children: &ContainingBlock<'_>,
+        lazy_block_size: &LazySize,
     ) -> Result<IndependentFormattingContextLayoutResult, Option<Au>> {
         if self.cached_layout_result_dirty.load(Ordering::Relaxed) {
             return Err(None);
@@ -251,7 +254,8 @@ impl LayoutBoxBase {
         if !cache.applicable_for_block_size(
             containing_block_for_children.maybe_quirky_block_size(),
             containing_block_for_children.size.has_quirky_block_size,
-        ) {
+        ) || !cache.applicable_for_used_block_size(lazy_block_size.known())
+        {
             return Err(cache.content_block_size_under_default_constraint);
         }
 
@@ -265,6 +269,7 @@ impl LayoutBoxBase {
         child_positioning_context: &PositioningContext,
         content_block_size_under_default_constraint: Option<Au>,
         result: &IndependentFormattingContextLayoutResult,
+        used_block_size: Option<(Au, bool)>,
     ) {
         self.cached_layout_result_dirty
             .store(false, Ordering::Relaxed);
@@ -273,8 +278,11 @@ impl LayoutBoxBase {
             positioning_context: child_positioning_context.clone(),
             containing_block_for_children_size: containing_block_for_children.size.clone(),
             content_block_size_under_default_constraint,
+            used_block_size,
         };
+        // Aegis patch 42: what was made to fit a given size does not tell the size of its content.
         if content_block_size_under_default_constraint.is_none() &&
+            !used_block_size.is_some_and(|(_, was_given)| was_given) &&
             result_and_inputs.applicable_for_block_size(
                 SizeConstraint::default(),
                 HasQuirkyBlockSize::default(),
@@ -452,12 +460,28 @@ pub(crate) struct IndependentFormattingContextLayoutResultAndInputs {
     /// direct output either. Also note it's not necessarily computed from
     /// the current inputs, can be reused from previous compatible ones.
     content_block_size_under_default_constraint: Option<Au>,
+
+    /// Aegis patch 42: the block size that this layout filled, if it asked for it, and whether
+    /// that was given instead of coming from the content.
+    used_block_size: Option<(Au, bool)>,
 }
 
 impl IndependentFormattingContextLayoutResultAndInputs {
     #[inline]
     fn applicable_for_inline_size(&self, inline_size: Au) -> bool {
         self.containing_block_for_children_size.inline_size == inline_size
+    }
+
+    /// Aegis patch 42: a flex container that was measured first and then got less room is laid
+    /// out again. Without this, a list in a low panel kept its whole height, was cut off by the
+    /// panel, and could not be scrolled, as in the playlists of YouTube.
+    #[inline]
+    fn applicable_for_used_block_size(&self, given: Option<Au>) -> bool {
+        match (self.used_block_size, given) {
+            (None, _) => true,
+            (Some((used, _)), Some(given)) => used == given,
+            (Some((_, was_given)), None) => !was_given,
+        }
     }
 
     #[inline]

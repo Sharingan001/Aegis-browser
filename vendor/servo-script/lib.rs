@@ -43,6 +43,11 @@ mod realms;
 mod routed_promise;
 mod runtime;
 mod scripting;
+// Aegis patch 43.
+#[expect(unsafe_code)]
+mod fine_time;
+// Aegis patch 39.
+pub mod scroll_bar;
 pub mod test;
 mod unminify;
 mod url;

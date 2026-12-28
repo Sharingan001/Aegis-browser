@@ -1710,3 +1710,100 @@ page show through.
 
 **Found on the way:** the engine waits forever for a picture of a page (`take_screenshot`) if the page removes a frame at that moment. Aegis uses it to save a picture
 of a page. Seen in a test only, and not repaired.
+
+## D-064 - 2026-12-28 - Parts of pages in the wrong place
+
+**Decision (owner):** "Fix the layouts": causes 4 and 6 in [AUDIT.md](AUDIT.md), "Websites, 2026-12-27".
+
+**How the causes were found:** each fault was made smaller until a few lines of my own page showed it next to Edge.
+
+| Patch | What was wrong |
+|---|---|
+| 30, `servo-layout` | One empty item made a row as wide as all its texts in one line. The engine followed the text of the standard, which no other browser does |
+| 31, `servo-layout` | The words beside a high text field were at its lower edge |
+| 32, `servo-layout` | What follows a box that is wider than its place moved below it |
+| 33, `servo-script` | An icon copied from a template was 300 to 150 pixels |
+| 34, `stylo` and `servo-script` | `:has()` was switched off. 17 of 27 sites use it. The engine could answer it, but did not notice when the answer changed. It is told now, and only for what the style sheets of the page ask about |
+| 35, `servo-script` | Icons that are drawn elsewhere in the page: the older `xlink:href`, parts that use others, parts that come later. In a drawing without a size of its own (`viewBox`) they were far too large, so only a corner was seen |
+| 36, `servo-script` and its bindings | The name `SVGScriptElement` was missing, and asking for it ended a script |
+| 37, `servo-layout` | `background-clip: text` was a colored bar over the words |
+| 42, `servo-layout` | A list in a panel with `max-height` kept its whole height and was cut off, so it could not be scrolled. The engine used the layout from measuring the list again, although the list had got less room, as in the mix on YouTube |
+
+**Tests:** `boxes_lie_as_in_other_browsers`, `shared_icons_are_drawn`, `styles_can_ask_what_is_inside`, `letters_can_have_a_background`. The places they
+expect were measured in Edge with the same pages.
+
+**Seen on real sites:** 27 of the 28 sites were opened with 0.15.0 and with the new engine at the same moment, and the first screen of each compared by eye. Better are NDTV (a row
+of news lay over the side column, and most icons were missing), Microsoft (the page was 1410 pixels wide in a window of 1200, and showed parts of two pictures), Myntra (the icon of the search
+field, and the vertical words), Instagram (the colored bar), Reddit (its highlights were missing) and DuckDuckGo (a distance). IRCTC showed an empty page with 0.15.0 at that
+moment and its start page with the new engine. No first screen got worse. YouTube and Bing differ from visit to visit in both engines.
+
+**Limits:** only first screens were compared. A drawing without a `viewBox` whose size is in percent still gets shared parts of the wrong size. Icons from another file (`<use href="file.svg#name">`) are not drawn; none of the 28 sites used one at the top of its page. Lines
+under words with a background, and their shadows, are not cut out of it. A `:has()` inside a shadow tree does not notice changed texts directly in that tree. Times of India was not
+checked again: it refuses this computer after many visits, and Aegis does not get around that.
+
+## D-065 - 2026-12-28 - Vertical text
+
+**Decision (owner):** "vertical text is a big job add this dont abandon it". Before, `writing-mode` was read and then ignored: a rule in the engine's own style sheet gave every box the direction of its page.
+
+**Change, patch 38** (`vendor/servo-layout`, `vendor/servo-fonts`): `writing-mode: vertical-rl` and `vertical-lr`, also inside of ordinary pages, in lines, floating and
+positioned boxes, flexbox, grid and tables. Sizes are exchanged in one place, the new file `turned.rs`. Words lie on their side, and Chinese, Japanese and Korean letters stand upright, with the
+brackets and dots that fonts have for it.
+
+**Tests:** `text_can_run_down` measures 11 arrangements, a change by a script, and where the letters are drawn. A page of my own with 36 arrangements lies as in Edge, except for three where a height of
+17.5 pixels is rounded the other way.
+
+**Limits:** `text-orientation`, `text-combine-upright` and `sideways-rl` are not there, and pages are told so. A shadow falls to the right as the standard says, where Edge lets
+it fall to the left. A whole page in vertical text (`<html>`) was not tested.
+
+## D-066 - 2026-12-28 - Scroll bars
+
+**Decision (owner):** "my youtube mix playlist doesnt give me scroll down or up button". The engine draws no scroll bars at all, for pages or for lists in them. Only the wheel and the keys moved them.
+
+**Change, patch 39** (`vendor/servo-layout`, `vendor/servo-script`): a bar at the edge of everything that a user can scroll, with a button at each end. It can be held and moved, a click beside
+the part that is held goes on by most of a page, and a button by 100 pixels, both for as long as the mouse is held down. The page hears nothing of it. `scrollbar-color` and `scrollbar-width: none` work.
+
+**Why over the content:** the bars lie on the edge of the page and take no room from it, as on phones and Macs. With bars that take room, every page would be laid out anew and narrower, and what sites
+measure would change. The price: a bar can cover 12 pixels of what a page has at its edge.
+
+**Tests:** `scroll_bars_work`: where the bar is, moving with the page, its buttons, holding and leaving it, what the page hears, where there must be none, and its colors. The mix of YouTube was looked at in the engine.
+
+**Limits:** bars in the size and shape that sites ask for with `::-webkit-scrollbar` look like all others, and sites that hide theirs only that way show one. The middle mouse
+button does not scroll.
+
+## D-067 - 2026-12-28 - Pictures in step with the screen
+
+**Decision (owner):** "optmize our browser its sturring and lagginging and do brutal sticrt system design". The rules and limits are in
+[SYSTEM_DESIGN.md](SYSTEM_DESIGN.md), "Speed". This is what was wrong, measured in the real window on the author's computer (165 pictures a second), while the wheel turned:
+
+| Page | New pictures of the page in a second | Usual time between two | 95 of 100 come within |
+|---|---|---|---|
+| Long page, scripts work 45 of 100 ms, before | 34 | 24.4 ms | 57 ms |
+| The same, after | 152 | 6.1 ms | 12.1 ms |
+| Something always moves on the page, before | 54 | 17.7 ms | 30.7 ms |
+| The same, after | 131 to 157 | 6.1 ms | 8.2 to 12.6 ms |
+| Videos of a channel on YouTube, before | 57 | 17.9 ms | 30.5 ms |
+| The same, after | 112 | 6.4 ms | 12.6 ms |
+
+**Causes and changes:**
+
+- **The engine's clock:** while something on a page moves, a new picture waits for a clock. It asked Windows for 8 ms, and Windows rounds that up to 15.6. Aegis now gives the engine
+  the beat of the screen (`src/window/beat.rs`), through the interface that Servo has for it.
+- **Patch 41** (`vendor/servo-paint`, new): every step of the wheel waited for the scripts of the page. Now only the first one of a turn does, because a page may want the wheel for itself, as a map does. So does Chromium.
+- **Patch 40** (`vendor/servo-layout`): the whole window was painted anew for each picture while a page scrolled, because the engine told WebRender in a way that it takes for "does not
+  scroll". What is painted is kept now and only moved. On this computer's graphics card that made no measurable difference; it is for weaker ones, and was not tried on one.
+- **Patch 43** (`vendor/servo-script`): timers of pages were rounded up the same way, 16 ms to 31. Windows is asked for a finer clock only while one is due soon, because that costs battery.
+- **The mouse:** every movement over a page made Aegis draw its whole window, over 90 times a second on a page where nothing moves. Now the page alone decides whether there is something new.
+- **Saving the history** stopped the window every 30 seconds while browsing. With a full history of 20,000 visits that took 147 ms, nearly all of it for locking the
+  file with the Windows account. That part has a thread of its own now, and the window stops for 3 ms. Deleting visits and closing Aegis still wait until the file is written.
+- **A minimized window** drew a page that moves 165 times a second, for nobody. Its page rests now, like one in another tab.
+
+**Privacy:** a page can now count how fast the screen is, as in other browsers. That is one more trait that tells computers apart. In Research (Tor) pages see 60 pictures a second on every
+screen, so scrolling is less smooth there.
+
+**Found on the way:** Windows makes a window that is covered by others wait four pictures of the screen for each of its own. That is why films lose pictures behind
+other windows (D-059). It is not a mistake of Aegis.
+
+**Tests:** `tests/smooth.ps1` measures a real window and fails if a limit is broken. `busy_pages_go_on_scrolling` holds patch 41 in the engine, also that a page can still keep the wheel. Unit tests cover the beat and the saving of the history.
+
+**Limits:** what a page does in its own scripts takes as long as before. A page that moves something draws 165 instead of 60 pictures a second on such a screen, as in other browsers, and that needs more of the
+processor and battery. A page that begins to want the wheel in the middle of a turn gets it only when the wheel has rested for half a second.

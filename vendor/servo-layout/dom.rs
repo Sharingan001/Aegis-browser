@@ -948,6 +948,9 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
                         if !matches!(
                             BlockLevelCreator::new_for_inflow_block_level_element(
                                 &info,
+                                // Aegis patch 38: if only its writing mode made it independent,
+                                // the box around has to decide again.
+                                &info.style,
                                 display_inside,
                                 contents.into_inner().unwrap_or_else(compute_contents),
                                 independent_formatting_context.propagated_data,

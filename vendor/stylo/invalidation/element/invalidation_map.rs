@@ -1135,6 +1135,14 @@ impl<'a, 'b, 'c> SelectorVisitor for SelectorDependencyCollector<'a, 'b, 'c> {
         }
 
         self.additional_relative_selector_invalidation_map.used = true;
+        // Aegis patch 34.
+        super::has_keys::add(
+            list,
+            self.next_selectors
+                .iter()
+                .map(|next| &next.selector)
+                .chain([self.selector]),
+        );
         for relative_selector in list {
             // We can't cheat here like we do with other selector lists - the rightmost
             // compound of a relative selector is not the subject of the invalidation.

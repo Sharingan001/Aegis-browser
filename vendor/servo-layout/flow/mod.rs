@@ -373,7 +373,7 @@ impl OutsideMarker {
             ConstraintSpace::new(SizeConstraint::default(), style, preferred_aspect_ratio);
         let content_sizes = self
             .context
-            .inline_content_sizes(layout_context, &constraint_space);
+            .inline_content_sizes(layout_context, &constraint_space, &containing_block.into());
         let containing_block_for_children = ContainingBlock {
             size: ContainingBlockSize::new(
                 content_sizes.sizes.max_content, /* inline_size */
@@ -1273,7 +1273,7 @@ impl BlockLevelBox {
                     .inline_content_sizes(layout_context, constraint_space);
             },
         };
-        independent_formatting_context.inline_content_sizes(layout_context, constraint_space)
+        independent_formatting_context.own_inline_content_sizes(layout_context, constraint_space)
     }
 }
 
@@ -1307,7 +1307,7 @@ impl IndependentFormattingContext {
         }
 
         let get_inline_content_sizes = |constraint_space: &ConstraintSpace| {
-            self.inline_content_sizes(layout_context, constraint_space)
+            self.inline_content_sizes(layout_context, constraint_space, &containing_block.into())
                 .sizes
         };
         let layout_style = self.layout_style();
@@ -1522,12 +1522,13 @@ impl IndependentFormattingContext {
             } else {
                 ConstraintSpace::new(cache.tentative_block_size, style, preferred_aspect_ratio)
             };
-            self.inline_content_sizes(layout_context, &constraint_space)
+            self.inline_content_sizes(layout_context, &constraint_space, &containing_block.into())
                 .sizes
         };
 
         let justify_self = resolve_justify_self(style, containing_block.style, has_inline_parent);
-        let automatic_inline_size = automatic_inline_size(justify_self, Some(self));
+        let automatic_inline_size =
+            automatic_inline_size(justify_self, Some(self), containing_block);
         let compute_inline_size = |cache: &mut Cache, stretch_size| {
             let stretch_size = Some(stretch_size);
             if cache.depends_on_stretch_size {
@@ -1912,7 +1913,7 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
     let justify_self = resolve_justify_self(style, containing_block.style, has_inline_parent);
     let inline_size = content_box_sizes.inline.resolve(
         LogicalAxis::Inline,
-        automatic_inline_size(justify_self, context),
+        automatic_inline_size(justify_self, context, containing_block),
         Au::zero,
         inline_stretch_size,
         get_inline_content_sizes,
@@ -1946,7 +1947,6 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
         },
         style,
     };
-    // TODO: https://drafts.csswg.org/css-writing-modes/#orthogonal-flows
     ContainingBlockPaddingAndBorder {
         containing_block: containing_block_for_children,
         pbm,
@@ -2038,6 +2038,7 @@ fn resolve_justify_self(
 fn automatic_inline_size<T>(
     justify_self: AlignFlags,
     context: Option<&IndependentFormattingContext>,
+    containing_block: &ContainingBlock,
 ) -> Size<T> {
     let normal_stretches = || {
         !context.is_some_and(|context| {
@@ -2046,7 +2047,9 @@ fn automatic_inline_size<T>(
                 .base_fragment_info
                 .flags
                 .intersects(FragmentFlags::IS_REPLACED | FragmentFlags::IS_WIDGET) ||
-                context.is_table()
+                context.is_table() ||
+                // Aegis patch 38: its width is the height of its lines.
+                context.is_turned(containing_block.style.writing_mode)
         })
     };
     match justify_self {
@@ -2505,7 +2508,7 @@ impl IndependentFormattingContext {
             } else {
                 ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio)
             };
-            self.inline_content_sizes(layout_context, &constraint_space)
+            self.inline_content_sizes(layout_context, &constraint_space, &containing_block.into())
                 .sizes
         };
 
@@ -2527,8 +2530,6 @@ impl IndependentFormattingContext {
             },
             style,
         };
-
-        // TODO: https://drafts.csswg.org/css-writing-modes/#orthogonal-flows
 
         let lazy_block_size = LazySize::new(
             &content_box_sizes_and_pbm.content_box_sizes.block,

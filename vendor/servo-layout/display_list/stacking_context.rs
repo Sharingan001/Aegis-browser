@@ -41,6 +41,7 @@ use wr::units::{LayoutPixel, LayoutSize};
 
 use super::ClipId;
 use super::clip::StackingContextTreeClipStore;
+use super::scroll_bars::ScrollBars;
 use crate::display_list::conversions::ToWebRender;
 use crate::display_list::{
     BuilderForBoxFragment, ContainerTimingRootChain, ContainerTimingRoots, offset_radii,
@@ -313,6 +314,21 @@ impl StackingContextTree {
             &mut root_stacking_context,
         );
 
+        // Aegis patch 39: the bars of the page are above everything and stay where they are.
+        if let Some(root_box_fragment) = fragment_tree.root_box_fragment() &&
+            let Some(scroll_bars) = ScrollBars::new(
+                root_box_fragment.with_style().style(),
+                LayoutRect::from_size(viewport_size),
+                scroll_area,
+                fragment_tree.viewport_scroll_sensitivity,
+                wr::ExternalScrollId(0, pipeline_id),
+                stacking_context_tree.paint_info.root_reference_frame_id,
+                ClipId::INVALID,
+            )
+        {
+            root_stacking_context.add_scroll_bars(scroll_bars, i32::MAX);
+        }
+
         root_stacking_context.sort();
         stacking_context_tree.root_stacking_context = root_stacking_context;
 
@@ -459,6 +475,8 @@ pub(crate) enum StackingContextType {
 pub(crate) enum StackingContextFragments {
     Root,
     Fragment(#[conditional_malloc_size_of] Arc<BoxFragment>),
+    /// Aegis patch 39.
+    ScrollBars(ScrollBars),
 }
 
 #[derive(MallocSizeOf)]
@@ -569,9 +587,18 @@ impl StackingContext {
 
     pub(crate) fn fragment(&self) -> Option<&Arc<BoxFragment>> {
         match &self.fragment {
-            StackingContextFragments::Root => None,
+            StackingContextFragments::Root | StackingContextFragments::ScrollBars(_) => None,
             StackingContextFragments::Fragment(box_fragment) => Some(box_fragment),
         }
+    }
+
+    /// Aegis patch 39: the bars are drawn like something at this place of the page.
+    fn add_scroll_bars(&mut self, bars: ScrollBars, z_index: i32) {
+        self.children.push(Self {
+            z_index,
+            fragment: StackingContextFragments::ScrollBars(bars),
+            ..Self::root(self.scroll_tree_node_id)
+        });
     }
 
     fn sort(&mut self) {
@@ -581,6 +608,7 @@ impl StackingContext {
     fn print(&self, tree: &mut PrintTree) {
         let fragment_string = match &self.fragment {
             StackingContextFragments::Root => "Root".into(),
+            StackingContextFragments::ScrollBars(_) => "Scroll bars".into(),
             StackingContextFragments::Fragment(box_fragment) => format!(
                 "{:?} rect={:?}",
                 box_fragment.base.tag,
@@ -678,6 +706,7 @@ struct ReferenceFrameData {
     kind: wr::ReferenceFrameKind,
 }
 struct ScrollFrameData {
+    scroll_bars: Option<ScrollBars>,
     scroll_tree_node_id: ScrollTreeNodeId,
     scroll_frame_rect: LayoutRect,
 }
@@ -950,6 +979,7 @@ impl BoxFragmentWithStyle<'_> {
             established_scroll_frame = false;
         }
         let mut new_clip_id = containing_block.clip_id;
+        let mut scroll_bars = None;
         if let Some(overflow_frame_data) = self.build_overflow_frame_if_necessary(
             stacking_context_tree,
             new_scroll_node_id,
@@ -964,6 +994,7 @@ impl BoxFragmentWithStyle<'_> {
                 new_scroll_frame_size = Some(scroll_frame_data.scroll_frame_rect.size());
                 established_scroll_frame = true;
                 self.set_generated_scroll_tree_node_id(new_scroll_node_id);
+                scroll_bars = scroll_frame_data.scroll_bars;
             }
         }
 
@@ -1001,6 +1032,7 @@ impl BoxFragmentWithStyle<'_> {
         };
 
         let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
+        let children_before = stacking_context.children.len();
         for child in &self.children {
             child.build_stacking_context_tree(
                 stacking_context_tree,
@@ -1008,6 +1040,12 @@ impl BoxFragmentWithStyle<'_> {
                 stacking_context,
                 &parent_info_for_children,
             );
+        }
+        // Above all that is in this box, and below what comes later at the same height.
+        if let Some(scroll_bars) = scroll_bars {
+            let inside = stacking_context.children[children_before..].iter();
+            let highest = inside.map(|child| child.z_index).max().unwrap_or(0);
+            stacking_context.add_scroll_bars(scroll_bars, highest.max(0));
         }
     }
 
@@ -1212,6 +1250,15 @@ impl BoxFragmentWithStyle<'_> {
             y: y_sensitivity,
         };
 
+        let scroll_bars = ScrollBars::new(
+            style,
+            scroll_frame_rect,
+            scroll_frame_content_rect,
+            sensitivity,
+            external_scroll_id,
+            parent_scroll_node_id,
+            parent_clip_id,
+        );
         let scroll_tree_node_id = stacking_context_tree.define_scroll_frame(
             parent_scroll_node_id,
             external_scroll_id,
@@ -1224,6 +1271,7 @@ impl BoxFragmentWithStyle<'_> {
         Some(OverflowFrameData {
             clip_id,
             scroll_frame_data: Some(ScrollFrameData {
+                scroll_bars,
                 scroll_tree_node_id,
                 scroll_frame_rect,
             }),

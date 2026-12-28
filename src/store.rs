@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::thread::{self, JoinHandle};
 
 use serde::{Serialize, de::DeserializeOwned};
 use windows_sys::Win32::Foundation::LocalFree;
@@ -53,6 +54,22 @@ pub fn save(dir: &Path, name: &str, form: Form, value: &impl Serialize) -> io::R
         Form::Plain => serde_json::to_vec_pretty(value)?,
         Form::Locked => windows_account(&serde_json::to_vec(value)?, true)?,
     };
+    write(dir, name, &bytes)
+}
+
+/// Saves a locked file without waiting for it: locking a long history takes Windows 150 ms.
+pub fn save_later(
+    dir: &Path,
+    name: &'static str,
+    value: &impl Serialize,
+) -> io::Result<JoinHandle<io::Result<()>>> {
+    let (dir, text) = (dir.to_owned(), serde_json::to_vec(value)?);
+    Ok(thread::spawn(move || {
+        write(&dir, name, &windows_account(&text, true)?)
+    }))
+}
+
+fn write(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let temporary = dir.join(format!("{name}.new"));
     fs::write(&temporary, bytes)?;
     fs::rename(temporary, dir.join(name))

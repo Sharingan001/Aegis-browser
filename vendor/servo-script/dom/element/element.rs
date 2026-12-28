@@ -3137,7 +3137,7 @@ impl Element {
     }
 
     #[inline]
-    fn get_selector_flags(&self) -> ElementSelectorFlags {
+    pub(crate) fn get_selector_flags(&self) -> ElementSelectorFlags {
         ElementSelectorFlags::from_bits_retain(self.selector_flags.load(Ordering::Relaxed))
     }
 
@@ -5303,6 +5303,9 @@ impl VirtualMethods for Element {
             .unwrap()
             .attribute_mutated(cx, attr, mutation);
 
+        // Aegis patch 34.
+        self.attribute_changed_for_has(cx.no_gc(), attr, &mutation);
+
         // <https://html.spec.whatwg.org/multipage/#dom-trees:explicitly-set-attr-element>
         // 1. If namespace is not null, then return.
         // 4. If element has an explicitly set localName-element, then set it to null.
@@ -5521,6 +5524,9 @@ impl VirtualMethods for Element {
             return;
         }
 
+        // Aegis patch 34.
+        self.moved_for_has(cx.no_gc(), context.parent);
+
         self.register_current_id_and_name_attribute(cx);
     }
 
@@ -5579,6 +5585,9 @@ impl VirtualMethods for Element {
             return;
         }
 
+        // Aegis patch 34.
+        self.moved_for_has(cx.no_gc(), context.parent);
+
         self.fullscreen_removing_steps(cx);
 
         self.unregister_current_id_and_name_attribute(cx);
@@ -5605,6 +5614,9 @@ impl VirtualMethods for Element {
         if let Some(s) = self.super_type() {
             s.children_changed(cx, mutation);
         }
+
+        // Aegis patch 34.
+        self.children_changed_for_has(cx.no_gc());
 
         let flags = self.get_selector_flags();
         if flags.intersects(ElementSelectorFlags::HAS_SLOW_SELECTOR) {
@@ -5862,6 +5874,8 @@ impl Element {
         }
 
         self.state.set(state);
+        // Aegis patch 34.
+        self.state_changed_for_has(no_gc, previous_state ^ state);
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-selector-active>

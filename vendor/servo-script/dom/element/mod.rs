@@ -9,4 +9,5 @@ pub(crate) mod create;
 #[expect(clippy::module_inception, reason = "The interface name is element")]
 pub(crate) mod element;
 pub(crate) mod focus;
+pub(crate) mod has;
 pub(crate) mod namednodemap;

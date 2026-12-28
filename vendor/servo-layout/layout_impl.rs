@@ -870,10 +870,13 @@ impl Layout for LayoutThread {
 
 impl LayoutThread {
     fn new(config: LayoutConfig) -> LayoutThread {
-        // Aegis patches 26, 27 and 28: this layout can do them, so pages may ask for them.
+        // Aegis patches 26, 27, 28, 34, 37 and 39: this layout can do them, so pages may ask for them.
         stylo_static_prefs::set_pref!("layout.css.text-overflow.enabled", true);
         stylo_static_prefs::set_pref!("layout.css.display-webkit-box.enabled", true);
         stylo_static_prefs::set_pref!("layout.css.masking.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.has-selector.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.background-clip.text.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
 
         // Let webrender know about this pipeline by sending an empty display list.
         config

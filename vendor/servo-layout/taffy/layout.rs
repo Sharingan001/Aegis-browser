@@ -204,7 +204,11 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
 
                     // TODO: pass min- and max- size
                     let result = independent_context
-                        .inline_content_sizes(self.layout_context, &constraint_space);
+                        .inline_content_sizes(
+                            self.layout_context,
+                            &constraint_space,
+                            &child_containing_block,
+                        );
                     let adjusted_available_space = inputs
                         .available_space
                         .width

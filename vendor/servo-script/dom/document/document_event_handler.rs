@@ -64,6 +64,7 @@ use crate::dom::document::editing::{
 };
 use crate::dom::document::focus::FocusableArea;
 use crate::dom::document::interactive_element_command::InteractiveElementCommand;
+use crate::dom::document::scroll_bar_mouse::ScrollBarPress;
 use crate::dom::event::{EventBubbles, EventCancelable, EventComposed, EventFlags};
 #[cfg(feature = "gamepad")]
 use crate::dom::gamepad::gamepad::{Gamepad, contains_user_gesture};
@@ -220,7 +221,7 @@ struct PendingInputEvents {
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct DocumentEventHandler {
     /// The [`Window`] element for this [`DocumentEventHandler`].
-    window: Dom<Window>,
+    pub(super) window: Dom<Window>,
     /// Input events waiting for the next "update the rendering", with the state used to
     /// coalesce them.
     pending_input_state: DomRefCell<PendingInputEvents>,
@@ -268,6 +269,8 @@ pub(crate) struct DocumentEventHandler {
     /// The current drag gesture, if one exists. Events that affect this drag
     /// gesture will be forwarded to it.
     drag_gesture: DomRefCell<Option<DragGesture>>,
+    /// Aegis patch 39.
+    pub(super) scroll_bar_press: DomRefCell<Option<ScrollBarPress>>,
 
     last_tooltip: DomRefCell<Option<String>>,
 }
@@ -293,6 +296,7 @@ impl DocumentEventHandler {
             pending_pointer_capture: Default::default(),
             pointer_capture_target: Default::default(),
             drag_gesture: Default::default(),
+            scroll_bar_press: Default::default(),
             last_tooltip: Default::default(),
         }
     }
@@ -336,6 +340,12 @@ impl DocumentEventHandler {
             }
 
             pending.wheel_event_index = Some(pending.pending_input_events.len());
+        }
+
+        // Aegis patch 39: movements before and after a press stay apart. Joined, a scroll bar that
+        // was taken and moved while the page was busy did not follow.
+        if matches!(event.event.event, InputEvent::MouseButton(..)) {
+            pending.mouse_move_event_index = None;
         }
 
         pending.pending_input_events.push(event);
@@ -692,6 +702,11 @@ impl DocumentEventHandler {
     ) {
         let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
 
+        // Aegis patch 39.
+        if !is_compatibility_event_for_touch && self.scroll_bar_takes_move(cx, input_event) {
+            return;
+        }
+
         // First check if the capture target is disconnected and release it if so.
         // This must happen before any pointer event fires.
         let pointer_id = PointerId::Mouse as i32;
@@ -741,7 +756,14 @@ impl DocumentEventHandler {
         }
 
         // Update the cursor when the mouse moves, if it has changed.
-        self.set_cursor(Some(hit_test_result.cursor));
+        // Aegis patch 39: a scroll bar is no link, even if there is one below it.
+        let is_over_scroll_bar = !is_compatibility_event_for_touch &&
+            self.is_over_scroll_bar(cx, &hit_test_result.node, input_event);
+        self.set_cursor(Some(if is_over_scroll_bar {
+            Cursor::Default
+        } else {
+            hit_test_result.cursor
+        }));
 
         let Some(new_target) = hit_test_result
             .node
@@ -1067,6 +1089,13 @@ impl DocumentEventHandler {
         input_event: &ConstellationInputEvent,
     ) {
         let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
+
+        // Aegis patch 39.
+        if !is_compatibility_event_for_touch &&
+            self.scroll_bar_takes_button(cx, &mouse_button_event, input_event)
+        {
+            return;
+        }
 
         {
             let mut maybe_drag_gesture = self.drag_gesture.borrow_mut();

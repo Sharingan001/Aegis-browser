@@ -877,6 +877,11 @@ impl<'a> LazySize<'a> {
         }
     }
 
+    /// Aegis patch 42: the size, if it is known already.
+    pub(crate) fn known(&self) -> Option<Au> {
+        self.result.get().copied()
+    }
+
     /// Resolves the [`LazySize`] into [`Au`], caching the result.
     /// The argument is a callback that computes the intrinsic size lazily.
     ///

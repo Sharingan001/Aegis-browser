@@ -305,7 +305,8 @@ impl IndependentFormattingContext {
         self.base.base_fragment_info
     }
 
-    pub(crate) fn inline_content_sizes(
+    /// Aegis patch 38: was `inline_content_sizes`, which is now in `turned.rs`.
+    pub(crate) fn own_inline_content_sizes(
         &self,
         layout_context: &LayoutContext,
         constraint_space: &ConstraintSpace,
@@ -391,7 +392,9 @@ impl IndependentFormattingContext {
             true, /* establishes_containing_block */
             skippable_for_block_percentage_quirk,
             |padding_border_sums| self.preferred_aspect_ratio(padding_border_sums),
-            |constraint_space| self.inline_content_sizes(layout_context, constraint_space),
+            |constraint_space| {
+                self.inline_content_sizes(layout_context, constraint_space, containing_block)
+            },
             |preferred_aspect_ratio| {
                 self.tentative_block_content_size(preferred_aspect_ratio, None)
             },
@@ -536,11 +539,42 @@ impl IndependentFormattingContext {
         preferred_aspect_ratio: Option<AspectRatio>,
         lazy_block_size: &LazySize,
     ) -> (IndependentFormattingContextLayoutResult, bool) {
+        // Aegis patch 38.
+        if self.is_turned(containing_block.style.writing_mode) {
+            let layout = self.layout_turned(
+                layout_context,
+                positioning_context,
+                containing_block_for_children.maybe_quirky_block_size(),
+                Some(containing_block_for_children.inline_size()),
+                &containing_block.into(),
+            );
+            return (layout.result, false);
+        }
+        self.layout_in_own_axes(
+            layout_context,
+            positioning_context,
+            containing_block_for_children,
+            containing_block,
+            preferred_aspect_ratio,
+            lazy_block_size,
+        )
+    }
+
+    pub(crate) fn layout_in_own_axes(
+        &self,
+        layout_context: &LayoutContext,
+        positioning_context: &mut PositioningContext,
+        containing_block_for_children: &ContainingBlock,
+        containing_block: &ContainingBlock,
+        preferred_aspect_ratio: Option<AspectRatio>,
+        lazy_block_size: &LazySize,
+    ) -> (IndependentFormattingContextLayoutResult, bool) {
         let content_block_size_under_default_constraint = match self
             .base
             .cached_independent_formatting_context_layout_if_applicable(
                 positioning_context,
                 containing_block_for_children,
+                lazy_block_size,
             ) {
             Ok(cached_layout_result) => return (cached_layout_result, true),
             Err(v) => v,
@@ -552,6 +586,7 @@ impl IndependentFormattingContext {
             required = ?containing_block_for_children.size,
         );
         let mut child_positioning_context = PositioningContext::default();
+        let block_size_was_known = lazy_block_size.known().is_some();
         let result = self.layout_without_caching(
             layout_context,
             &mut child_positioning_context,
@@ -565,6 +600,9 @@ impl IndependentFormattingContext {
             &child_positioning_context,
             content_block_size_under_default_constraint,
             &result,
+            lazy_block_size
+                .known()
+                .map(|size| (size, block_size_was_known)),
         );
         positioning_context.append(child_positioning_context);
         (result, false)
@@ -599,9 +637,11 @@ impl IndependentFormattingContext {
         preferred_aspect_ratio: Option<AspectRatio>,
         lazy_block_size: &LazySize,
     ) -> Au {
-        if let Some(content_block_size) = self
-            .base
-            .cached_content_block_size_under_default_constraint_if_applicable(inline_size)
+        // Aegis patch 38: the cache counts in the axes of the box itself.
+        if !self.is_turned(containing_block.style.writing_mode) &&
+            let Some(content_block_size) = self
+                .base
+                .cached_content_block_size_under_default_constraint_if_applicable(inline_size)
         {
             return content_block_size;
         }

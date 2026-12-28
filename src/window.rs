@@ -48,6 +48,7 @@ use crate::xray::Finding;
 
 mod act;
 mod bar;
+mod beat;
 mod controls;
 mod dock;
 mod input;
@@ -58,6 +59,7 @@ mod prefs;
 mod side;
 mod start;
 mod tabs;
+mod times;
 mod view;
 mod widgets;
 
@@ -530,6 +532,8 @@ struct Browser {
     engine: Option<Engine>,
     page_context: Rc<OffscreenRenderingContext>,
     window_context: Rc<WindowRenderingContext>,
+    times: Option<times::Times>,
+    minimized: bool,
     active: usize,
     /// Closed tabs of this session, the newest last.
     closed: Vec<LastTab>,
@@ -637,10 +641,11 @@ impl App {
         )?;
         let size = window.inner_size();
         let window_context = Rc::new(
-            WindowRenderingContext::new(
+            WindowRenderingContext::new_with_refresh_driver(
                 event_loop.display_handle()?,
                 window.window_handle()?,
                 size,
+                Rc::new(beat::Beat::new(self.cell.preset.uses_tor())),
             )
             .map_err(no_graphics)?,
         );
@@ -691,6 +696,8 @@ impl App {
             engine: Some(engine),
             page_context,
             window_context,
+            times: times::Times::new(),
+            minimized: false,
             active: 0,
             closed: Vec::new(),
             address: String::new(),
@@ -1190,7 +1197,11 @@ impl Browser {
     fn pump(&mut self) {
         for event in self.engine().pump() {
             match event {
-                Event::Redraw => {}
+                Event::Redraw => {
+                    if let Some(times) = &mut self.times {
+                        times.moved = true;
+                    }
+                }
                 Event::Changed => self.update_title(),
                 Event::Opened(view) if self.tabs.len() < MAX_TABS => {
                     self.add_tab(Tab::new(view, None), false);
@@ -1521,6 +1532,7 @@ impl Browser {
     }
 
     fn draw(&mut self) {
+        let began = Instant::now();
         if let Err(e) = self.window_context.make_current() {
             // The next redraw tries again; there is nowhere to show this.
             eprintln!("aegis: could not draw: {e:?}");
@@ -1667,9 +1679,13 @@ impl Browser {
         let _ = self.window_context.make_current();
         self.window_context.prepare_for_rendering();
         self.egui.paint(&self.window);
+        let drawn = Instant::now();
         // Nobody sees a minimized window, and NVIDIA's driver lets it wait. Films would lose pictures.
         if self.window.is_minimized() != Some(true) {
             self.window_context.present();
+        }
+        if let Some(times) = &mut self.times {
+            times.shown(began, drawn);
         }
 
         if self.over_page()

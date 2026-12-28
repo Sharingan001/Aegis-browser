@@ -40,7 +40,7 @@ use servo::{
     AuthenticationRequest, ClipboardAction, DeviceIntRect, DeviceIntSize, DevicePoint,
     EmbedderControl, EventLoopWaker, InputEvent, JSValue, JavaScriptEvaluationError, LoadStatus,
     MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, RenderingContext,
-    SoftwareRenderingContext, WebView,
+    SoftwareRenderingContext, WebView, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -104,6 +104,22 @@ const SCENARIOS: &[Scenario] = &[
     ("icons_take_the_pages_colors", icons_take_the_pages_colors),
     ("long_texts_end_with_dots", long_texts_end_with_dots),
     ("masks_cut_out_shapes", masks_cut_out_shapes),
+    (
+        "boxes_lie_as_in_other_browsers",
+        boxes_lie_as_in_other_browsers,
+    ),
+    ("shared_icons_are_drawn", shared_icons_are_drawn),
+    (
+        "styles_can_ask_what_is_inside",
+        styles_can_ask_what_is_inside,
+    ),
+    (
+        "letters_can_have_a_background",
+        letters_can_have_a_background,
+    ),
+    ("text_can_run_down", text_can_run_down),
+    ("scroll_bars_work", scroll_bars_work),
+    ("busy_pages_go_on_scrolling", busy_pages_go_on_scrolling),
     ("sound_and_video_play", sound_and_video_play),
     ("films_in_pieces_play", films_in_pieces_play),
     ("places_of_ads_are_hidden", places_of_ads_are_hidden),
@@ -1861,6 +1877,649 @@ fn masks_cut_out_shapes(dir: &Path) {
     assert_eq!(quarters(&mut b, 71), "rrrr");
 }
 
+/// Mistakes that put parts of real pages into the wrong place (patches 30 to 33 and 42, D-064).
+/// Edge puts every one of these boxes where it is expected here.
+fn boxes_lie_as_in_other_browsers(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>start</title><style>
+            body { margin: 0; font: 16px/24px Consolas }
+            #place { position: relative; width: 60px }
+            b { display: inline-block; vertical-align: top; width: 40px; height: 20px }
+            .column { display: flex; flex-direction: column }
+            p, input { margin: 0; border: 0; padding: 0; font: 16px/18px Consolas }
+            .row { display: flex; float: left }
+            </style><div id=place></div><script>
+            const three = '<b></b><wbr><b></b><wbr><b></b>';
+            // Where the boxes with the class x are: from the left, from the top, how wide and high.
+            const lie = html => {
+                place.innerHTML = html;
+                return [...place.querySelectorAll('.x')].map(e => {
+                    const r = e.getBoundingClientRect();
+                    return [r.x, r.y, r.width, r.height].map(Math.round).join(' ');
+                }).join(' | ');
+            };
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    for (name, html, expected) in [
+        // A row that is as wide as its content must not take more than there is.
+        (
+            "beside an empty one",
+            "<div class='row x' style='min-width: 100%'><div class=x>${three}</div><p></p></div>",
+            "0 0 60 72 | 0 0 60 72",
+        ),
+        (
+            "beside a narrow one",
+            "<div class='row x'><div class=x>${three}</div><p style='padding: 0 5px'></p></div>",
+            "0 0 60 72 | 0 0 50 72",
+        ),
+        (
+            "that does not shrink",
+            "<div class='row x'><div class=x style='flex: none'>${three}</div></div>",
+            "0 0 60 24 | 0 0 120 24",
+        ),
+        // What is wider than the place moves what follows below it, but not a box without one.
+        (
+            "after a wide float",
+            "<i class=x style='float: left; width: 80px; height: 40px'></i>
+             <a class=x style='position: absolute; width: 10px; height: 10px'></a>",
+            "0 0 80 40 | 80 0 10 10",
+        ),
+        // A list in a low panel gets the room that is left, and scrolls, as playlists of YouTube
+        // (patch 42).
+        (
+            "in a low panel",
+            "<div class='column x' style='max-height: 200px'><div class='column x' style='overflow: hidden'>
+                <p class=x style='flex: none; height: 20px'></p>
+                <div class=x style='overflow: auto'><i style='display: block; height: 500px'></i></div></div></div>",
+            "0 0 60 200 | 0 0 60 200 | 0 0 60 20 | 0 20 60 180",
+        ),
+    ] {
+        assert_eq!(b.js(&format!("lie(`{html}`)")), text(expected), "{name}");
+    }
+    // The words beside a high field are at its middle, whether there is something in it or not.
+    for field in ["value=a", "", "placeholder=a"] {
+        let off = b.js(&format!(
+            "lie(`<div style='width: 300px'><span class=x>a</span><input class=x {field}
+                style='height: 60px; width: 50px'></div>`);
+            var [word, field_] = [...place.querySelectorAll('.x')].map(e => e.getBoundingClientRect());
+            String(Math.abs((word.y + word.height / 2) - (field_.y + field_.height / 2)) <= 3)"
+        ));
+        assert_eq!(off, text("true"), "a field with '{field}'");
+    }
+    // An icon that was copied out of a template has the size of its place.
+    let icon = "var t = document.createElement('template');
+        t.innerHTML = `<svg viewBox='0 0 24 12'></svg>`;
+        place.innerHTML = `<span id=around style='display: block; width: 20px'></span>`;
+        around.append(t.content.cloneNode(true));
+        var r = around.firstChild.getBoundingClientRect();
+        `${r.width} ${r.height}`";
+    assert_eq!(b.js(icon), text("20 10"));
+}
+
+/// Icons that are drawn somewhere else in the page, as on Myntra and Microsoft (patches 33, 35
+/// and 36, D-064).
+fn shared_icons_are_drawn(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>start</title><style>
+            body { margin: 0; color: #f00; fill: #f00 }
+            svg { display: block; width: 40px; height: 40px; fill: currentcolor }
+            #place { height: 40px }
+            .part { fill: #00f }
+            </style><div id=place></div><div id=other></div><script>
+            const shape = 'd=\"M0 0h40v40H0z\"';
+            const show = inside => place.innerHTML = `<svg viewBox='0 0 40 40'>${inside}</svg>`;
+            const icon = inside => `<svg style='position: absolute; width: 0; height: 0'><defs>
+                <symbol id=icon viewBox='0 0 40 40'>${inside}</symbol></defs></svg>`;
+            const steps = {
+                older: () => { other.innerHTML = icon(`<path ${shape}/>`); show(`<use xlink:href='#icon'/>`) },
+                later: () => {
+                    other.innerHTML = '';
+                    show(`<use href='#icon'/>`);
+                    setTimeout(() => other.innerHTML = icon(`<path ${shape}/>`), 50);
+                },
+                nested: () => {
+                    other.innerHTML = icon(`<use href='#inner'/>`) + `<svg style='display: none'><g id=inner>
+                        <path ${shape}/></g></svg>`;
+                    show(`<use href='#icon'/>`);
+                },
+                classes: () => { other.innerHTML = icon(`<path class=part ${shape}/>`); show(`<use href='#icon'/>`) },
+                unsized: () => {
+                    other.innerHTML = icon(`<path d='M10 10h20v20H10z'/>`);
+                    place.innerHTML = `<svg><use href='#icon'/></svg>`;
+                },
+                resized: () => {
+                    other.innerHTML = icon(`<path d='M4 4h8v8H4z'/>`);
+                    place.innerHTML = `<svg><use href='#icon'/></svg>`;
+                    setTimeout(() => place.firstChild.style.cssText = 'width: 100px; height: 100px', 200);
+                },
+            };
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    for (step, expected) in [
+        ("older", "red"),
+        ("later", "red"),
+        ("nested", "red"),
+        ("classes", "blue"),
+        ("unsized", "red"),
+        ("resized", "red"),
+    ] {
+        b.js(&format!("place.innerHTML = ''; steps.{step}(); 0"));
+        b.wait(step, |b| b.color() == expected);
+    }
+    // Pages ask whether something is a script in a drawing. Without the name that was an error.
+    assert_eq!(
+        b.js("String(document.createElementNS('http://www.w3.org/2000/svg', 'script') instanceof SVGScriptElement)"),
+        text("true")
+    );
+}
+
+/// `:has()`: 17 of 27 sites style a box by what is in it or beside it (patch 34, D-064).
+fn styles_can_ask_what_is_inside(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>start</title><style>
+            .t { color: rgb(0, 0, 0) }
+            #in_:has(.x), #child:has(> b), #none:not(:has(i)), #next:has(+ .y), #later:has(~ .y),
+            #check:has(:checked), #attribute:has([data-open]), #empty:has(u:empty),
+            #first:has(> i:first-child) { color: rgb(1, 1, 1) }
+            #below:has(.x) .c { color: rgb(2, 2, 2) }
+            #before:has(.x) + .t { color: rgb(3, 3, 3) }
+            body:has(.dark) #theme { color: rgb(4, 4, 4) }
+            </style>
+            <div class=t id=in_><p><i></i></p></div><div class=t id=child><p><b></b></p></div>
+            <div class=t id=none><p></p></div><div class=t id=next></div><p></p>
+            <div class=t id=later></div><p></p><p></p>
+            <div class=t id=check><input type=checkbox></div><div class=t id=attribute><p></p></div>
+            <div class=t id=empty><u>a</u></div><div class=t id=first><b></b><i></i></div>
+            <div id=below><p></p><i class='t c'></i></div>
+            <div id=before><p></p></div><div class=t id=after></div><div class=t id=theme></div>
+            <script>
+            const $ = q => document.querySelector(q);
+            const add = (where, tag, name = '') => {
+                const e = document.createElement(tag); e.className = name; $(where).append(e);
+            };
+            const color = q => getComputedStyle($(q)).color.match(/\\d+/)[0];
+            const cases = {
+                in_: ['#in_', () => add('#in_ i', 'u', 'a x'), () => $('#in_ .x').remove()],
+                child: ['#child', () => add('#child', 'b'), () => $('#child > b').remove()],
+                none: ['#none', () => add('#none p', 'i'), () => $('#none i').remove()],
+                next: ['#next', () => $('#next + p').className = 'y', () => $('#next + p').className = ''],
+                later: ['#later', () => $('#later + p + p').className = 'y', () => $('#later + p + p').remove()],
+                check: ['#check', () => $('#check input').click(), () => $('#check input').checked = false],
+                attribute: ['#attribute', () => $('#attribute p').dataset.open = '', () => delete $('#attribute p').dataset.open],
+                empty: ['#empty', () => $('#empty u').textContent = '', () => $('#empty u').append('b')],
+                first: ['#first', () => $('#first b').remove(), () => $('#first').prepend(document.createElement('b'))],
+                below: ['#below .c', () => add('#below p', 'b', 'x'), () => $('#below .x').remove()],
+                before: ['#after', () => add('#before p', 'b', 'x'), () => $('#before .x').remove()],
+                theme: ['#theme', () => add('body', 'b', 'dark'), () => $('b.dark').remove()],
+            };
+            const colors = () => Object.values(cases).map(c => color(c[0])).join('');
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    let (off, on) = ("001000000000", "110111111234");
+    assert_eq!(b.js("colors()"), text(off));
+    // In between, the page is drawn, so that every change begins with finished styles.
+    for (step, expected) in [(1, on), (2, off)] {
+        b.js(&format!(
+            "Object.values(cases).forEach(c => c[{step}]()); 0"
+        ));
+        b.pixel();
+        assert_eq!(b.js("colors()"), text(expected), "step {step}");
+    }
+    // One after the other, asked for at once.
+    b.js("later.after(document.createElement('p'), document.createElement('p')); 0");
+    assert_eq!(
+        b.js("Object.values(cases).map(c => { c[1](); return color(c[0]) }).join('')"),
+        text(on)
+    );
+    assert_eq!(
+        b.js("`${CSS.supports('selector(:has(a))')} ${document.querySelectorAll('div:has(> .x, > .c)').length} ${in_.matches(':has(.x)')}`"),
+        text("true 1 true")
+    );
+}
+
+/// Letters that are cut out of a picture or of colors, as on Instagram (patch 37, D-064).
+fn letters_can_have_a_background(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>start</title><style>
+            body { margin: 0; font: 20px/40px Consolas }
+            #place { width: 110px }
+            .cut { background: linear-gradient(90deg, red 50%, blue 50%); background-clip: text;
+                color: transparent }
+            div, span, p { margin: 0 }
+            </style><div id=place></div><script>
+            // Every letter is a full block, 11 pixels wide.
+            const word = '\\u2588'.repeat(10);
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    // In the left and the right half of the letters, and above them.
+    let colors = |b: &mut Browser| -> [&'static str; 3] {
+        b.see(|at| {
+            [(25, 20), (85, 20), (25, 3)].map(|(x, y)| match at(x, y) {
+                [255, 255, 255, _] => "white",
+                [_, 128, _, _] => "green",
+                pixel => color(pixel),
+            })
+        })
+    };
+    for (name, html, expected) in [
+        (
+            "block",
+            "<p class=cut>${word}</p>",
+            ["red", "blue", "white"],
+        ),
+        (
+            "in a line",
+            "<span class=cut>${word}</span>",
+            ["red", "blue", "white"],
+        ),
+        (
+            "inside",
+            "<p class=cut><b>${word}</b></p>",
+            ["red", "blue", "white"],
+        ),
+        (
+            "one color",
+            "<p class=cut style='background: rgb(0 128 0); background-clip: text'>${word}</p>",
+            ["green", "green", "white"],
+        ),
+        (
+            "older name",
+            "<p class=cut style='-webkit-background-clip: text; -webkit-text-fill-color: transparent; color: #0f0'>${word}</p>",
+            ["red", "blue", "white"],
+        ),
+        // The letters are still drawn over it, and without the property it is a bar.
+        (
+            "with a color",
+            "<p class=cut style='color: rgb(0 128 0)'>${word}</p>",
+            ["green", "green", "white"],
+        ),
+        (
+            "without",
+            "<p class=cut style='background-clip: border-box'>${word}</p>",
+            ["red", "blue", "red"],
+        ),
+        (
+            "no letters",
+            "<p class=cut>&nbsp;</p>",
+            ["white", "white", "white"],
+        ),
+    ] {
+        b.js(&format!("place.innerHTML = `{html}`; 0"));
+        assert_eq!(colors(&mut b), expected, "{name}");
+    }
+}
+
+/// `writing-mode`, as at the side of Myntra and in Japanese (patch 38, D-065). Edge puts every
+/// one of these boxes where it is expected here.
+fn text_can_run_down(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>start</title><style>
+            body { margin: 0; font: 16px/24px Consolas; color: red }
+            #place { position: relative; width: 300px; display: flow-root }
+            .v { writing-mode: vertical-rl } .l { writing-mode: vertical-lr }
+            b { display: inline-block; inline-size: 40px; block-size: 20px; vertical-align: top }
+            p { margin: 0 }
+            .block { font: 20px/20px Consolas }
+            </style><div id=place></div><script>
+            const three = '<b class=x></b><b class=x></b><b class=x></b>';
+            const lie = html => {
+                place.innerHTML = html;
+                return [place, ...place.querySelectorAll('.x')].map(e => {
+                    const r = e.getBoundingClientRect();
+                    return [r.x, r.y, r.width, r.height].map(Math.round).join(' ');
+                }).join(' | ').replace('0 0 300 ', '');
+            };
+            // Every letter is a full block, 11 pixels wide and 20 high.
+            const word = n => '\\u2588'.repeat(n);
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    for (name, html, expected) in [
+        (
+            "lines go from the right",
+            "<div class='v x' style='height: 90px'>${three}</div>",
+            "90 | 0 0 48 90 | 28 0 20 40 | 28 40 20 40 | 4 0 20 40",
+        ),
+        (
+            "or from the left",
+            "<div class='l x' style='height: 90px'>${three}</div>",
+            "90 | 0 0 48 90 | 4 0 20 40 | 4 40 20 40 | 28 0 20 40",
+        ),
+        (
+            "with room and borders",
+            "<div class='v x' style='padding: 1px 2px 3px 4px; border: solid; border-width: 5px 6px 7px 8px;
+                margin: 9px 10px 11px 12px'><b class=x></b></div>",
+            "76 | 12 9 44 56 | 28 15 20 40",
+        ),
+        (
+            "in a line",
+            "<span class='v x'><b class=x></b></span>",
+            "47 | 0 0 24 40 | 4 0 20 40",
+        ),
+        (
+            "at the side",
+            "<div class='v x' style='position: absolute; right: 0; top: 0'><b class=x></b></div>
+             <p style='height: 60px'></p>",
+            "60 | 276 0 24 40 | 280 0 20 40",
+        ),
+        (
+            "in a row",
+            "<div style='display: flex'><div class='v x'><b></b></div><div class=x>b</div></div>",
+            "40 | 0 0 24 40 | 24 0 9 40",
+        ),
+        (
+            "in a column",
+            "<div style='display: flex; flex-direction: column; align-items: flex-start'>
+                <div class='v x'><b></b></div><div class=x>b</div></div>",
+            "64 | 0 0 24 40 | 0 40 9 24",
+        ),
+        (
+            "in a grid",
+            "<div style='display: grid; grid-template-columns: auto 1fr'><div class='v x'><b></b></div>
+                <div class=x>b</div></div>",
+            "40 | 0 0 24 40 | 24 0 276 40",
+        ),
+        (
+            "in a table",
+            "<table cellspacing=0 cellpadding=0><tr><td class='v x'><b></b><td class=x>b</table>",
+            "40 | 0 0 24 40 | 24 0 9 40",
+        ),
+        (
+            "and back",
+            "<div class='v x'><div class=x style='writing-mode: horizontal-tb; width: 80px'><b class=x></b></div></div>",
+            "24 | 0 0 80 24 | 0 0 80 24 | 0 0 40 20",
+        ),
+        (
+            "ending at the bottom",
+            "<div class='v x' style='height: 80px; text-align: end'><b class=x></b></div>",
+            "80 | 0 0 24 80 | 4 40 20 40",
+        ),
+    ] {
+        assert_eq!(b.js(&format!("lie(`{html}`)")), text(expected), "{name}");
+    }
+    // It follows a script.
+    b.js("lie(`<div id=box class=x><b class=x></b></div>`); box.style.writingMode = 'vertical-lr'; 0");
+    assert_eq!(
+        b.js("`${box.offsetWidth} ${box.offsetHeight} ${getComputedStyle(box).writingMode}`"),
+        text("24 40 vertical-lr")
+    );
+
+    // The letters are where the boxes are: which part of the page is red.
+    let ink = |b: &mut Browser| -> Option<[u32; 4]> {
+        b.see(|at| {
+            let red = |x, y| at(x, y)[1] < 128;
+            let columns = (0..300).filter(|&x| (0..200).any(|y| red(x, y)));
+            let rows = (0..200).filter(|&y| (0..300).any(|x| red(x, y)));
+            let (columns, rows) = (columns.collect::<Vec<_>>(), rows.collect::<Vec<_>>());
+            Some([
+                *columns.first()?,
+                *rows.first()?,
+                *columns.last()? + 1,
+                *rows.last()? + 1,
+            ])
+        })
+    };
+    for (name, html, expected) in [
+        (
+            "words lie on their side",
+            "<div class='v block'>${word(5)}</div>",
+            [0, 0, 20, 55],
+        ),
+        (
+            "two lines",
+            "<div class='v block' style='height: 60px'>${word(5)} ${word(2)}</div>",
+            [0, 0, 40, 55],
+        ),
+        (
+            "turned around",
+            "<div class='v block' style='height: 60px; width: 20px; transform: rotate(180deg)'>${word(5)}</div>",
+            [0, 5, 20, 60],
+        ),
+    ] {
+        b.js(&format!("place.innerHTML = `{html}`; 0"));
+        let found = ink(&mut b).expect(name);
+        // The letter is a little higher than its line.
+        let near = found.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3);
+        assert!(near, "{name}: {found:?}, not {expected:?}");
+    }
+}
+
+/// Bars at the edge of pages and of the lists in them (patch 39, D-066).
+fn scroll_bars_work(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>start</title><style>
+            body { margin: 0; height: 3000px }
+            #list { position: absolute; left: 100px; top: 100px; width: 200px; height: 300px; overflow: auto }
+            #list div { height: 1500px }
+            </style><div id=list><div></div></div><script>
+            var heard = '';
+            for (const name of ['mousedown', 'mouseup', 'click', 'pointerdown'])
+                addEventListener(name, () => heard += name + ' ');
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    // Where a bar is gray, from top to bottom: its two arrows and what is held.
+    let gray = |b: &mut Browser, x: u32| -> Vec<(u32, u32)> {
+        b.see(move |at| {
+            let mut found: Vec<(u32, u32)> = Vec::new();
+            for y in (0..600).filter(|&y| at(x, y)[0] < 200) {
+                match found.last_mut() {
+                    Some((_, end)) if *end + 1 >= y => *end = y,
+                    _ => found.push((y, y)),
+                }
+            }
+            found
+        })
+    };
+    let thumb = |b: &mut Browser, x: u32| -> (u32, u32) {
+        let mut parts = gray(b, x);
+        parts.sort_by_key(|(from, to)| from.abs_diff(*to));
+        parts.pop().expect("a bar")
+    };
+    let near = |a: (u32, u32), b: (u32, u32)| a.0.abs_diff(b.0) <= 1 && a.1.abs_diff(b.1) <= 1;
+    // The list shows a fifth of what is in it, and so does its bar between the two buttons.
+    let (page_at, list_at) = (794, 294);
+    assert!(
+        near(thumb(&mut b, list_at), (114, 167)),
+        "{:?}",
+        gray(&mut b, list_at)
+    );
+    assert!(
+        near(thumb(&mut b, page_at), (14, 127)),
+        "{:?}",
+        gray(&mut b, page_at)
+    );
+    assert_eq!(gray(&mut b, list_at).len(), 3);
+
+    // It moves with the content.
+    b.js("list.scrollTop = 1200; scrollTo(0, 1200); 0");
+    assert!(
+        near(thumb(&mut b, page_at), (243, 357)),
+        "{:?}",
+        gray(&mut b, page_at)
+    );
+    b.js("scrollTo(0, 0); 0");
+    assert!(
+        near(thumb(&mut b, list_at), (332, 385)),
+        "{:?}",
+        gray(&mut b, list_at)
+    );
+    b.js("list.scrollTop = 0; 0");
+
+    // The buttons at its ends, and the place between.
+    let offsets = |b: &mut Browser| b.js("`${Math.round(list.scrollTop)} ${scrollY}`");
+    b.click(294., 393.);
+    assert_eq!(offsets(&mut b), text("100 0"));
+    b.click(294., 106.);
+    assert_eq!(offsets(&mut b), text("0 0"));
+    b.click(294., 300.);
+    assert_eq!(offsets(&mut b), text("270 0"));
+    b.click(794., 594.);
+    assert_eq!(offsets(&mut b), text("270 100"));
+    b.click(794., 6.);
+    assert_eq!(offsets(&mut b), text("270 0"));
+    b.js("list.scrollTop = 0; 0");
+
+    // It can be held and moved, also when the mouse leaves it.
+    let press = |b: &mut Browser, action, x, y| {
+        let at = DevicePoint::new(x, y);
+        let event = MouseButtonEvent::new(action, MouseButton::Primary, at.into());
+        b.tab.notify_input_event(InputEvent::MouseButton(event));
+    };
+    let go = |b: &mut Browser, x, y| {
+        let at = DevicePoint::new(x, y);
+        b.tab
+            .notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(at.into())));
+    };
+    go(&mut b, 294., 130.);
+    press(&mut b, MouseButtonAction::Down, 294., 130.);
+    go(&mut b, 400., 239.);
+    b.wait("the list to follow", |b| offsets(b) == text("601 0"));
+    press(&mut b, MouseButtonAction::Up, 400., 239.);
+    go(&mut b, 400., 140.);
+    b.settle();
+    assert_eq!(offsets(&mut b), text("601 0"));
+    // A button that is held down goes on until it is let go.
+    b.js("list.scrollTop = 0; 0");
+    press(&mut b, MouseButtonAction::Down, 294., 393.);
+    b.wait("the list to go on", |b| {
+        b.js("String(list.scrollTop >= 500)") == text("true")
+    });
+    press(&mut b, MouseButtonAction::Up, 294., 393.);
+    let end = offsets(&mut b);
+    b.settle();
+    assert_eq!(offsets(&mut b), end);
+    // Beside the thumb it stops when the thumb has come to the mouse.
+    b.js("list.scrollTop = 0; 0");
+    press(&mut b, MouseButtonAction::Down, 294., 250.);
+    b.settle();
+    let (from, to) = thumb(&mut b, list_at);
+    assert!(from <= 250 && to >= 250, "{from} to {to}");
+    press(&mut b, MouseButtonAction::Up, 294., 250.);
+    // The page hears nothing of all this, and of a click beside a bar what it always heard.
+    assert_eq!(b.js("heard"), text(""));
+    b.click(280., 200.);
+    assert_eq!(b.js("heard"), text("pointerdown mousedown mouseup click "));
+
+    // Not where the page wants none, where nothing can scroll, or where only a script may.
+    b.js("scrollTo(0, 0); 0");
+    for style in [
+        "scrollbar-width: none",
+        "overflow: hidden",
+        "height: 1600px",
+    ] {
+        b.js(&format!(
+            "list.style.cssText = '{style}'; list.scrollTop = 0; 0"
+        ));
+        assert_eq!(gray(&mut b, list_at), [], "{style}");
+        b.click(294., 393.);
+        assert_eq!(b.js("String(list.scrollTop)"), text("0"), "{style}");
+    }
+    // In the colors that the page asks for, and below what the page puts over the list.
+    b.js("list.style.cssText = 'scrollbar-color: red blue'; list.scrollTop = 0; 0");
+    let seen = b.see(|at| (color(at(294, 130)), color(at(294, 250))));
+    assert_eq!(seen, ("red", "blue"));
+    b.js("document.body.insertAdjacentHTML('beforeend', `<div style='position: absolute; left: 280px;
+        top: 200px; width: 100px; height: 100px; background: rgb(0 128 0)'></div>`); 0");
+    assert_eq!(b.see(|at| at(294, 250)), [0, 128, 0, 255]);
+}
+
+/// A page that is busy with its scripts goes on scrolling (patch 41, D-067), and one that wants
+/// the wheel for itself still gets it.
+fn busy_pages_go_on_scrolling(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>start</title><style>
+            body { margin: 0; height: 9000px; background: linear-gradient(red 300px, blue 300px) }
+            </style><script>
+            var heard = 0, keeps = false;
+            addEventListener('wheel', e => { heard++; if (keeps) e.preventDefault() }, { passive: false });
+            const work = ms => { const end = performance.now() + ms; while (performance.now() < end); };
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    let turn = |b: &mut Browser, y| {
+        let delta = WheelDelta {
+            x: 0.0,
+            y,
+            z: 0.0,
+            mode: WheelMode::DeltaPixel,
+        };
+        let at = DevicePoint::new(400.0, 300.0);
+        let event = WheelEvent::new(delta, at.into(), Default::default());
+        b.tab.notify_input_event(InputEvent::Wheel(event));
+    };
+    assert_eq!(b.color(), "red");
+    turn(&mut b, -10.0);
+    b.wait("the page to scroll", |b| {
+        b.js("String(scrollY)") == text("10")
+    });
+    // Its scripts work for five seconds. The page scrolls long before they have ended.
+    b.tab
+        .evaluate_javascript("setTimeout(() => work(5000), 0); 0", |_| {});
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(300) {
+        b.turn();
+    }
+    turn(&mut b, -400.0);
+    b.wait("the busy page to scroll", |b| b.color_now() == "blue");
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(3), "only after {took:?}");
+    b.wait("the page to hear of it", |b| {
+        b.js("`${scrollY} ${heard}`") == text("410 2")
+    });
+
+    // The next turn of the wheel asks the page again, and it can keep it.
+    b.js("keeps = true; 0");
+    b.settle();
+    for _ in 0..3 {
+        turn(&mut b, -100.0);
+    }
+    // Turns that wait together arrive as one.
+    b.wait("the page to hear the wheel", |b| {
+        b.js("String(heard > 2)") == text("true")
+    });
+    b.settle();
+    assert_eq!(b.js("String(scrollY)"), text("410"));
+}
 /// Long texts end with "…" where they are cut, as on GitHub, or after some lines, as on Reddit
 /// (patches 26 and 27, D-061).
 fn long_texts_end_with_dots(dir: &Path) {

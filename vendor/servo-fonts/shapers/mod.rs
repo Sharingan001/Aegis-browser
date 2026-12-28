@@ -153,6 +153,10 @@ pub(crate) fn compute_used_font_features(
     // for a given script. See § 7.1 Default features for a description of these.
     add_feature(LIGA, 1);
     add_feature(CLIG, 1);
+    // Aegis patch 38.
+    if options.flags.contains(ShapingFlags::UPRIGHT_FLAG) {
+        add_feature(Tag::new(b"vert"), 1);
+    }
 
     // Step 7. If the font is defined via an @font-face rule, the font features implied
     // by the font-feature-settings descriptor in the @font-face rule are applied.

@@ -443,6 +443,8 @@ bitflags! {
         const RTL_FLAG = 1 << 4;
         /// Set if word-break is set to keep-all.
         const KEEP_ALL_FLAG = 1 << 5;
+        /// The letters stand upright in vertical text (Aegis patch 38).
+        const UPRIGHT_FLAG = 1 << 6;
     }
 }
 

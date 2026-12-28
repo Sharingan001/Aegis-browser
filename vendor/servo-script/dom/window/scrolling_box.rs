@@ -19,6 +19,7 @@ use webrender_api::units::{LayoutSize, LayoutVector2D};
 use crate::dom::bindings::codegen::Bindings::ElementBinding::ScrollLogicalPosition;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::types::{Document, Element};
+use crate::scroll_bar::ScrollBar;
 
 pub(crate) struct ScrollingBox {
     target: ScrollingBoxSource,
@@ -204,6 +205,29 @@ impl ScrollingBox {
             ScrollingBoxAxis::X => self.content_size(cx).width > self.size(cx).width,
             ScrollingBoxAxis::Y => self.content_size(cx).height > self.size(cx).height,
         }
+    }
+
+    /// Aegis patch 39: the bar in one direction, if there is one.
+    pub(crate) fn scroll_bar(&self, cx: &mut JSContext, down: bool) -> Option<ScrollBar> {
+        let (size, content) = (self.size(cx), self.content_size(cx));
+        let scrolled = |overflow, size: f32, content: f32| match overflow {
+            Overflow::Auto | Overflow::Scroll => content - size,
+            _ => 0.0,
+        };
+        let right = scrolled(self.overflow.x, size.width, content.width);
+        let below = scrolled(self.overflow.y, size.height, content.height);
+        let flipped = if self.writing_mode.is_horizontal() == down {
+            self.writing_mode.is_block_flipped()
+        } else {
+            self.writing_mode.is_inline_flipped()
+        };
+        let (view, scrolled, other) = if down {
+            (size.height, below, right)
+        } else {
+            (size.width, right, below)
+        };
+        let least = if flipped { -scrolled } else { 0.0 };
+        ScrollBar::new(view, least, least + scrolled, other >= 1.0)
     }
 
     /// <https://drafts.csswg.org/cssom-view/#determine-the-scroll-into-view-position>

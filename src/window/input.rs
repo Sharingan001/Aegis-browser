@@ -112,9 +112,23 @@ impl Browser {
     pub(super) fn on_event(&mut self, event: WindowEvent) {
         match &event {
             WindowEvent::RedrawRequested => return self.draw(),
-            WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
-                self.window_context.resize(*size);
-                self.window.request_redraw();
+            WindowEvent::Resized(size) => {
+                // The page of a minimized window rests, like one in another tab.
+                let minimized = self.window.is_minimized() == Some(true);
+                if minimized != self.minimized {
+                    self.minimized = minimized;
+                    if let Some(tab) = self.tab() {
+                        if minimized {
+                            tab.view.hide();
+                        } else {
+                            tab.view.show();
+                        }
+                    }
+                }
+                if !minimized {
+                    self.window_context.resize(*size);
+                    self.window.request_redraw();
+                }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 for tab in &self.tabs {
@@ -149,6 +163,14 @@ impl Browser {
                 if self.over_page() {
                     let at = self.point_in_page();
                     self.send(InputEvent::MouseMove(MouseMoveEvent::new(at.into())));
+                    // The page draws what changes in it, and Aegis has nothing new to show.
+                    let busy = self.egui.egui_ctx.egui_is_using_pointer() || self.tooltip.is_some();
+                    if was_over && !busy {
+                        let waiting = &mut self.egui.egui_winit.egui_input_mut().events;
+                        waiting.pop_if(|e| matches!(e, egui::Event::PointerMoved(_)));
+                        let _ = self.egui.on_window_event(&self.window, &event);
+                        return;
+                    }
                 } else if was_over {
                     self.wheel = (0.0, 0.0);
                     self.tooltip = None;

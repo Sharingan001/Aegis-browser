@@ -79,6 +79,7 @@ windows = { version = "=0.101.0", features = [
 windows-core = "=0.101.0"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Security_Cryptography",
     "Win32_Security_Isolation",
     "Win32_Storage_FileSystem",
@@ -122,6 +123,7 @@ ipc-channel = { path = "vendor/ipc-channel" }
 servo-layout = { path = "vendor/servo-layout" }
 # Tells the browser where a redirect leads, so that Link Guard can stop it (D-035).
 servo-net = { path = "vendor/servo-net" }
+servo-paint = { path = "vendor/servo-paint" }
 # Offers pages only the fonts that every Windows has (D-055).
 servo-fonts = { path = "vendor/servo-fonts" }
 # Tells pages that they can bring films in pieces. The rest of it is in servo-script (D-058).

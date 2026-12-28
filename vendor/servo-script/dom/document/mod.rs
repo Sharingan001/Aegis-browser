@@ -19,6 +19,7 @@ pub(crate) mod favicon;
 pub(crate) mod focus;
 mod iframe_collection;
 mod interactive_element_command;
+mod scroll_bar_mouse;
 mod tree_ordered_index_map;
 pub(crate) mod visibilitystateentry;
 pub(crate) mod websocket;

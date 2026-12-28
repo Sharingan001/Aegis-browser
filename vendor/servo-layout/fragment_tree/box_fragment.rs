@@ -305,7 +305,12 @@ impl BoxFragment {
         //
         // This applies even if there is no baseline set, so we unconditionally set the value here
         // and ignore anything that is set via [`Self::with_baselines`].
-        if style.establishes_scroll_container(self.base.flags) {
+        //
+        // Aegis patch 31: not for `<input>`, which scrolls only by its own hidden styles. Other
+        // browsers put its text in one line with the text beside it.
+        if style.establishes_scroll_container(self.base.flags) &&
+            !self.base.flags.contains(FragmentFlags::IS_INPUT_ELEMENT)
+        {
             let content_rect_size =
                 LogicalVec2::from_physical_size(&self.content_rect().size, writing_mode);
             let padding = LogicalSides::from_physical(&self.sides.padding, writing_mode);

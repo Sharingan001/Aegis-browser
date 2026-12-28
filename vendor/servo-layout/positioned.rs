@@ -769,7 +769,7 @@ impl IndependentFormattingContext {
         let get_inline_content_size = || {
             let constraint_space =
                 ConstraintSpace::new(tentative_block_size, &style, preferred_aspect_ratio);
-            self.inline_content_sizes(layout_context, &constraint_space)
+            self.inline_content_sizes(layout_context, &constraint_space, &containing_block.into())
                 .sizes
         };
         let inline_size = inline_axis_solver.computed_sizes.resolve(
@@ -786,7 +786,6 @@ impl IndependentFormattingContext {
             size: ContainingBlockSize::new(inline_size, tentative_block_size),
             style: &style,
         };
-        // TODO: https://drafts.csswg.org/css-writing-modes/#orthogonal-flows
 
         let mut positioning_context = PositioningContext::default();
         let lazy_block_size = LazySize::new(

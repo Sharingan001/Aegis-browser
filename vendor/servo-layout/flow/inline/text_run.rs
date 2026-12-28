@@ -36,6 +36,7 @@ use unicode_script::Script;
 use super::{InlineFormattingContextLayout, SharedInlineStyles};
 use crate::ArcRefCell;
 use crate::context::LayoutContext;
+use crate::display_list::turned_text::stands_upright;
 use crate::dom::WeakLayoutBox;
 use crate::flow::inline::shaping_queue::{ShapingQueueEntry, breaks_for_break_spaces};
 use crate::flow::inline::text_transform::OffsetMap;
@@ -116,6 +117,8 @@ pub(crate) struct FontInfo {
     ///
     /// Any alternate names are already resolved at this point.
     pub alternates: ResolvedFontVariantAlternates,
+    /// Whether these letters stand upright in vertical text (Aegis patch 38).
+    pub is_upright: bool,
 }
 
 impl FontInfo {
@@ -135,6 +138,7 @@ impl FontInfo {
             feature_settings: FontFeatureSettings::normal(),
             position: FontVariantPosition::Normal,
             alternates: Default::default(),
+            is_upright: false,
         }
     }
 }
@@ -145,6 +149,10 @@ impl From<&FontAndScriptInfo> for ShapingOptions {
         let mut flags = ShapingFlags::empty();
         if info.font_info.bidi_level.is_rtl() {
             flags.insert(ShapingFlags::RTL_FLAG);
+        }
+        // Aegis patch 38: brackets and dots have other shapes there.
+        if info.font_info.is_upright {
+            flags.insert(ShapingFlags::UPRIGHT_FLAG);
         }
 
         // From https://www.w3.org/TR/css-text-3/#cursive-script:
@@ -235,7 +243,12 @@ impl TextRunSegment {
         new_font: &Option<FontRef>,
         new_script: Script,
         new_bidi_level: Level,
+        new_is_upright: bool,
     ) -> bool {
+        // Aegis patch 38. Spaces have no font of their own.
+        if new_font.is_some() && self.info.font_info.is_upright != new_is_upright {
+            return false;
+        }
         if self.info.font_info.bidi_level != new_bidi_level {
             return false;
         }
@@ -555,6 +568,7 @@ impl TextRun {
 
         let mut current: Option<TextRunSegment> = None;
         let mut results = Vec::new();
+        let is_text_vertical = parent_style.writing_mode.is_text_vertical();
         let finish_current_segment =
             |current: &mut Option<TextRunSegment>, results: &mut Vec<TextRunItem>| {
                 if let Some(current) = current.take() {
@@ -629,9 +643,11 @@ impl TextRun {
                 )
             };
 
+            let is_upright = is_text_vertical && stands_upright(character);
+
             // If the existing segment is compatible with the character, just merge the character into it.
             if let Some(current) = current.as_mut() &&
-                current.is_compatible(&font, script, bidi_level)
+                current.is_compatible(&font, script, bidi_level, is_upright)
             {
                 current.update(
                     next_byte_index,
@@ -669,6 +685,7 @@ impl TextRun {
                     feature_settings: feature_settings.clone(),
                     alternates,
                     position,
+                    is_upright,
                 }),
             };
 

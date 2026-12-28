@@ -56,9 +56,25 @@ pub(super) struct BackgroundPainter<'a> {
     pub style: &'a ComputedValues,
     pub positioning_area_override: Option<units::LayoutRect>,
     pub painting_area_override: Option<units::LayoutRect>,
+    /// Aegis patch 37: whether to paint the layers with `background-clip: text`, or the others.
+    pub in_text: bool,
 }
 
 impl<'a> BackgroundPainter<'a> {
+    /// Aegis patch 37: whether this layer is one of those to paint now. The background of a whole
+    /// page, or of a column of a table, has no letters of its own.
+    pub(super) fn paints(&self, layer_index: usize) -> bool {
+        self.painting_area_override.is_some() ||
+            self.positioning_area_override.is_some() ||
+            self.in_text == self.is_in_text(layer_index)
+    }
+
+    /// Aegis patch 37.
+    pub(super) fn is_in_text(&self, layer_index: usize) -> bool {
+        let background = self.style.get_background();
+        *get_cyclic(&background.background_clip.0, layer_index) == Clip::Text
+    }
+
     /// Get the painting area for this background, which is the actual rectangle in the
     /// current coordinate system that the background will be painted.
     pub(super) fn painting_area(
@@ -118,7 +134,8 @@ impl<'a> BackgroundPainter<'a> {
             Clip::BorderBox => {
                 fragment_builder.border_edge_clip(builder, state, force_clip_creation)
             },
-            Clip::BorderArea | Clip::Text => unreachable!("Should be disabled behind a pref"),
+            Clip::Text => None,
+            Clip::BorderArea => unreachable!("Should be disabled behind a pref"),
         }
     }
 

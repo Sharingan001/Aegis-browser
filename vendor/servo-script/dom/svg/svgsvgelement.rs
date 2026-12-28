@@ -24,10 +24,12 @@ use style::properties::{
 use style::servo_arc::Arc as ServoArc;
 use style::str::char_is_whitespace;
 use style::stylesheets::Origin;
-use style::values::computed::{Display, SVGPaint};
+use style::values::computed::{Display, SVGPaint, Size};
+use style::values::generics::color::GenericColor;
 use style::values::generics::svg::SVGPaintKind;
 use style::values::specified::LengthPercentage;
 use style_traits::{ParsingMode, ToCss};
+use stylo_atoms::Atom;
 use uuid::Uuid;
 use webrender_api::units::DeviceIntSize;
 use xml5ever::serialize::TraversalScope;
@@ -71,10 +73,14 @@ const PAGE_STYLES: [(&str, LonghandId, Option<&str>); 15] = [
 
 /// Aegis patch 24: a style of the page as the library that draws SVG can read it, so without
 /// `currentColor`, variables, or kinds of colors that it does not know.
-fn page_style(style: &ComputedValues, id: LonghandId) -> String {
+///
+/// Aegis patch 35: a part from another place of the page takes `currentColor` from where it is
+/// used, so there it stays (`is_shared`).
+fn page_style(style: &ComputedValues, id: LonghandId, is_shared: bool) -> String {
     let current = style.get_inherited_text().color;
     let color = |color: AbsoluteColor| color.into_srgb_legacy().to_css_string();
     let paint = |paint: &SVGPaint| match &paint.kind {
+        SVGPaintKind::Color(GenericColor::CurrentColor) if is_shared => "currentColor".to_owned(),
         SVGPaintKind::Color(paint) => color(paint.resolve_to_absolute(&current)),
         SVGPaintKind::PaintServer(url) => url
             .url()
@@ -89,6 +95,18 @@ fn page_style(style: &ComputedValues, id: LonghandId) -> String {
         LonghandId::Display if style.get_box().display != Display::None => "inline".to_owned(),
         _ => style.computed_value_to_string(PropertyDeclarationId::Longhand(id)),
     }
+}
+
+/// Aegis patch 35: width and height that the page gives a drawing, where they are plain lengths.
+///
+/// shortcut: with a border box they include the padding, and a size in percent does not count.
+/// Take the size from the layout when a site needs it.
+fn page_size(style: &ComputedValues) -> [Option<f32>; 2] {
+    let position = style.get_position();
+    [&position.width, &position.height].map(|size| match size {
+        Size::LengthPercentage(size) => size.0.to_length().map(|size| size.px()),
+        _ => None,
+    })
 }
 
 /// Aegis patch 24: the styles of all parts of a drawing, in the order of the tree. What the page
@@ -116,6 +134,9 @@ pub(crate) struct SVGSVGElement {
     #[no_trace]
     #[ignore_malloc_size_of = "Shared with the parts of the drawing"]
     drawn_styles: AtomicRefCell<PartStyles>,
+    /// Aegis patch 35: the ids that this drawing refers to and that the page does not have yet.
+    #[no_trace]
+    missing_parts: AtomicRefCell<Vec<Atom>>,
 }
 
 impl SVGSVGElement {
@@ -132,6 +153,7 @@ impl SVGSVGElement {
             next_picture: Default::default(),
             picture_size: Default::default(),
             drawn_styles: Default::default(),
+            missing_parts: Default::default(),
         }
     }
 
@@ -163,7 +185,7 @@ impl SVGSVGElement {
 
     /// Aegis patch 24: this was a part of `serialize_and_cache_subtree`.
     fn serialize_subtree(&self, cx: &mut js::context::JSContext) -> Result<ServoUrl, ()> {
-        let styles = self.part_styles(cx.no_gc());
+        let styles = Self::part_styles(self.upcast(), cx.no_gc());
         *self.drawn_styles.borrow_mut() = styles.clone();
 
         let document_fragment = self.owner_document().CreateDocumentFragment(cx);
@@ -183,8 +205,9 @@ impl SVGSVGElement {
             return Err(());
         }
 
-        self.write_page_styles(cx, &cloned_node, &styles);
-        self.process_use_elements(cx, &cloned_node);
+        self.write_page_styles(cx, self.upcast(), &cloned_node, &styles);
+        self.write_page_size(cx, &cloned_node, &styles);
+        self.add_shared_parts(cx, &cloned_node);
 
         let xml_source: String = cloned_node
             .xml_serialize(TraversalScope::IncludeNode)
@@ -202,9 +225,8 @@ impl SVGSVGElement {
     }
 
     /// Aegis patch 24.
-    fn part_styles(&self, no_gc: &NoGC) -> PartStyles {
-        self.upcast::<Node>()
-            .traverse_preorder_unrooted(no_gc, ShadowIncluding::No)
+    fn part_styles(root: &Node, no_gc: &NoGC) -> PartStyles {
+        root.traverse_preorder_unrooted(no_gc, ShadowIncluding::No)
             .filter_map(|node| node.downcast::<Element>().map(Element::style_without_reflow))
             .collect()
     }
@@ -212,20 +234,29 @@ impl SVGSVGElement {
     /// Aegis patch 24: the library that draws the picture knows only what is in the drawing. This
     /// writes into the copy of it what its parts get from the page. A part that only inherits gets
     /// nothing, so that a `<style>` in the drawing, which only that library reads, still counts.
-    fn write_page_styles(&self, cx: &mut JSContext, copy: &Node, styles: &PartStyles) {
+    ///
+    /// Aegis patch 35: `original` is this drawing, or a part from another one.
+    fn write_page_styles(
+        &self,
+        cx: &mut JSContext,
+        original: &Node,
+        copy: &Node,
+        styles: &PartStyles,
+    ) {
+        let is_shared = original != self.upcast::<Node>();
         let lock = self.owner_document().style_shared_author_lock().clone();
         let elements = |root: &Node| {
             root.traverse_preorder(ShadowIncluding::No)
                 .filter_map(DomRoot::downcast::<Element>)
         };
-        let parts = elements(self.upcast()).zip(elements(copy)).zip(styles);
+        let parts = elements(original).zip(elements(copy)).zip(styles);
         for ((part, copy), style) in parts {
             let Some(style) = style else { continue };
-            let is_root = &*part == self.upcast::<Element>();
+            let is_root = part.upcast::<Node>() == original;
             let parent = part
                 .upcast::<Node>()
                 .GetParentElement()
-                .filter(|_| !is_root)
+                .filter(|_| !is_root || is_shared)
                 .and_then(|parent| parent.style_without_reflow());
             let mut more_style = String::new();
             for (name, id, usual) in PAGE_STYLES {
@@ -240,12 +271,12 @@ impl SVGSVGElement {
                         .contains(PropertyDeclarationId::Longhand(id))
                 });
                 let is_own = in_style || part.has_attribute(&name);
-                let value = page_style(style, id);
+                let value = page_style(style, id, is_shared);
                 let is_usual = match usual {
                     Some(usual) => value == usual,
                     None => parent
                         .as_ref()
-                        .is_some_and(|parent| value == page_style(parent, id)),
+                        .is_some_and(|parent| value == page_style(parent, id, is_shared)),
                 };
                 // An address in the drawing is already written as the library needs it.
                 if (is_usual && !is_own) || (is_own && value.starts_with("url(")) {
@@ -271,6 +302,26 @@ impl SVGSVGElement {
         }
     }
 
+    /// Aegis patch 35: a drawing without a `viewBox` is as large as its box. The library takes
+    /// 100 pixels, and a shared part, which fills the drawing, was then too large.
+    fn write_page_size(&self, cx: &mut JSContext, copy: &Node, styles: &PartStyles) {
+        let (Some(copy), Some(Some(style)), None) = (
+            copy.downcast::<Element>(),
+            styles.first(),
+            self.viewbox_ratio.get(),
+        ) else {
+            return;
+        };
+        for (name, size) in [local_name!("width"), local_name!("height")]
+            .into_iter()
+            .zip(page_size(style))
+        {
+            if let Some(size) = size.filter(|size| *size > 0.0) {
+                copy.set_attribute(cx, &name, AttrValue::String(size.to_string()));
+            }
+        }
+    }
+
     /// Aegis patch 24: whether the page now gives this drawing other styles than its picture has.
     pub(crate) fn is_restyled(&self, no_gc: &NoGC) -> bool {
         if self.cached_serialized_data_url.borrow().is_none() ||
@@ -278,20 +329,34 @@ impl SVGSVGElement {
         {
             return false;
         }
-        let styles = self.part_styles(no_gc);
+        let styles = Self::part_styles(self.upcast(), no_gc);
         // The page does not show it now.
         if styles.first().is_none_or(Option::is_none) {
             return false;
         }
+        // Aegis patch 35.
+        let document = self.owner_document();
+        if self
+            .missing_parts
+            .borrow()
+            .iter()
+            .any(|id| document.get_element_by_id(no_gc, id).is_some())
+        {
+            return true;
+        }
         let is_restyled = {
             let drawn = self.drawn_styles.borrow();
+            let size = |styles: &PartStyles| styles.first()?.as_deref().map(page_size);
             drawn.len() != styles.len() ||
+                (self.viewbox_ratio.get().is_none() && size(&drawn) != size(&styles)) ||
                 drawn.iter().zip(&styles).any(|styles| match styles {
                     (Some(old), Some(new)) => {
                         !ServoArc::ptr_eq(old, new) &&
                             PAGE_STYLES
                                 .iter()
-                                .any(|(_, id, _)| page_style(old, *id) != page_style(new, *id))
+                                .any(|(_, id, _)| {
+                                    page_style(old, *id, false) != page_style(new, *id, false)
+                                })
                     },
                     (old, new) => old.is_some() != new.is_some(),
                 })
@@ -361,59 +426,61 @@ impl SVGSVGElement {
             .is_some_and(|(next, _)| *next == id)
     }
 
-    fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
-        for node in root_node.traverse_preorder(ShadowIncluding::No) {
-            if let Some(element) = node.downcast::<Element>() &&
-                element.local_name() == &local_name!("use")
-            {
-                self.process_single_use_element(cx, element, root_node)
+    /// Aegis patch 35: adds the parts that a `<use>` takes from another place of the page to the
+    /// copy of the drawing. Before, only a direct `href` counted, not the older `xlink:href`, nor
+    /// a part that uses a further one, or that comes into the page later.
+    ///
+    /// shortcut: a part in another file (`icons.svg#name`) stays empty, and a later change of a
+    /// shared part does not show. Load the file, or watch the part, when a site needs it.
+    fn add_shared_parts(&self, cx: &mut JSContext, copy: &Node) {
+        let references = |root: &Node| -> Vec<String> {
+            root.traverse_preorder(ShadowIncluding::No)
+                .filter_map(DomRoot::downcast::<Element>)
+                .filter(|element| element.local_name() == &local_name!("use"))
+                .filter_map(|element| {
+                    let href = |namespace| {
+                        element.with_attribute(&namespace, &local_name!("href"), |attr| {
+                            attr.value().to_string()
+                        })
+                    };
+                    href(ns!()).or_else(|| href(ns!(xlink)))
+                })
+                .collect()
+        };
+        let document = self.owner_document();
+        let mut missing = Vec::new();
+        let mut waiting = references(copy);
+        let mut known = Vec::new();
+        while let Some(reference) = waiting.pop() {
+            let Some(id) = reference.strip_prefix('#').map(Atom::from) else {
+                continue;
+            };
+            if known.contains(&id) {
+                continue;
             }
+            known.push(id.clone());
+            let Some(part) = document.get_element_by_id(cx.no_gc(), &id) else {
+                missing.push(id);
+                continue;
+            };
+            let part = part.upcast::<Node>();
+            let is_in = |test: &dyn Fn(&Node) -> bool| {
+                part.inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
+                    .any(|ancestor| test(&ancestor))
+            };
+            // Only parts of drawings, and not those that are in the copy already.
+            if !is_in(&|node| node.is::<SVGSVGElement>()) || is_in(&|node| node == self.upcast()) {
+                continue;
+            }
+            let part_copy =
+                Node::clone(cx, part, None, CloneChildrenFlag::CloneChildren, None);
+            let styles = Self::part_styles(part, cx.no_gc());
+            self.write_page_styles(cx, part, &part_copy, &styles);
+            waiting.extend(references(&part_copy));
+            let _ = copy.AppendChild(cx, &part_copy);
         }
+        *self.missing_parts.borrow_mut() = missing;
     }
-
-    fn process_single_use_element(
-        &self,
-        cx: &mut JSContext,
-        use_element: &Element,
-        root_node: &Node,
-    ) {
-        let href = use_element.get_string_attribute(&local_name!("href"));
-        let Some(id_string) = href.str().strip_prefix("#").map(DOMString::from) else {
-            return;
-        };
-
-        let document = self.upcast::<Node>().owner_doc();
-        let Some(referenced_element) = document.GetElementById(cx, id_string) else {
-            return;
-        };
-        let referenced_node = referenced_element.upcast::<Node>();
-
-        // Don't use this node if it doesn't have an `<svg>` ancestor.
-        if !referenced_node
-            .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
-            .any(|ancestor| ancestor.is::<SVGSVGElement>())
-        {
-            return;
-        };
-
-        // Don't use this node if it already exists within the same `<svg>` element.
-        if referenced_node
-            .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
-            .any(|ancestor| *ancestor == self.upcast())
-        {
-            return;
-        };
-
-        let cloned_node = Node::clone(
-            cx,
-            referenced_node,
-            None,
-            CloneChildrenFlag::CloneChildren,
-            None,
-        );
-        let _ = root_node.AppendChild(cx, &cloned_node);
-    }
-
     /// Aegis patch 20. Without a kept picture there is nothing to renew.
     pub(crate) fn contents_changed(&self, no_gc: &NoGC) {
         if self.cached_serialized_data_url.borrow().is_some() {
@@ -516,6 +583,16 @@ impl VirtualMethods for SVGSVGElement {
             .unwrap()
             .attribute_mutated(cx, attr, mutation);
 
+        // Aegis patch 33: here and not where the value is read, because a copy of a drawing gets
+        // values that are read already. It was drawn 300 to 150.
+        if attr.local_name() == &local_name!("viewBox") {
+            let value = mutation
+                .new_value(attr)
+                .map(|value| DOMString::from(&**value));
+            self.viewbox_ratio
+                .set(self.ratio_from_view_box(value.as_ref()));
+        }
+
         self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
     }
 
@@ -553,14 +630,6 @@ impl VirtualMethods for SVGSVGElement {
                     style::values::specified::AllowQuirks::Always,
                 );
                 AttrValue::LengthPercentage(value.to_string(), val.ok())
-            },
-
-            local_name!("viewBox") => {
-                let viewbox_ratio = self.ratio_from_view_box(Some(&value));
-                self.viewbox_ratio.set(viewbox_ratio);
-                self.super_type()
-                    .unwrap()
-                    .parse_plain_attribute(name, value)
             },
             _ => self
                 .super_type()

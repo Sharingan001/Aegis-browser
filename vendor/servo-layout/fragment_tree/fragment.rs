@@ -138,6 +138,8 @@ pub(crate) struct TextFragment {
     /// Whether or not this [`TextFragment`] is an empty fragment added for the
     /// benefit of placing a text cursor on an otherwise empty editable line.
     pub is_empty_for_text_cursor: bool,
+    /// Whether its letters stand upright in vertical text (Aegis patch 38).
+    pub is_upright: bool,
 }
 
 #[derive(MallocSizeOf)]
@@ -547,8 +549,16 @@ impl TextFragment {
         &self,
         point_in_fragment: Point2D<Au, CSSPixel>,
     ) -> Option<Utf32CodeUnits> {
+        // Aegis patch 38: both were counted down the page.
+        let point_in_fragment = self.along_the_line(point_in_fragment);
+        let rect = self.base.rect();
+        let (line_size, line_end) = if self.writing_mode().is_horizontal() {
+            (rect.height(), rect.max_y())
+        } else {
+            (rect.width(), rect.width())
+        };
         // If the click was far enough above the top of the fragment, then pick the first index.
-        let max_vertical_offset = self.base.rect().height().scale_by(0.25);
+        let max_vertical_offset = line_size.scale_by(0.25);
         if point_in_fragment.y < -max_vertical_offset {
             return Some(self.character_range_in_dom_node.start);
         }
@@ -558,7 +568,7 @@ impl TextFragment {
         //
         // TODO: It would be nice to just return the last offset here, but <textarea>
         // does not currently make a fragment for all selection indices.
-        if point_in_fragment.y > self.base.rect().max_y() + max_vertical_offset {
+        if point_in_fragment.y > line_end + max_vertical_offset {
             return None;
         }
 

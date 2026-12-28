@@ -61,6 +61,8 @@ use crate::display_list::background::BackgroundPainter;
 use crate::display_list::conversions::FilterToWebRender;
 pub(crate) use crate::display_list::conversions::ToWebRender;
 use crate::display_list::paint_traversal::{PaintTraversal, PaintTraversalHandler, TraversalState};
+use crate::display_list::scroll_bars::ScrollBars;
+use crate::display_list::turned_text::{TurnedText, in_turned_frame, shadow_in_turned_frame};
 use crate::fragment_tree::{
     BackgroundMode, BaseFragment, BoxFragment, BoxFragmentWithStyle,
     CumulativeContentRectCalculation, Fragment, FragmentFlags, FragmentStatus, FragmentTree,
@@ -81,7 +83,10 @@ mod mask;
 mod paint_timing_handler;
 mod paint_traversal;
 mod painted_region;
+mod scroll_bars;
 mod stacking_context;
+mod text_background;
+pub(crate) mod turned_text;
 
 pub(crate) use hit_test::{ClosestFragmentSearch, HitTest};
 pub(crate) use mask::MaskStore;
@@ -158,6 +163,9 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// Glyphs of the text fragment being built, reused across fragments to avoid
     /// an allocation per fragment.
     glyph_buffer: Vec<GlyphInstance>,
+
+    /// The vertical text that is being drawn (Aegis patch 38).
+    turned: Option<TurnedText>,
 
     /// The masks of boxes (Aegis patch 28).
     masks: &'a mut MaskStore,
@@ -271,6 +279,7 @@ impl DisplayListBuilder<'_> {
             shell_background_color,
             frame_focused,
             glyph_buffer: Vec::new(),
+            turned: None,
             masks,
             device,
         };
@@ -341,9 +350,12 @@ impl DisplayListBuilder<'_> {
         let mut mapping = Vec::with_capacity(scroll_tree.nodes.len());
 
         mapping.push(SpatialId::root_reference_frame(self.pipeline_id()));
-        mapping.push(SpatialId::root_scroll_node(self.pipeline_id()));
 
-        for node in scroll_tree.nodes.iter().skip(2) {
+        // Aegis patch 40: the page scrolls in a scroll frame of its own, and not in the one that
+        // WebRender makes for every pipeline. WebRender keeps what it has painted only of frames
+        // like this one. With the other one it painted the whole window anew in every picture
+        // while a page scrolled.
+        for node in scroll_tree.nodes.iter().skip(1) {
             let parent_scroll_node_id = node
                 .parent
                 .expect("Should have already added root reference frame");
@@ -618,7 +630,11 @@ impl DisplayListBuilder<'_> {
         // for fragments that paint their entire border rectangle.
         wr::CommonItemProperties {
             clip_rect,
-            spatial_id: self.spatial_id(state.spatial_id),
+            // Aegis patch 38.
+            spatial_id: match &self.turned {
+                Some(turned) => turned.frame,
+                None => self.spatial_id(state.spatial_id),
+            },
             clip_chain_id: self.clip_chain_id(state.clip_id),
             flags: style.webrender_primitive_flags(),
         }
@@ -1158,8 +1174,14 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             style: &source_style,
             painting_area_override: Some(painting_area),
             positioning_area_override: None,
+            in_text: false,
         };
         fragment_builder.build_background_image(self, state, &painter);
+    }
+
+    /// Aegis patch 39.
+    fn visit_scroll_bars(&mut self, bars: &ScrollBars) {
+        self.build_scroll_bars(bars);
     }
 
     fn visit_box_for_outline(&mut self, state: &TraversalState, fragment: &Arc<BoxFragment>) {
@@ -1229,9 +1251,35 @@ impl Fragment {
         state: &TraversalState,
         line_box_rect: &PhysicalRect<Au>,
     ) {
+        let rect = fragment.base.rect().translate(state.origin.to_vector());
+        // Aegis patch 38.
+        let mode = fragment.style().writing_mode;
+        if mode.is_horizontal() {
+            Self::build_display_list_for_text_at(fragment, builder, state, line_box_rect, rect);
+            return;
+        }
+        let parent = builder.spatial_id(state.spatial_id);
+        let frame = builder.push_turned_frame(parent, &rect, mode, LayoutVector2D::zero());
+        builder.turned = Some(TurnedText { frame, text: rect });
+        Self::build_display_list_for_text_at(
+            fragment,
+            builder,
+            state,
+            &in_turned_frame(line_box_rect, &rect, mode),
+            in_turned_frame(&rect, &rect, mode),
+        );
+        builder.turned = None;
+    }
+
+    fn build_display_list_for_text_at(
+        fragment: &TextFragment,
+        builder: &mut DisplayListBuilder,
+        state: &TraversalState,
+        line_box_rect: &PhysicalRect<Au>,
+        rect: PhysicalRect<Au>,
+    ) {
         // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
         // shadows, underline, overline, text, text-emphasis, and then line-through.
-        let rect = fragment.base.rect().translate(state.origin.to_vector());
         let mut baseline_origin = rect.origin;
         baseline_origin.y += fragment.font_metrics.ascent;
 
@@ -1253,8 +1301,18 @@ impl Fragment {
         // contain the inked portion of the glyphs. We assume that the descent and
         // ascent are big enough and then just expand the advance-based boundaries by
         // twice the size of the biggest advance in the advance dimention.
-        let glyph_bounds = rect.inflate(largest_advance * 2, Au::zero()).to_webrender();
+        let mut glyph_bounds = rect.inflate(largest_advance * 2, Au::zero()).to_webrender();
+        // Aegis patch 38: letters that stand upright are not in the turned frame.
+        let turned = builder.turned;
+        if fragment.is_upright &&
+            let Some(TurnedText { text, .. }) = builder.turned.take()
+        {
+            builder.collect_upright_glyphs(fragment, &text);
+            glyph_bounds = text.inflate(largest_advance, largest_advance).to_webrender();
+        }
         let common = builder.common_properties(state, glyph_bounds, &parent_style);
+        let is_lying = builder.turned.is_some();
+        builder.turned = turned;
 
         // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
         // back).
@@ -1266,7 +1324,14 @@ impl Fragment {
                     clip_chain_id: common.clip_chain_id,
                 },
                 wr::Shadow {
-                    offset: LayoutVector2D::new(shadow.horizontal.px(), shadow.vertical.px()),
+                    offset: if is_lying {
+                        shadow_in_turned_frame(
+                            LayoutVector2D::new(shadow.horizontal.px(), shadow.vertical.px()),
+                            parent_style.writing_mode,
+                        )
+                    } else {
+                        LayoutVector2D::new(shadow.horizontal.px(), shadow.vertical.px())
+                    },
                     color: rgba(parent_style.resolve_color(&shadow.color)),
                     blur_radius: shadow.blur.px(),
                 },
@@ -1274,7 +1339,7 @@ impl Fragment {
             );
         }
 
-        Self::build_display_list_for_text_selection(fragment, builder, state, line_box_rect);
+        Self::build_display_list_for_text_selection(fragment, builder, state, line_box_rect, rect);
 
         for decoration in [
             TextDecorationLine::UNDERLINE,
@@ -1530,13 +1595,13 @@ impl Fragment {
         );
     }
 
-    // TODO: This caret/text selection implementation currently does not account for vertical text
-    // and RTL text properly.
+    // TODO: This caret/text selection implementation currently does not account for RTL text properly.
     fn build_display_list_for_text_selection(
         fragment: &TextFragment,
         builder: &mut DisplayListBuilder<'_>,
         state: &TraversalState,
         line_box_rect: &PhysicalRect<Au>,
+        rect: PhysicalRect<Au>,
     ) {
         let run_data = &fragment.run_data;
         let Some(selection) = *run_data.selection.borrow() else {
@@ -1606,9 +1671,7 @@ impl Fragment {
         let start_x = start_advance.unwrap_or(current_advance);
         let end_x = end_advance.unwrap_or(current_advance);
 
-        let fragment_rect = fragment.base.rect();
-        let fragment_origin =
-            (state.origin + fragment_rect.origin.to_vector()) + Vector2D::new(start_x, Au::zero());
+        let fragment_origin = rect.origin + Vector2D::new(start_x, Au::zero());
 
         let parent_style = fragment.style();
         if !selection_character_range.is_empty() {
@@ -1882,7 +1945,7 @@ impl<'a> BuilderForBoxFragment<'a> {
     ) {
         let b = painter.style.get_background();
         let background_color = painter.style.resolve_color(&b.background_color);
-        if background_color.alpha > 0.0 {
+        if background_color.alpha > 0.0 && painter.paints(b.background_image.0.len() - 1) {
             // https://drafts.csswg.org/css-backgrounds/#background-color
             // “The background color is clipped according to the background-clip
             //  value associated with the bottom-most background image layer.”
@@ -1971,6 +2034,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                             .translate(self.containing_block_origin.to_vector())
                             .to_webrender(),
                     ),
+                    in_text: false,
                 };
                 self.build_background_for_painter(builder, state, &painter);
             }
@@ -1980,8 +2044,19 @@ impl<'a> BuilderForBoxFragment<'a> {
             style: self.fragment.style(),
             painting_area_override: None,
             positioning_area_override: None,
+            in_text: false,
         };
         self.build_background_for_painter(builder, state, &painter);
+
+        // Aegis patch 37.
+        let layers = painter.style.get_background().background_image.0.len();
+        if (0..layers).any(|index| painter.is_in_text(index)) {
+            let painter = BackgroundPainter {
+                in_text: true,
+                ..painter
+            };
+            self.build_background_in_text(builder, state, &painter);
+        }
     }
 
     fn build_background_image(
@@ -2030,6 +2105,9 @@ impl<'a> BuilderForBoxFragment<'a> {
         let node = self.fragment.base.tag.map(|tag| tag.node);
         // Reverse because the property is top layer first, we want to paint bottom layer first.
         for (index, image) in b.background_image.0.iter().enumerate().rev() {
+            if !painter.paints(index) {
+                continue;
+            }
             let Ok(resolved_image) = builder.image_resolver.resolve_image(node, image) else {
                 continue;
             };
