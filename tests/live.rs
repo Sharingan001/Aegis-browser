@@ -2597,6 +2597,25 @@ fn text_can_run_down(dir: &Path) {
                 <div class=x>b</div></div>",
             "40 | 0 0 24 40 | 24 0 276 40",
         ),
+        // The row asks how wide they are before it has a size. The page stopped there (patch 53).
+        (
+            "in a row as wide as its content",
+            "<div style='float: left'><div class=x style='display: flex'>
+                <div class='v x'>${word(5)}</div><div class=x>b</div></div></div>",
+            "44 | 0 0 33 44 | 0 0 24 44 | 24 0 9 44",
+        ),
+        (
+            "in such a row with lines",
+            "<div style='float: left'><div class=x style='display: flex; flex-wrap: wrap'>
+                <div class='v x' style='padding: 3px'><b></b></div><div class=x>b</div></div></div>",
+            "46 | 0 0 39 46 | 0 0 30 46 | 30 0 9 46",
+        ),
+        (
+            "in such a row in a table",
+            "<table cellspacing=0 cellpadding=0><tr><td class=x><div style='display: flex'>
+                <div class='v x'><b></b></div></div><td class=x>b</table>",
+            "40 | 0 0 24 40 | 0 0 24 40 | 24 0 9 40",
+        ),
         (
             "in a table",
             "<table cellspacing=0 cellpadding=0><tr><td class='v x'><b></b><td class=x>b</table>",

@@ -2430,6 +2430,21 @@ impl FlexItemBox {
                 } else {
                     content_sizes
                 }
+            } else if flex_axis == FlexAxis::Row {
+                // Aegis patch 53: the lines of this item run across the row, so its main size is
+                // their height. This is also asked for before the row has a size, and there is no
+                // `FlexContext` then. Servo stopped the page here.
+                let block_size = content_box_sizes.block.resolve_extrinsic(
+                    Size::FitContent,
+                    Au::zero(),
+                    containing_block.block_stretch_size(pbm_auto_is_zero.cross),
+                );
+                let constraint_space = ConstraintSpace::new(block_size, style, None);
+                flex_item
+                    .inline_content_sizes(layout_context, &constraint_space, containing_block)
+                    .sizes
+                    .max_content
+                    .into()
             } else {
                 self.layout_for_block_content_size(
                     flex_context_getter(),
@@ -2730,43 +2745,18 @@ impl FlexItemBox {
         automatic_inline_size: Size<Au>,
         intrinsic_sizing_mode: IntrinsicSizingMode,
     ) -> Au {
-        // Aegis patch 38: its main size is the height of its lines in a row, and their length in
-        // a column. The sizes that the page gives count in the axes of the container.
-        let containing_block = flex_context.containing_block;
+        // Aegis patch 38: its main size is the length of its lines. This is for columns only: the
+        // main size of an item in a row is found in `to_flex_item`.
         if self
             .independent_formatting_context
-            .is_turned(containing_block.style.writing_mode)
+            .is_turned(flex_context.containing_block.style.writing_mode)
         {
-            let style = self.independent_formatting_context.style();
-            let is_row = flex_context.config.flex_axis == FlexAxis::Row;
-            let (sizes, cross_pbm) = if is_row {
-                (&content_box_sizes.inline, pbm_auto_is_zero.cross)
-            } else {
-                (&content_box_sizes.block, pbm_auto_is_zero.main)
-            };
-            let block_size = content_box_sizes.block.resolve_extrinsic(
-                Size::FitContent,
-                Au::zero(),
-                containing_block.block_stretch_size(cross_pbm),
-            );
-            let content_size = || {
-                if is_row {
-                    let space = ConstraintSpace::new(block_size, style, None);
-                    self.independent_formatting_context
-                        .inline_content_sizes(
-                            flex_context.layout_context,
-                            &space,
-                            &containing_block.into(),
-                        )
-                        .sizes
-                } else {
-                    self.inline_content_sizes(flex_context, SizeConstraint::default(), None)
-                }
-            };
+            let content_size =
+                || self.inline_content_sizes(flex_context, SizeConstraint::default(), None);
             return match intrinsic_sizing_mode {
                 IntrinsicSizingMode::Size => content_size().max_content,
                 IntrinsicSizingMode::Contribution => {
-                    sizes.resolve(
+                    content_box_sizes.block.resolve(
                         LogicalAxis::Block,
                         Size::FitContent,
                         Au::zero,
