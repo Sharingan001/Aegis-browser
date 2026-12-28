@@ -174,20 +174,30 @@ fn main() {
     }
     assert_eq!(listed, used.len(), "a package is missing");
 
+    // What Cargo takes from vendor/ and not from crates.io, without what is our own.
+    let mut changed: Vec<_> = packages
+        .iter()
+        .filter(|p| p["source"].is_null())
+        .map(|p| text(p, "name"))
+        .filter(|name| !name.starts_with("aegis"))
+        .collect();
+    changed.sort();
+    let (count, changed) = (changed.len(), changed.join(", "));
+
     let line = "=".repeat(80);
     println!(
         "Aegis and the software inside it
 
 Aegis is under the Mozilla Public License 2.0. Its source, with the changed copies of
-ten libraries (folder vendor/), is at https://github.com/Sharingan001/Aegis-browser
+{count} libraries (folder vendor/), is at https://github.com/Sharingan001/Aegis-browser
 
 Aegis is not made or endorsed by Mozilla, the Servo project or the Tor Project.
 
 The source of each package below is at the address given with it, and at
 https://crates.io/crates/NAME/VERSION. SpiderMonkey, Mozilla's JavaScript engine, is in
 mozjs_sys. ANGLE by the ANGLE Project Authors, which draws (libEGL.dll and libGLESv2.dll),
-is in mozangle. Only adblock, derive_more, ipc-channel, servo-fonts, servo-layout, servo-net,
-servo-script, servo-script-bindings, stylo and surfman are changed.
+is in mozangle. Only these are changed:
+{changed}.
 
 The ad blocker uses the lists EasyList and EasyPrivacy by the EasyList authors
 (https://easylist.to/), unchanged, under the Creative Commons Attribution-ShareAlike 3.0
