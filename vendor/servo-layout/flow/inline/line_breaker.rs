@@ -35,6 +35,13 @@ impl LineBreaker {
         }
     }
 
+    /// Aegis patch 54: the breaks between the text that was asked for last and `start`. No text is
+    /// there, only what the engine puts between texts, such as the marks of a direction.
+    pub(crate) fn linebreaks_before(&self, start: Utf8CodeUnits) -> &[Utf8CodeUnits] {
+        let left = &self.linebreaks[self.current_linebreak_offset..];
+        &left[..left.partition_point(|linebreak| *linebreak < start)]
+    }
+
     pub(crate) fn advance_to_linebreaks_in_range(
         &mut self,
         text_range: Range<Utf8CodeUnits>,
@@ -89,6 +96,21 @@ mod test {
         linebreaker.linebreaks_in_range_after_current_offset(
             Utf8CodeUnits(range.start)..Utf8CodeUnits(range.end),
         )
+    }
+
+    #[test]
+    fn test_linebreaks_before_marks() {
+        // Each word is in a list item, so the marks of its direction are around it. The break is
+        // before the mark, and the text begins after it.
+        let text = "\u{2066}ab\u{2069} \u{2066}cd\u{2069}";
+        let mut linebreaker = LineBreaker::new(text, LineBreakOptions::default());
+        let at = |index: usize| Utf8CodeUnits(index as u32);
+        let (space, second) = (text.find(' ').unwrap(), text.find("cd").unwrap());
+        assert!(linebreaker.linebreaks_before(at(3)).is_empty());
+        linebreaker.advance_to_linebreaks_in_range(at(3)..at(5));
+        assert!(linebreaker.linebreaks_before(at(space)).is_empty());
+        linebreaker.advance_to_linebreaks_in_range(at(space)..at(space + 1));
+        assert_eq!(linebreaker.linebreaks_before(at(second)), [at(space + 1)]);
     }
 
     #[test]

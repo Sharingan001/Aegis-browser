@@ -1204,6 +1204,8 @@ impl InlineFormattingContextLayout<'_> {
         // when a soft wrap opportunity is defined by the boundary between two elements, the
         // `white-space` used is that of their nearest common ancestor.
         if inline_box_state.base.has_content.get() {
+            // Aegis patch 55: what is in a box is also in the box around it.
+            self.current_inline_container_state().has_content.set(true);
             self.propagate_current_nesting_level_white_space_style();
         }
 
@@ -3187,8 +3189,13 @@ struct ContentSizesComputation<'layout_data> {
     /// Stack of ending padding, margin, and border to add to the length
     /// when an inline box finishes.
     ending_inline_pbm_stack: Vec<Au>,
-    /// Stack of [`TextWrapMode`] of ongoing inline boxes.
-    text_wrap_mode_stack: Vec<TextWrapMode>,
+    /// Stack of [`TextWrapMode`] of ongoing inline boxes, and whether they had any content yet.
+    text_wrap_mode_stack: Vec<(TextWrapMode, bool)>,
+    /// Aegis patch 55: whether lines may break between the last content and what follows. As in
+    /// [`InlineFormattingContextLayout::text_wrap_mode`], the nearest box around both decides.
+    text_wrap_mode: TextWrapMode,
+    /// Aegis patch 55: as [`InlineFormattingContextLayout::have_deferred_soft_wrap_opportunity`].
+    have_deferred_soft_wrap_opportunity: bool,
     /// Whether the inline content size depends on block constraints.
     depends_on_block_constraints: bool,
 }
@@ -3244,18 +3251,23 @@ impl<'layout_data> ContentSizesComputation<'layout_data> {
                 self.ending_inline_pbm_stack.push(pbm.inline_end);
 
                 self.text_wrap_mode_stack
-                    .push(layout_style.style().slow_clone_text_wrap_mode());
+                    .push((layout_style.style().slow_clone_text_wrap_mode(), false));
             },
             InlineItem::EndInlineBox(..) => {
                 let length = self.ending_inline_pbm_stack.pop().unwrap_or_else(Au::zero);
                 self.commit_pending_opening_pbm_for_inline_boxes();
                 self.add_inline_size(length);
-                self.text_wrap_mode_stack.pop();
+                if let Some((_, true)) = self.text_wrap_mode_stack.pop() {
+                    self.propagate_text_wrap_mode();
+                }
             },
             InlineItem::TextRun(text_run) => {
                 let text_run = &*text_run.borrow();
                 let parent_style = text_run.inline_styles().style.borrow();
+                let mut follows_atomic = !text_run.items.is_empty() &&
+                    mem::take(&mut self.have_deferred_soft_wrap_opportunity);
                 for item in text_run.items.iter() {
+                    let follows_atomic = mem::take(&mut follows_atomic);
                     match item {
                         TextRunItem::LineBreak { .. } => {
                             // If this run is a forced line break, we *must* break the line
@@ -3268,14 +3280,13 @@ impl<'layout_data> ContentSizesComputation<'layout_data> {
                             *break_at_start,
                         ),
                         TextRunItem::TextSegment(segment) => {
-                            self.process_text_segment(&parent_style, segment)
+                            self.process_text_segment(&parent_style, segment, follows_atomic)
                         },
                     }
                 }
             },
             InlineItem::Atomic(atomic, offset_in_text, _level) => {
-                let can_wrap = self.text_wrap_mode() == &TextWrapMode::Wrap;
-                if can_wrap &&
+                if self.text_wrap_mode == TextWrapMode::Wrap &&
                     self.had_content_yet_for_min_content &&
                     !inline_formatting_context
                         .previous_character_prevents_soft_wrap_opportunity(*offset_in_text)
@@ -3287,13 +3298,9 @@ impl<'layout_data> ContentSizesComputation<'layout_data> {
                 self.commit_pending_whitespace();
                 let outer = self.outer_inline_content_sizes_of_float_or_atomic(&atomic.borrow());
                 self.current_line += outer;
-
-                if can_wrap &&
-                    !inline_formatting_context
-                        .next_character_prevents_soft_wrap_opportunity(*offset_in_text)
-                {
-                    self.line_break_opportunity();
-                }
+                self.propagate_text_wrap_mode();
+                self.have_deferred_soft_wrap_opportunity = !inline_formatting_context
+                    .next_character_prevents_soft_wrap_opportunity(*offset_in_text);
             },
             InlineItem::OutOfFlowFloatBox(float_box) => {
                 let float_box = float_box.borrow();
@@ -3332,13 +3339,12 @@ impl<'layout_data> ContentSizesComputation<'layout_data> {
         &mut self,
         parent_style: &AtomicRef<'_, ServoArc<ComputedValues>>,
         segment: &TextRunSegment,
+        follows_atomic: bool,
     ) {
-        let style_text = parent_style.get_inherited_text();
-        let can_wrap = style_text.text_wrap_mode == TextWrapMode::Wrap;
-
         // TODO: This should take account whether or not the first and last character prevent
         // linebreaks after atomics as in layout.
-        let break_at_start = segment.break_at_start && self.had_content_yet_for_min_content;
+        let break_at_start =
+            follows_atomic || (segment.break_at_start && self.had_content_yet_for_min_content);
 
         // From <https://drafts.csswg.org/css-text-3/#white-space-phase-2>:
         // > If white-space is set to pre-wrap, the UA must (unconditionally) hang
@@ -3360,9 +3366,10 @@ impl<'layout_data> ContentSizesComputation<'layout_data> {
         for (run_index, run) in segment.runs.iter().enumerate() {
             // Break before each unbreakable run in this TextRun, except the first unless the
             // linebreaker was set to break before the first run.
-            if can_wrap && (run_index != 0 || break_at_start) {
+            if self.text_wrap_mode == TextWrapMode::Wrap && (run_index != 0 || break_at_start) {
                 self.line_break_opportunity();
             }
+            self.propagate_text_wrap_mode();
 
             let advance = run.total_advance();
             let removable_advance = run.removable_advance();
@@ -3396,9 +3403,10 @@ impl<'layout_data> ContentSizesComputation<'layout_data> {
         break_at_start: bool,
     ) {
         let can_wrap = parent_style.get_inherited_text().text_wrap_mode == TextWrapMode::Wrap;
-        if break_at_start && can_wrap {
+        if break_at_start && self.text_wrap_mode == TextWrapMode::Wrap {
             self.line_break_opportunity();
         }
+        self.propagate_text_wrap_mode();
 
         self.commit_pending_opening_pbm_for_inline_boxes();
 
@@ -3508,10 +3516,15 @@ impl<'layout_data> ContentSizesComputation<'layout_data> {
         self.paragraph.union_assign(&end_floats);
     }
 
-    fn text_wrap_mode(&self) -> &TextWrapMode {
-        self.text_wrap_mode_stack
-            .last()
-            .unwrap_or_else(|| self.constraint_space.style.get_text_wrap_mode())
+    /// Aegis patch 55: called after each content, and at the end of each box that had some.
+    fn propagate_text_wrap_mode(&mut self) {
+        self.text_wrap_mode = match self.text_wrap_mode_stack.last_mut() {
+            Some((text_wrap_mode, had_content)) => {
+                *had_content = true;
+                *text_wrap_mode
+            },
+            None => *self.constraint_space.style.get_text_wrap_mode(),
+        };
     }
 
     /// Compute the [`ContentSizes`] of the given [`InlineFormattingContext`].
@@ -3533,6 +3546,8 @@ impl<'layout_data> ContentSizesComputation<'layout_data> {
             had_content_yet_for_max_content: false,
             ending_inline_pbm_stack: Vec::new(),
             text_wrap_mode_stack: Vec::new(),
+            text_wrap_mode: *constraint_space.style.get_text_wrap_mode(),
+            have_deferred_soft_wrap_opportunity: false,
             depends_on_block_constraints: false,
         }
         .traverse(inline_formatting_context)

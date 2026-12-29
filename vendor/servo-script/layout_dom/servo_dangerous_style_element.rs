@@ -668,6 +668,8 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
             let old_text = old.get_inherited_text().clone();
             let new_text = new.get_inherited_text().clone();
             if old_text.white_space_collapse != new_text.white_space_collapse ||
+                // Aegis patch 55: where lines may break is found together with the text.
+                old_text.text_wrap_mode != new_text.text_wrap_mode ||
                 old_text.text_transform != new_text.text_transform ||
                 old_text.word_break != new_text.word_break ||
                 old_text.overflow_wrap != new_text.overflow_wrap ||

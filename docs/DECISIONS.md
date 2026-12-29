@@ -1926,4 +1926,32 @@ without columns, as before, and 2.7 to 3.7 ms with them. `tests/smooth.ps1` keep
 - The lines between columns do not move when the box is scrolled. The shadow and the picture behind a box start again in each part.
 - `orphans` and `widows` cannot be set, and `column-height` and `column-wrap` are missing. Pages are told so.
 - Older: after some changes by a script, a box in the cell of a table that the page did not write itself has no place until the next full layout. Seen on pages made by chance only.
-- Older: one table at the end of long Wikipedia pages gets twice as wide as the window, so the page can be scrolled sideways.
+- Older: one table at the end of long Wikipedia pages gets twice as wide as the window, so the page can be scrolled sideways. Repaired in D-071.
+
+## D-071 - 2026-12-29 - Rows of links end at the edge
+
+**Decision (owner):** repair the table at the end of long Wikipedia pages, with a test. It was 2,385 pixels wide in a window of 1,200, so the page could be scrolled sideways. In other articles such
+rows ran out of their table and were cut off, up to 4,274 pixels to the right.
+
+The table holds long lists of links in one row, and no line may break inside a link. Two faults came together. Both are in Servo 0.9.0:
+
+- **Patch 54** (`vendor/servo-layout`): the engine puts invisible marks for the direction of the text around every list item, `<bdi>` and `dir=`. The place where a line may break lies between such a
+  mark and the space before it. The engine only looked inside the texts, so it lost this place, and the whole list stayed in one line. Text from right to left had the same fault.
+- **Patch 55** (`vendor/servo-layout`, `vendor/servo-script`): to find how narrow a row can get, the engine asked only the link whether a line may break before it. The standard says that the nearest
+  box around both sides decides. The layout did that already, and the measuring now follows the same rule, also beside pictures. A space belongs to the box that it is in, so
+  `<a>label </a><a>value</a>` with `nowrap` stays together, as in Edge. When a script switches `nowrap`, the text is prepared again.
+
+**Alternative:** no marks for a list item in a row. Then `<bdi>` and `dir=` would still have the fault, and text in two directions could get into the wrong order.
+
+**Tests:** `boxes_lie_as_in_other_browsers` compares nine rows with the sizes from Edge (seven of them were wrong before), and switches `nowrap` by script. `test_linebreaks_before_marks` is a unit test
+of patch 54.
+
+By hand, against Edge: of 2,700 rows made by chance, 2,097 had another size before and 919 have one now; all 1,178 repaired ones were wrong before, and none got worse. Of the 919, 850 have a box with
+padding (last limit), and most of the others differ by one pixel. With pictures, `normal` and `break-all` in the rows, 795 of 2,268 were repaired and one got another wrong width. After 2,100 changes by script,
+the page is the same as a fresh one. The first version failed that in 5 cases, which is why the switch of `nowrap` is in patch 55. On Wikipedia, three articles are now exactly as wide as the window.
+
+**Limits, all older:**
+
+- `normal` inside of `nowrap`: the last line of such a box can stay too long. `<wbr>` inside of `nowrap` does not break the line, as it does in Edge.
+- Between a picture and a space in a `nowrap` box before it, a line can break where Edge does not.
+- A box that has padding and begins with a space: its padding goes to the next line together with its text. In Edge, it can stay behind.

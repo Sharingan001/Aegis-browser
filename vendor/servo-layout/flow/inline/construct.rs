@@ -13,6 +13,7 @@ use icu_properties::props::BidiClass;
 use layout_api::LayoutNode;
 use servo_base::text::{AssumeUnder4GB, RangeAny, Utf8CodeUnits, Utf32CodeUnits};
 use style::computed_values::direction::T as Direction;
+use style::computed_values::text_wrap_mode::T as TextWrapMode;
 use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
 use style::dom::NodeInfo;
 use style::selector_parser::PseudoElement;
@@ -69,6 +70,9 @@ pub(crate) struct InlineFormattingContextBuilder {
     /// > within the same inline formatting context—is collapsed to have zero advance width.
     /// > (It is invisible, but retains its soft wrap opportunity, if any.)
     last_inline_box_ended_with_collapsible_white_space: bool,
+
+    /// Whether that whitespace is in a box in which lines may not break (Aegis patch 55).
+    last_white_space_is_nowrap: bool,
 
     /// Whether or not the current state of the inline formatting context is on a word boundary
     /// for the purposes of `text-transform: capitalize`.
@@ -414,6 +418,18 @@ impl InlineFormattingContextBuilder {
         info: &NodeAndStyleInfo<'dom>,
         selection: Option<RangeAny<Utf32CodeUnits>>,
     ) {
+        // Aegis patch 55: a space after the one of a box in which lines may not break is collapsed,
+        // "but retains its soft wrap opportunity".
+        if self.last_inline_box_ended_with_collapsible_white_space &&
+            self.last_white_space_is_nowrap &&
+            *info.style.get_text_wrap_mode() == TextWrapMode::Wrap &&
+            *info.style.get_white_space_collapse() == WhiteSpaceCollapse::Collapse &&
+            text.starts_with(Self::is_document_white_space)
+        {
+            self.push_soft_wrap_opportunity();
+            self.last_white_space_is_nowrap = false;
+        }
+
         let mut offset_map = self.offset_map.borrow_mut();
         let original_size_before = offset_map.total_original_size();
 
@@ -470,6 +486,8 @@ impl InlineFormattingContextBuilder {
             self.on_word_boundary = last_character.is_whitespace();
             self.last_inline_box_ended_with_collapsible_white_space =
                 self.on_word_boundary && white_space_collapse != &WhiteSpaceCollapse::Preserve;
+            self.last_white_space_is_nowrap =
+                *info.style.get_text_wrap_mode() == TextWrapMode::Nowrap;
         }
 
         // TODO: ensure layout doesn’t handle more than 4 GiB at a time?

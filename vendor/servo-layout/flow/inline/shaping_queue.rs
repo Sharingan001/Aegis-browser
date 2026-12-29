@@ -2,13 +2,14 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::mem;
 use std::ops::Range;
 use std::sync::Arc;
 
 use fonts::{ShapedText, ShapedTextSlice, ShapedTextSlicer, ShapingOptions, TrailingWhiteSpace};
 use icu_properties::props::{EnumeratedProperty, GeneralCategory, LineBreak};
 use icu_segmenter::options::LineBreakOptions;
-use servo_base::text::{AssumeUnder4GB, Utf8CodeUnits, Utf32CodeUnits};
+use servo_base::text::{AssumeUnder4GB, Utf8CodeUnits, Utf32CodeUnits, is_bidi_control};
 use style::computed_values::text_wrap_mode::T as TextWrapMode;
 use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
 use style::computed_values::word_break::T as WordBreak;
@@ -78,6 +79,7 @@ struct BatchSlicer<'a> {
     text: &'a str,
     line_breaker: &'a mut LineBreaker,
     character_offset_origin: Utf32CodeUnits,
+    last_text_wrap_mode: &'a mut TextWrapMode,
 }
 
 impl BatchSlicer<'_> {
@@ -93,6 +95,19 @@ impl BatchSlicer<'_> {
         let text_style = parent_style.get_inherited_text();
         let mut break_at_start =
             self.line_breaker.take_additional_break_at_start() == Some(range.start);
+
+        // Aegis patch 54: a break can be before the marks of the direction of an inline box, and
+        // the text only begins after them. Such a break is one at the start of the text.
+        break_at_start |= self
+            .line_breaker
+            .linebreaks_before(range.start)
+            .iter()
+            .any(|index| {
+                self.text[Utf8CodeUnits::to_usize_range(&(*index..range.start))]
+                    .chars()
+                    .all(is_bidi_control) &&
+                    !line_break_ignored_for_keep_all(self.text, text_style, *index)
+            });
         let linebreaks = self
             .line_breaker
             .advance_to_linebreaks_in_range(segment.byte_range.clone());
@@ -158,6 +173,19 @@ impl BatchSlicer<'_> {
         {
             self.line_breaker
                 .set_additional_break_at_start(segment.byte_range.end);
+        }
+
+        // Aegis patch 55: a space belongs to the box that it is in. If lines may not break in that
+        // box, they may not break after the space either.
+        // <https://drafts.csswg.org/css-text-3/#line-break-details>
+        let last_text_wrap_mode =
+            mem::replace(self.last_text_wrap_mode, text_style.text_wrap_mode);
+        if last_text_wrap_mode == TextWrapMode::Nowrap &&
+            self.text[..range.start.0 as usize]
+                .trim_end_matches(is_bidi_control)
+                .ends_with(' ')
+        {
+            break_at_start = false;
         }
 
         (slices, break_at_start)
@@ -323,6 +351,8 @@ pub(crate) struct ShapingQueue<'a> {
     /// The resolved script for the current batch. This is used to gradually turn non-specific
     /// scripts into a resolved value for shaping.
     resolved_script: Option<Script>,
+    /// Whether lines may break in the text that was sliced last (Aegis patch 55).
+    last_text_wrap_mode: TextWrapMode,
 }
 
 impl<'a> ShapingQueue<'a> {
@@ -334,6 +364,7 @@ impl<'a> ShapingQueue<'a> {
             byte_range: Default::default(),
             character_range: Default::default(),
             resolved_script: None,
+            last_text_wrap_mode: TextWrapMode::Wrap,
         }
     }
 
@@ -390,6 +421,7 @@ impl<'a> ShapingQueue<'a> {
             text: self.text,
             line_breaker: &mut self.line_breaker,
             character_offset_origin: self.character_range.start,
+            last_text_wrap_mode: &mut self.last_text_wrap_mode,
         };
 
         for entry in self.queue.drain(..) {

@@ -1963,6 +1963,49 @@ fn boxes_lie_as_in_other_browsers(dir: &Path) {
         inside.textContent = 'c d';
         String(before > 10 && inside.getBoundingClientRect().y === before)";
     assert_eq!(b.js(cell), text("true"));
+    // How narrow a row of links can be in which no line may break, and how high it is then
+    // (patches 54 and 55). The list is the one at the end of most pages of Wikipedia.
+    let list = "<ul style='margin: 0; padding: 0'><li class='in dot'><a class=n>aa bb</a></li>
+        <li class='in dot'><a class=n>cc dd</a></li> <li class=in><a class=n>ee</a></li></ul>";
+    let icon = "<i style='display: inline-block; width: 30px; height: 9px'></i>";
+    for (html, expected) in [
+        ("<a class=n>aa bb</a> <a class=n>cc dd</a>", "44 40"),
+        (list, "62 60"),
+        ("aa <bdi>bb</bdi> <bdi>cc</bdi>", "18 60"),
+        (
+            "<div dir=rtl><bdi>\u{5d0}\u{5d1}</bdi> <bdi>\u{5d2}\u{5d3}</bdi></div>",
+            "15 40",
+        ),
+        ("<a class=n><u>aa-</u></a><a class=n><u>bb</u></a>", "26 40"),
+        (
+            "<a class=n>${icon} aa</a><a class=n>${icon} bb</a>",
+            "56 40",
+        ),
+        // A space belongs to the box that it is in, but one after it is in the row.
+        ("<a class=n>aa bb </a><a class=n>cc dd</a>", "97 20"),
+        ("<a class=n>aa bb </a> <a class=n> cc dd</a>", "44 40"),
+        ("<a class=n>aa bb</a>&nbsp;<a class=n>cc dd</a>", "97 20"),
+    ] {
+        let row = b.js(&format!(
+            "var icon = `{icon}`;
+            place.innerHTML = `<style>.n {{ white-space: nowrap }} .in {{ display: inline }}
+                .dot::after {{ content: '\\\\a0 \u{b7} '; font-weight: bold }}</style>
+                <div style='width: min-content; font: 16px/20px Consolas'>{html}</div>`;
+            var r = place.lastChild.getBoundingClientRect();
+            Math.round(r.width) + ' ' + Math.round(r.height)"
+        ));
+        assert_eq!(row, text(expected), "{html}");
+    }
+    // The same after a script forbids the breaks in a box, and allows them again.
+    let switched = "place.innerHTML = `<div style='width: min-content; font: 16px/20px Consolas'><u>aa </u>bb</div>`;
+        var row = place.firstChild, wide = () => Math.round(row.getBoundingClientRect().width);
+        var seen = [wide()];
+        for (const rule of ['nowrap', 'normal']) {
+            row.firstChild.style.whiteSpace = rule;
+            seen.push(wide());
+        }
+        seen.join()";
+    assert_eq!(b.js(switched), text("18,44,18"));
     // What stands at which end of a reversed row or column (patch 48).
     for (direction, value, expected) in [
         ("row-reverse", "flex-start", "80,60"),
