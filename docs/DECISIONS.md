@@ -2081,3 +2081,61 @@ user did there. That needs a decision of its own.
 **Tests:** `old_pages_are_given_up`, which also asks 20 new tabs as early as possible. `pages_have_what_sites_expect`, `sound_and_video_play` and `places_of_ads_are_hidden` failed before patch 66. The steps back, forward and to a new address were also repeated 218 times by hand, and no address was lost.
 
 **Limits:** a page that is loaded again starts at its top, and what its scripts had changed is gone. Changes by mouse alone, such as a tick, are not noticed as typing.
+
+## D-075 - 2026-12-30 - Films need less memory, an update closes Aegis itself, and pages arrive
+
+**Asked by the owner:** repair the beat of the screen, less memory while YouTube plays, a smoother interface with movements where something opens, an update that does not ask to retry because an old window is open, and a search for more faults.
+
+### Memory while a film plays
+
+Measured on one page of YouTube with the same film. "Window" is the process of the window, "page" that of the page.
+
+| Cause | Repair | Before | Now |
+|---|---|---|---|
+| WebRender takes surfaces of 2048 x 2048 pixels, 16 MB each, for small pictures, colored letters and shadows. The page had six, mostly empty | **Patch 67** (`vendor/servo-paint`): 1024 x 1024. What does not fit gets a surface of its own size | window 307 MB | 232 MB; an almost empty page 162, now 150 |
+| Scripts throw things away faster than the engine cleans up | Five of Servo's own preferences (`src/engine.rs`) | page with Full HD 633 to 643 MB | 492 to 506 MB |
+| A film in pieces kept all that was watched, up to 300 MB | `vendor/aegis-pieces`: from 32 MB on it forgets what was over 30 seconds ago, and it holds at most 150 MB of pictures instead of 300 | grew with the length of the film | five minutes of Full HD: 475 to 525 MB, all the time |
+
+- **What it costs:** scripts that make nothing but rubbish do 5 to 9 % less in the same time, and building a page out of many elements is 15 % slower. The pauses for cleaning up are as long as before or shorter, and work with large arrays is faster.
+  Stronger settings save about 30 MB more and cost at least twice as much, so they were not taken.
+- **Jumping back** further than 30 seconds in a long film loads that part again. Tried on YouTube: from second 319 back to second 5, and it went on.
+- **Many sites:** 16 of them one after another in one tab need 351 MB now, and 378 MB in 0.20.0.
+- **Not changed:** the decoder of Windows takes about 90 MB more in Full HD than in 480 lines. It is not ours.
+
+### The update
+
+**What was wrong:** the browser started the installer and then told the user to close all windows. Whoever overlooked one, also of another Cell, was asked to retry (up to 0.19.0) or waited for ever.
+Aegis itself ends within 0.15 seconds and leaves no process behind. That was measured, also after it was ended by force.
+
+- **The user agrees once.** The button is called "Update and restart", and the panel says that all windows close. Then the installer asks every window of the installed Aegis to close, in the same way as the X does, and goes on.
+- **The same windows come back** with their tabs, one for each Cell. Disposable windows and those with Tor keep nothing, as always, so they do not come back.
+- **Whoever opens the installer by hand,** or updates from an older Aegis, gets a button "Close Aegis". Nothing is closed without it.
+- **A window can still ask,** such as about a download. The installer waits for the answer. A program without any window for 10 seconds hangs, and is ended.
+- **Only the installed program counts,** known by the full path of its file. Another Aegis, another product with this name or a test build stays open.
+- **How they talk:** through two small files in `%LOCALAPPDATA%\Aegis\update`. `closing` says why the windows close, and counts for an hour at most. `closed` names the Cells. Whoever can write there can already start and close programs of this user.
+
+**Alternatives:** Windows' Restart Manager closes programs, too, but does not say why, so the tabs would be lost, and it can end programs by force.
+
+### The beat of the screen
+
+With `even` (Research, Tor), a page must not learn how fast the screen is. The thread took up new requests after it had told the page about a picture. On a busy computer a fast page could ask again in between, and got its next picture without waiting.
+Now the requests are taken before. The fault was there since 0.16.0. A test failed once because of it, and `an_answer_waits_for_the_next_beat` now asks on purpose.
+
+### The interface
+
+- **What still jumped now arrives:** the pages of Aegis, sections of the settings, the developer tools and their parts, the lists of the sidebar, and one panel in the place of another. They fade in and rise by ten points in 0.18 seconds (`motion::arrive`).
+  When a panel closes, the light comes back slowly, but nothing waits for it. Lists, menus and hints did this before. All of it follows the setting "Animations".
+- **Drawing was measured and is not slow:** each page and panel takes less than 0.5 ms, and at most 4.4 ms the first time.
+
+### The search for more faults
+
+Thirty well known sites were opened in the test engine, without signing in, clicking or scrolling. No page crashed. Seven pictures were missing. All are invisible ones that count visitors. Aegis had blocked six of them.
+The seventh, of LinkedIn itself, did not come for another reason, which was not looked into.
+
+- **Repaired: `requestIdleCallback`** (**patch 68**, `vendor/servo-script` and `vendor/servo-script-bindings`). Every other large browser has it, and a film site stopped with an error. It uses the clock of the page, which is less exact in Research (Tor).
+- **Not a fault of Aegis:** irctc.co.in answers with a check for robots instead of its page. Aegis does not get around such checks.
+- **Open:** on that page one request had a negative duration in `performance`. Eighteen kinds of requests on this computer did not show it, so nothing was changed.
+
+**Tests:** `an_answer_waits_for_the_next_beat`, `windows_know_why_they_close_and_are_listed`, `what_arrives_begins_again_when_it_changes_or_was_away` (unit tests), `a_long_film_does_not_fill_its_room` (`aegis-pieces`),
+`aegis_closes_only_when_the_user_agrees` and `only_cells_are_opened_again` (`setup/src/tests.rs`), `pages_can_work_later` and `small_surfaces_hold_everything` (`tests/live.rs`).
+By hand: `a_real_update_opens_the_same_windows` updates a real Aegis with two windows in folders of its own. Both were back after 2.8 seconds.

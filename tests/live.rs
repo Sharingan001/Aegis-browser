@@ -104,6 +104,10 @@ const SCENARIOS: &[Scenario] = &[
     ("icons_take_the_pages_colors", icons_take_the_pages_colors),
     ("long_texts_end_with_dots", long_texts_end_with_dots),
     ("animated_pictures_move", animated_pictures_move),
+    (
+        "small_surfaces_hold_everything",
+        small_surfaces_hold_everything,
+    ),
     ("shaders_are_kept", shaders_are_kept),
     (
         "pages_change_while_they_scroll",
@@ -1797,6 +1801,77 @@ fn animation(side: u16, colors: &[[u8; 3]]) -> Vec<u8> {
     }
     file.push(0x3b);
     file
+}
+
+/// The painter's surfaces have 1024 x 1024 pixels (patch 67, D-075). What does not fit into one
+/// is drawn all the same: many pictures, many large letters, and wide parts with effects.
+fn small_surfaces_hold_everything(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>loading</title><style>
+            body { margin: 0; background: white; overflow: hidden }
+            img, i, div { position: absolute }
+            i { font: 80px/80px Consolas; color: black; white-space: pre }
+            .e { filter: invert(1); left: 0; height: 250px }
+            .e div { inset: 0; background: rgb(255, 0, 0) }
+            </style><script>
+            // 420 pictures of 64 x 64 pixels. Of each, the first 20 columns can be seen.
+            const side = document.createElement('canvas');
+            side.width = side.height = 64;
+            const brush = side.getContext('2d');
+            const waiting = [];
+            for (let n = 0; n < 420; n++) {
+                brush.fillStyle = `rgb(${n % 21 * 12}, ${Math.floor(n / 21) * 12}, 77)`;
+                brush.fillRect(0, 0, 64, 64);
+                const picture = new Image();
+                picture.src = side.toDataURL();
+                picture.style = `left: ${n % 42 * 19}px; top: ${Math.floor(n / 42) * 20}px`;
+                waiting.push(picture.decode());
+                document.documentElement.append(picture);
+            }
+            // Letters of 30 sizes. The last of each size is a full block that can be seen.
+            for (let n = 0; n < 30; n++) {
+                const line = document.createElement('i');
+                line.textContent = '\\u2588 ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+                line.style = `font-size: ${60 + n}px; top: 270px; left: ${n * 26}px;
+                    width: ${60 + n}px; overflow: hidden; height: 60px`;
+                document.documentElement.append(line);
+            }
+            // Six parts with an effect, each 780 x 250 pixels, and of each a stripe can be seen.
+            for (let n = 0; n < 6; n++) {
+                const part = document.createElement('div');
+                part.className = 'e';
+                part.style = `top: ${350 + n * 40}px; width: 780px`;
+                part.innerHTML = `<div></div><div style='background: rgb(0, ${n * 40}, 9)'></div>`;
+                document.documentElement.append(part);
+            }
+            Promise.all(waiting).then(() => document.title = 'ready', e => document.title = e);
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("ready");
+    b.settle();
+    let wrong = b.see(|at| {
+        let near = |x, y, color: [u32; 3]| {
+            let is = at(x, y);
+            let same = is
+                .iter()
+                .zip(color)
+                .all(|(a, b)| b.abs_diff((*a).into()) < 6);
+            (!same).then(|| format!("{x} {y}: {is:?}, not {color:?}"))
+        };
+        let pictures = (0..420).filter_map(|n| {
+            let color = [n % 21 * 12, n / 21 * 12, 77];
+            near(n % 42 * 19 + 9, n / 42 * 20 + 10, color)
+        });
+        let letters = (0..30).filter_map(|n| near(n * 26 + 8, 300, [0; 3]));
+        let effects = (0..6).filter_map(|n| near(400, 370 + n * 40, [255, 255 - n * 40, 246]));
+        pictures.chain(letters).chain(effects).collect::<Vec<_>>()
+    });
+    assert!(wrong.is_empty(), "{}: {wrong:?}", wrong.len());
 }
 
 /// Their pictures are read from the memory of the page (patch 60, D-072).

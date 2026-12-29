@@ -11,7 +11,7 @@ Work goes one phase at a time, and a phase is done when its checks pass on Windo
   windows, the audit log, Link Guard and the Trust Ledger.
 - **The engine is [Servo](https://servo.org) 0.9.0**, an independent engine written
   in Rust. It is used as a library, with our own numbered patches in `vendor/` (search for `Aegis patch`;
-  66 is the newest, D-074). It draws pages and runs their code.
+  68 is the newest, D-075). It draws pages and runs their code.
 - **Tor connections are made by Arti 0.49.0**, the Tor Project's own Rust version,
   used unmodified. Four helper libraries are changed copies: one so that Servo and Arti
   compile together (D-031), one so that pages can run in a sandbox (D-032), the blocker's without
@@ -245,8 +245,9 @@ installer, the About panel and the README say so.
 - **The installer** (`setup/`) works for one Windows account and needs no administrator rights. It
   brings Microsoft's C++ runtime, which a clean Windows does not have, and the two files of ANGLE that Aegis
   draws with (D-059). It lets sandboxed programs read Aegis' own files, or no page could load the runtime. It
-  waits until Aegis is closed. Its wizard has the pages of an MSI package and offers an icon in the Start menu and one on the desktop. An update asks
-  nothing and brings back no icon that the user removed (D-073).
+  closes Aegis only if the user agrees, in the browser or with a button, and opens the same windows again with their tabs (D-075).
+  Its wizard has the pages of an MSI package and offers an icon in the Start menu and one on the desktop. An update asks
+  nothing more and brings back no icon that the user removed (D-073).
 - **Removing Aegis** deletes only the files the installer wrote. Your Cells, cookies and logs are
   deleted only if you say so twice. The uninstaller itself stays in Windows' temporary files.
 - **Updates** are looked for when you choose "Check for Updates", or each time a window opens if you
@@ -259,7 +260,7 @@ installer, the About panel and the README say so.
 
 | Checked by | What |
 |---|---|
-| `setup/src/tests.rs` | The wizard, icons, updates, cancelling and removing, on small files in a place of their own |
+| `setup/src/tests.rs` | The wizard, icons, updates, closing Aegis, cancelling and removing, on small files in a place of their own |
 | `setup/tests/install.rs` | Installing, refusing while Aegis runs, updating, removing, on the files of the release |
 | `updates_must_be_signed` | Other key, changed fingerprint, old version, changed installer, nothing asked without the user |
 | By hand, 2026-12-24, Windows 11, published files | 0.3.0 updated itself to 0.4.0. A setting, a Cell and the cookies of both profiles stayed. Removing left nothing but the uninstaller |

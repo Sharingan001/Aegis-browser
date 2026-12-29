@@ -48,6 +48,10 @@ version was removed (D-029).
 | Container queries: a box gets new styles when the box around it changes its size | `styles_can_ask_how_big_a_box_is` (D-068) |
 | Text runs in columns, is cut where Edge cuts it, and a box that was cut stays one element | `text_runs_in_columns`; needs our changed `servo-layout` and `stylo` (D-070) |
 | Styles that are kept for hidden elements are never old ones | `styles_of_hidden_boxes_follow_every_change` (D-069) |
+| WebRender 0.70.1 draws everything when its surfaces have 1024 x 1024 pixels, also what is larger and what does not fit into one | `small_surfaces_hold_everything`; needs our changed `servo-paint` (D-075) |
+| `requestIdleCallback` calls back in order, with at most 50 ms, and never what was cancelled | `pages_can_work_later`; needs our changed `servo-script` and `servo-script-bindings` (D-075) |
+| Servo's five preferences `js_mem_gc_*` that `src/engine.rs` sets reach SpiderMonkey and save memory | By hand on 2026-12-30, on YouTube, twice for each setting (D-075) |
+| An update closes the windows of the installed Aegis only, and opens the same Cells again | `setup/src/tests.rs`; by hand with a real Aegis in a test folder on 2026-12-30 (D-075) |
 
 ## Read in the source, not tested
 
@@ -100,3 +104,6 @@ version was removed (D-029).
 | Saving a picture of a page that changes its frames all the time | The engine can wait forever for it (D-063). Seen in a test only | 7 |
 | Switching Windows between dark and light while Aegis runs, by hand | The engine's part is tested (D-063) | 7 |
 | Choosing a picture for the start page through the dialog of Windows | Copying and reading the picture is tested, the dialog is not | 7 |
+| Updating a published 0.20.0 to the next version | It cannot close itself, so the wizard offers "Close Aegis". This was tried with small stand-in programs, not with 0.20.0 (D-075) | 7 |
+| Memory of films on other sites, live streams and longer films | Measured with YouTube, at most five minutes of one film (D-075) | 7 |
+| A negative `duration` of a request in `performance` | Seen once, on irctc.co.in. No test page shows it (D-075) | 7 |

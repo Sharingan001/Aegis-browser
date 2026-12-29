@@ -91,7 +91,7 @@ flowchart LR
 5. **Nothing changes, nothing is done.** No picture and no work for a page that rests, for a mouse that only passes over it, for a tab in the back, or for a minimized window.
 6. **The window's thread does no slow work.** Lists, downloads, updates and the network have threads of their own. The disk is touched there only for small files that must be safe before it goes on, such as the sealed log and the settings.
 7. **Exact time only while it is needed.** Windows is asked for a finer clock only while a timer of a page is due soon.
-8. **What nobody sees goes.** Pictures that are far away, videos that stand still and old files leave the memory before it is full. They come back before the user is there (D-072). Of the pages that the user left, the last four stay ready (D-074).
+8. **What nobody sees goes.** Pictures that are far away, videos that stand still and old files leave the memory before it is full. They come back before the user is there (D-072). Of the pages that the user left, the last four stay ready (D-074). Of a long film, what was over 30 seconds ago goes (D-075).
 9. **No speed for less protection.** The sandbox, the relay and the checks of each request stay as they are, also where they cost time.
 
 **The limits.** `tests/smooth.ps1 -Browser <aegis.exe>` opens a real window on this computer, turns the wheel, and fails if one is broken. "Now" was measured on the author's computer: 165 pictures a second, NVIDIA RTX 4050.
@@ -100,7 +100,7 @@ flowchart LR
 |---|---|---|---|
 | Scrolling a page that never ends, with photos and videos: 95 of 100 pictures come within | 2.5 pictures of the screen (15.2 ms) | 6 ms | - |
 | The same: 99 of 100 | 4 pictures (24.2 ms) | 7 to 10 ms | - |
-| Memory of all processes after it | 500 MB | 331 to 358 MB | 601 MB in 0.18.0 |
+| Memory of all processes after it | 500 MB | 283 MB since D-075, 331 to 358 MB before | 601 MB in 0.18.0 |
 | Scrolling while something moves on the page: 95 of 100 pictures come within | 2.5 pictures of the screen (15.2 ms) | 6 ms | 31 ms |
 | The same: 99 of 100 | 4 pictures (24.2 ms) | 7 to 12 ms | 49 ms |
 | Scrolling while scripts work 45 of every 100 ms: 95 of 100 | 2.5 pictures (15.2 ms) | 6 ms | 57 ms |
