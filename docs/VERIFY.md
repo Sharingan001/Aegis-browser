@@ -38,6 +38,7 @@ version was removed (D-029).
 | `:has()` notices changes; icons that are drawn elsewhere in the page appear; a background can fill only the letters | `styles_can_ask_what_is_inside`, `shared_icons_are_drawn`, `letters_can_have_a_background` (D-064) |
 | Rows of links, in which no line may break inside a link, end where they end in Edge | `boxes_lie_as_in_other_browsers`; needs our changed `servo-layout` and `servo-script` (D-071) |
 | Pictures that are far away leave the memory and come back in time; the network cache has a size; cookies have at most 4,096 bytes | `far_pictures_leave_the_memory`, `files_do_not_fill_the_memory`, `cookies_have_a_largest_size`; needs our changed `servo-net`, `servo-layout` and `servo-pixels` (D-072) |
+| Pages that the user left are given up, in the order in which they were left, and loaded again when somebody goes back; forms are not sent twice; the first site of a tab gets the process of its empty page | `old_pages_are_given_up`; needs our changed `servo-constellation` and `servo-script` (D-074) |
 | WebRender 0.70.1 reads pictures from shared memory, tells when it has read one for the last time, and takes programs of the graphics card from a file | `animated_pictures_move`, `shaders_are_kept`; needs our changed `servo-paint` (D-072) |
 | WebRender says when it has built the picture for a step of the wheel, in the order in which it got them; it ends the program when a font is missing | `fonts_go_while_pages_scroll`, `tests/smooth.ps1`; needs our changed `servo-paint` and `servo-layout` (D-072) |
 | The engine hears of a failed page through the log of its process | By hand on 2026-12-29, with a fault put into a test build (D-072) |
@@ -72,6 +73,7 @@ version was removed (D-029).
 
 | Item | Why it matters | Phase |
 |---|---|---|
+| The speed limits (`tests/smooth.ps1`) with 0.20.0, and the memory of its last build | The owner published it before these were run, because the computer was in use. Its engine changes (D-074) do not touch scrolling, but nobody measured it | 7 |
 | The window on a computer that really has no graphics driver, and on one with Intel or AMD graphics alone | Everybody's Aegis draws with ANGLE since D-059. Only a computer with NVIDIA and Intel graphics was tried | 7 |
 | Smooth scrolling on other screens and on weaker graphics cards, and what it costs in battery | Measured on one computer only, with 165 pictures a second (D-067) | 7 |
 | Scroll bars by hand on everyday sites | Tested in the engine. Only the mix of YouTube was looked at (D-066) | 7 |

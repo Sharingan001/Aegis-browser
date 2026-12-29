@@ -2047,3 +2047,37 @@ the graphics parts that it is about to install.
 `icons_of_other_programs_stay`, `everything_is_listed_and_goes_again`. `setup/tests/install.rs` still checks the files of a release, before it is published.
 
 **Limit:** Windows still warns about an unknown publisher, because the project has no code signing certificate.
+
+## D-074 - 2026-12-29 - Pages that were left do not fill the memory
+
+**Decision (owner):** Aegis must need less memory, and stay fast and stable. The number of pages that stay ready was chosen here and can be changed.
+
+**What was wrong:** the engine keeps up to 20 pages that the user left, and 20 to go forward to, for each tab. All of them stay alive, and each other site has a process of its own. The empty page that each tab
+begins with (`Engine::open` says why) stayed as well, with two processes.
+
+| Cause | Repair | Before | Now |
+|---|---|---|---|
+| Pages that were left stay alive | **Patch 64** (`vendor/servo-constellation`, new): the last four stay, over all tabs. Older ones are loaded again when somebody goes back to them | 16 sites one after another in one tab: 17 page processes, 820 MB | 5 page processes, 378 MB |
+| The empty first page has processes of its own | **Patch 65** (the same): the first site moves into its process | Ten small pages in ten tabs: 20 page processes, 503 MB | 10 page processes, 354 MB |
+
+**What is not given up so early:** a page in which somebody typed, an answer to a form (it would be sent twice), a page in a sandbox of its site, addresses other than `http` and `https`, and frames. For these the limit of the engine stays: 20.
+
+**Safety:** a process is used again only while nothing but the empty page of Aegis itself was ever in it. As soon as a site had it, also one that never answered, it belongs to this site. A page that is loaded again passes the same checks as any
+other: Link Guard, HTTPS only, the ad blocker and Tor.
+
+**A fault of the first version:** three live tests failed. When the first site takes the place of the empty page, there is a moment in which the browser still counts the empty page as the open one. A question of the browser went to that
+page then. It may not read the site, so the answer was an error. No page could read another one. **Patch 66** (`vendor/servo-script`): the page process knows which page is shown, and that one
+answers. The first form of this patch answered "not ready yet" instead. Then a question that Aegis asks only once got no answer, and `diagnostics_hide_secrets` failed.
+
+**Looked at and not changed**, because it was measured:
+
+- What the browser's own process holds: about 135 MB with an empty window, of which its own data is 27 MB (6.8 MB are the filter lists). The rest belongs mostly to the driver of the graphics card.
+- Asking Windows to tidy up the freed memory gives back 3 MB.
+- Forbidding the driver its own threads saves 1 MB of 225. Drawing with the Intel chip of this computer instead of the NVIDIA card needs 304 MB instead of 225.
+
+**Alternatives:** the engine's preference `session_history_max_length` needs no patch, but it cannot tell a form or typed words from other pages, and it counts for each tab. Giving up tabs in the back saves more, but such a tab loses what the
+user did there. That needs a decision of its own.
+
+**Tests:** `old_pages_are_given_up`, which also asks 20 new tabs as early as possible. `pages_have_what_sites_expect`, `sound_and_video_play` and `places_of_ads_are_hidden` failed before patch 66. The steps back, forward and to a new address were also repeated 218 times by hand, and no address was lost.
+
+**Limits:** a page that is loaded again starts at its top, and what its scripts had changed is gone. Changes by mouse alone, such as a tick, are not noticed as typing.

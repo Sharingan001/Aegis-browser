@@ -125,6 +125,8 @@ derive_more = { path = "vendor/derive_more" }
 ipc-channel = { path = "vendor/ipc-channel" }
 # Puts "…" where a page cuts a text (D-061), and cuts icons out of colors (D-062).
 servo-layout = { path = "vendor/servo-layout" }
+# Gives up pages that the user left long ago, and starts no process for an empty page (D-074).
+servo-constellation = { path = "vendor/servo-constellation" }
 # Tells the browser where a redirect leads, so that Link Guard can stop it (D-035).
 servo-net = { path = "vendor/servo-net" }
 servo-paint = { path = "vendor/servo-paint" }

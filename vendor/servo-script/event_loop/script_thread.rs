@@ -4685,7 +4685,17 @@ impl ScriptThread {
         evaluation_id: JavaScriptEvaluationId,
         script: String,
     ) {
-        let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
+        // Aegis patch 66: the next page can be here already, a moment before the constellation
+        // knows. The empty page of a new tab shares its process with it (patch 65) and may not
+        // read it. The question is about what the tab shows, so the page that is shown answers.
+        let window = self.documents.borrow().find_window(pipeline_id);
+        let shown = window
+            .as_ref()
+            .and_then(|window| window.undiscarded_window_proxy())
+            .and_then(|proxy| proxy.currently_active())
+            .filter(|shown| *shown != pipeline_id)
+            .and_then(|shown| self.documents.borrow().find_window(shown));
+        let Some(window) = shown.or(window) else {
             let _ = self.senders.pipeline_to_constellation_sender.send((
                 webview_id,
                 pipeline_id,

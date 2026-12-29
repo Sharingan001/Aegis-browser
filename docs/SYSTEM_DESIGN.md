@@ -91,7 +91,7 @@ flowchart LR
 5. **Nothing changes, nothing is done.** No picture and no work for a page that rests, for a mouse that only passes over it, for a tab in the back, or for a minimized window.
 6. **The window's thread does no slow work.** Lists, downloads, updates and the network have threads of their own. The disk is touched there only for small files that must be safe before it goes on, such as the sealed log and the settings.
 7. **Exact time only while it is needed.** Windows is asked for a finer clock only while a timer of a page is due soon.
-8. **What nobody sees goes.** Pictures that are far away, videos that stand still and old files leave the memory before it is full. They come back before the user is there (D-072).
+8. **What nobody sees goes.** Pictures that are far away, videos that stand still and old files leave the memory before it is full. They come back before the user is there (D-072). Of the pages that the user left, the last four stay ready (D-074).
 9. **No speed for less protection.** The sandbox, the relay and the checks of each request stay as they are, also where they cost time.
 
 **The limits.** `tests/smooth.ps1 -Browser <aegis.exe>` opens a real window on this computer, turns the wheel, and fails if one is broken. "Now" was measured on the author's computer: 165 pictures a second, NVIDIA RTX 4050.

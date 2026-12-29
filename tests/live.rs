@@ -38,9 +38,9 @@ use hyper::body::Bytes;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use servo::{
     AuthenticationRequest, ClipboardAction, DeviceIntRect, DeviceIntSize, DevicePoint,
-    EmbedderControl, EventLoopWaker, InputEvent, JSValue, JavaScriptEvaluationError, LoadStatus,
-    MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, RenderingContext,
-    SoftwareRenderingContext, WebView, WheelDelta, WheelEvent, WheelMode,
+    EmbedderControl, EventLoopWaker, InputEvent, JSValue, JavaScriptEvaluationError, Key, KeyState,
+    KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
+    RenderingContext, SoftwareRenderingContext, WebView, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -111,6 +111,7 @@ const SCENARIOS: &[Scenario] = &[
     ),
     ("fonts_go_while_pages_scroll", fonts_go_while_pages_scroll),
     ("cookies_have_a_largest_size", cookies_have_a_largest_size),
+    ("old_pages_are_given_up", old_pages_are_given_up),
     ("files_do_not_fill_the_memory", files_do_not_fill_the_memory),
     (
         "far_pictures_leave_the_memory",
@@ -415,7 +416,15 @@ fn read_request(stream: &mut impl Read) -> String {
             return "TLS".into();
         }
     }
-    String::from_utf8_lossy(&request).into_owned()
+    let request = String::from_utf8_lossy(&request).into_owned();
+    // Windows cuts a connection that is closed with unread words, so a form is read to its end.
+    let length = request.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        let is_length = name.eq_ignore_ascii_case("content-length");
+        is_length.then(|| value.trim().parse().ok())?
+    });
+    let _ = std::io::copy(&mut stream.take(length.unwrap_or(0)), &mut std::io::sink());
+    request
 }
 
 impl Server {
@@ -2163,6 +2172,103 @@ fn two_colors(width: u32, height: u32, colors: [[u8; 3]; 2]) -> Vec<u8> {
     let line: Vec<u8> = (0..row).map(|i| if i < half { 0 } else { 255 }).collect();
     file.extend(line.repeat(height as usize));
     file
+}
+
+/// Pages that the user left long ago do not stay in the memory (patch 64, D-074), unless loading
+/// them again would lose something. Empty pages have no process of their own (patch 65).
+fn old_pages_are_given_up(dir: &Path) {
+    let server = Server::start(|path| {
+        let title = path.trim_start_matches('/');
+        page(
+            "",
+            &format!(
+                "<title>{title}</title><form method=post action=/sent><input id=field name=a></form>"
+            ),
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    let visit = |b: &mut Browser, title: &str| {
+        let host = format!("{title}.test");
+        b.engine
+            .navigate(&b.tab, server.url(&host, &format!("/{title}")));
+        b.wait_title(title);
+    };
+    let asked = |start: &str| {
+        let requests = server.requests();
+        requests.iter().filter(|r| r.starts_with(start)).count()
+    };
+    visit(&mut b, "one");
+    b.settle();
+    assert_eq!(
+        page_processes().len(),
+        1,
+        "the site has the process of the empty page"
+    );
+
+    // The browser can ask a new tab at any moment. It never gets the answer of the empty page
+    // about a site that has just taken its place (patch 66).
+    for n in 0..20 {
+        let old = b.tab.clone();
+        b.tab = b
+            .engine
+            .open(server.url("asked.test", &format!("/{n}")), 1.0);
+        b.wait_title(&n.to_string());
+        assert_eq!(b.js("typeof window.field"), text("object"), "tab {n}");
+        b.engine.closed(&b.tab);
+        b.tab = old;
+    }
+
+    // Every page here is another site, and so another process.
+    for title in ["two", "three", "four", "five", "six", "seven"] {
+        visit(&mut b, title);
+    }
+    b.settle();
+    assert_eq!(page_processes().len(), 5, "this page and the last four");
+    // Going back to one of them is instant. An older one is loaded again.
+    b.tab.go_back(1);
+    b.wait_title("six");
+    b.settle();
+    assert_eq!(asked("GET /six "), 1);
+    assert_eq!(asked("GET /two "), 1);
+    b.tab.go_back(4);
+    b.wait_title("two");
+    assert_eq!(asked("GET /two "), 2);
+    b.tab.go_forward(5);
+    b.wait_title("seven");
+
+    // A form that was sent must not be sent again, and typed words must not be lost.
+    visit(&mut b, "typed");
+    b.js("field.focus()");
+    let key = Key::Character("x".into());
+    let key = KeyboardEvent::from_state_and_key(KeyState::Down, key);
+    b.tab.notify_input_event(InputEvent::Keyboard(key));
+    b.wait("the letter", |b| b.js("field.value") == text("x"));
+    visit(&mut b, "form");
+    // Before the page is complete, the answer would take its place in the history.
+    b.wait("the whole page", |b| {
+        b.js("document.readyState") == text("complete")
+    });
+    b.js("document.forms[0].submit()");
+    b.wait_title("sent");
+    for title in ["a", "b", "c", "d", "e", "f"] {
+        visit(&mut b, title);
+    }
+    b.settle();
+    assert_eq!(page_processes().len(), 7, "the last five, and these two");
+    b.tab.go_back(6);
+    b.wait_title("sent");
+    assert_eq!(asked("POST /sent "), 1);
+    b.tab.go_back(2);
+    b.wait_title("typed");
+    assert_eq!(b.js("field.value"), text("x"));
+    assert_eq!(asked("GET /typed "), 1);
+
+    // Closing the tab gives up all of them.
+    b.tab = b.engine.open(server.url("last.test", "/last"), 1.0);
+    b.wait_title("last");
+    b.settle();
+    assert_eq!(page_processes().len(), 1);
+    b.close();
 }
 
 /// A feed that never ends must not fill the memory with pictures that nobody sees
