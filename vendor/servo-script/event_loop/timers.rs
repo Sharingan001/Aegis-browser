@@ -213,6 +213,8 @@ pub(crate) enum OneshotTimerCallback {
     #[cfg(feature = "testbinding")]
     TestBindingCallback(TestBindingCallback),
     RefreshRedirectDue(RefreshRedirectDue),
+    /// Aegis patch 68.
+    IdlePeriod,
     /// <https://html.spec.whatwg.org/multipage/#run-steps-after-a-timeout>
     RunStepsAfterTimeout {
         /// Step 1. timerKey
@@ -237,6 +239,10 @@ impl OneshotTimerCallback {
             #[cfg(feature = "testbinding")]
             OneshotTimerCallback::TestBindingCallback(callback) => callback.invoke(cx),
             OneshotTimerCallback::RefreshRedirectDue(callback) => callback.invoke(cx, global),
+            OneshotTimerCallback::IdlePeriod => {
+                let window = global.as_window();
+                window.idle_requests().run(cx, window);
+            },
             OneshotTimerCallback::RunStepsAfterTimeout { completion, .. } => {
                 // <https://html.spec.whatwg.org/multipage/#run-steps-after-a-timeout>
                 // Step 4.4 Perform completionSteps.

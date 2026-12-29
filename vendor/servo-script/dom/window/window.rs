@@ -128,6 +128,9 @@ use crate::dom::bindings::codegen::Bindings::MediaQueryListBinding::MediaQueryLi
 use crate::dom::bindings::codegen::Bindings::MessagePortBinding::StructuredSerializeOptions;
 use crate::dom::bindings::codegen::Bindings::ReportingObserverBinding::Report;
 use crate::dom::bindings::codegen::Bindings::RequestBinding::{RequestInfo, RequestInit};
+use crate::dom::bindings::codegen::Bindings::IdleDeadlineBinding::{
+    IdleRequestCallback, IdleRequestOptions,
+};
 use crate::dom::bindings::codegen::Bindings::VoidFunctionBinding::VoidFunction;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::{
     self, DeferredRequestInit, ScrollBehavior, ScrollToOptions, WindowMethods,
@@ -197,6 +200,7 @@ use crate::dom::types::{FontFace, ImageBitmap, SVGSVGElement, UIEvent};
 use crate::dom::visualviewport::{VisualViewport, VisualViewportChanges};
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
+use crate::dom::window::idledeadline::IdleRequests;
 use crate::dom::window::layout_image::fetch_image_for_layout;
 use crate::dom::window::screen::Screen;
 use crate::dom::window::scrolling_box::{ScrollingBox, ScrollingBoxSource};
@@ -470,6 +474,9 @@ pub(crate) struct Window {
     /// and timers will be slowed down. [`Window`]s become throttled when their [`Document`] is
     /// no longer active or when the `WebView` that contains them is hidden.
     throttled: Cell<bool>,
+
+    /// Aegis patch 68.
+    idle_requests: IdleRequests,
 
     /// A shared marker for the validity of any cached layout values. A value of true
     /// indicates that any such values remain valid; any new layout that invalidates
@@ -1125,6 +1132,11 @@ impl Window {
             has_trustworthy_ancestor_origin,
             network_partition_key,
         }
+    }
+
+    /// Aegis patch 68.
+    pub(crate) fn idle_requests(&self) -> &IdleRequests {
+        &self.idle_requests
     }
 
     #[expect(unsafe_code)]
@@ -2020,6 +2032,20 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         let doc = self.Document();
         doc.cancel_animation_frame(ident);
         Ok(())
+    }
+
+    /// <https://w3c.github.io/requestidlecallback/#the-requestidlecallback-method>
+    fn RequestIdleCallback(
+        &self,
+        callback: RootedCallback<IdleRequestCallback>,
+        options: &IdleRequestOptions,
+    ) -> u32 {
+        self.idle_requests.add(self, callback, options)
+    }
+
+    /// <https://w3c.github.io/requestidlecallback/#the-cancelidlecallback-method>
+    fn CancelIdleCallback(&self, handle: u32) {
+        self.idle_requests.cancel(handle);
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-window-postmessage>
@@ -4435,6 +4461,7 @@ impl Window {
             user_scripts,
             player_context,
             throttled: Cell::new(false),
+            idle_requests: Default::default(),
             layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
             current_event: MutNullableDom::new(None),
             trusted_types: Default::default(),

@@ -141,6 +141,7 @@ const SCENARIOS: &[Scenario] = &[
         letters_can_have_a_background,
     ),
     ("text_can_run_down", text_can_run_down),
+    ("pages_can_work_later", pages_can_work_later),
     ("scroll_bars_work", scroll_bars_work),
     ("busy_pages_go_on_scrolling", busy_pages_go_on_scrolling),
     ("sound_and_video_play", sound_and_video_play),
@@ -3195,6 +3196,43 @@ fn letters_can_have_a_background(dir: &Path) {
         b.js(&format!("place.innerHTML = `{html}`; 0"));
         assert_eq!(colors(&mut b), expected, "{name}");
     }
+}
+
+/// `requestIdleCallback` (patch 68, D-075): in order, with an end that is near, and never twice.
+fn pages_can_work_later(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>start</title><script>
+            const log = [];
+            const some = d => d.timeRemaining() > 0 && d.timeRemaining() <= 50;
+            requestIdleCallback(d => {
+                log.push('first', d instanceof IdleDeadline && some(d) && !d.didTimeout);
+                requestIdleCallback(() => {
+                    log.push('asked meanwhile');
+                    let n = 0;
+                    const again = () => {
+                        n += 1;
+                        if (n < 5) requestIdleCallback(again);
+                        else document.title = log.join(' ');
+                    };
+                    again();
+                });
+                // Takes all of its time, so that only what cannot wait comes in the same turn.
+                while (d.timeRemaining() > 0);
+            });
+            const gone = requestIdleCallback(() => log.push('cancelled'));
+            requestIdleCallback(() => { log.push('second'); throw 'a mistake'; });
+            requestIdleCallback(d => log.push('cannot wait', d.didTimeout), { timeout: 1 });
+            cancelIdleCallback(gone);
+            cancelIdleCallback(12345);
+            log.push('now');
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("now first true cannot wait true second asked meanwhile");
 }
 
 /// `writing-mode`, as at the side of Myntra and in Japanese (patch 38, D-065). Edge puts every
