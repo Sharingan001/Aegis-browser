@@ -159,9 +159,13 @@ try {
         }).AddArgument($server).AddArgument($page).AddArgument($feed).AddArgument($pictures)
     [void]$answers.BeginInvoke()
     if ($Only -in '', 'feed') {
+        # A page that never ends. Its pictures must not stay in the memory (D-072).
         $seen = Measure-Page 'feed' "http://localhost:$port/feed" 'feed'; $seen | Format-List
+        Assert-Limit 'feed: 95 of 100 pictures come within (ms)' $seen.Gap95 (2.5 * $beat)
+        Assert-Limit 'feed: 99 of 100 pictures come within (ms)' $seen.Gap99 (4 * $beat)
+        Assert-Limit 'feed: memory after scrolling (MB)' $seen.MemoryAfter 500
     }
-    if ($Only -eq 'feed') { return }
+    if ($Only -eq 'feed') { if ($broken) { throw "$($broken.Count) limits are broken" }; return }
     foreach ($name in 'calm', 'busy') {
         $seen = Measure-Page $name "http://localhost:$port/?$name"; $seen | Format-List
         Assert-Limit "$name`: 95 of 100 pictures come within (ms)" $seen.Gap95 (2.5 * $beat)

@@ -103,6 +103,8 @@ const SCENARIOS: &[Scenario] = &[
     ("pages_have_what_sites_expect", pages_have_what_sites_expect),
     ("icons_take_the_pages_colors", icons_take_the_pages_colors),
     ("long_texts_end_with_dots", long_texts_end_with_dots),
+    ("animated_pictures_move", animated_pictures_move),
+    ("shaders_are_kept", shaders_are_kept),
     ("cookies_have_a_largest_size", cookies_have_a_largest_size),
     ("files_do_not_fill_the_memory", files_do_not_fill_the_memory),
     (
@@ -1743,6 +1745,178 @@ fn icons_take_the_pages_colors(dir: &Path) {
     b.wait("the icon in the frame", |b| b.color() == "blue");
 }
 
+/// An animation in one color after the other, each for 200 ms.
+fn animation(side: u16, colors: &[[u8; 3]]) -> Vec<u8> {
+    let mut file = b"GIF89a".to_vec();
+    file.extend([side.to_le_bytes(), side.to_le_bytes()].concat());
+    // Four colors, then that it repeats for ever.
+    file.extend([0x91, 0, 0]);
+    file.extend((0..4).flat_map(|i| colors.get(i).copied().unwrap_or_default()));
+    file.extend(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\0\0\0");
+    for color in 0..colors.len() as u32 {
+        file.extend([0x21, 0xf9, 4, 0, 20, 0, 0, 0, 0x2c, 0, 0, 0, 0]);
+        file.extend([side.to_le_bytes(), side.to_le_bytes()].concat());
+        file.extend([0, 2]);
+        // Codes of three bits: 4 forgets the ones before, so that they stay so short. 5 ends.
+        let mut codes = Vec::new();
+        for _ in 0..usize::from(side).pow(2).div_ceil(2) {
+            codes.extend([4, color, color]);
+        }
+        codes.push(5);
+        let (mut bits, mut count, mut bytes) = (0u32, 0, Vec::new());
+        for code in codes {
+            bits |= code << count;
+            count += 3;
+            while count >= 8 {
+                bytes.push(bits as u8);
+                bits >>= 8;
+                count -= 8;
+            }
+        }
+        bytes.push(bits as u8);
+        for part in bytes.chunks(255) {
+            file.push(part.len() as u8);
+            file.extend(part);
+        }
+        file.push(0);
+    }
+    file.push(0x3b);
+    file
+}
+
+/// Their pictures are read from the memory of the page (patch 60, D-072).
+fn animated_pictures_move(dir: &Path) {
+    // One that is copied, because it is small, and one that is not.
+    let files = [40, 400].map(|side| animation(side, &[[255, 0, 0], [0, 0, 255], [0, 255, 0]]));
+    let server = Server::listen(move |mut stream: TcpStream, _| {
+        let request = read_request(&mut stream);
+        let file = ["GET /small", "GET /large"]
+            .iter()
+            .position(|p| request.starts_with(p));
+        let answer = match file {
+            Some(n) => {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    files[n].len()
+                );
+                [head.as_bytes(), &files[n]].concat()
+            }
+            None => page(
+                "",
+                "<title>loading</title><style>body { margin: 0 } img { position: absolute; top: 0 }</style>
+                <img src=/small.gif><img src=/large.gif style='left: 100px'>
+                <script>onload = () => document.title = 'loaded'</script>",
+            ),
+        };
+        let _ = stream.write_all(&answer);
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("loaded");
+    // Each comes, in this order, and again after the last one.
+    for x in [20, 300] {
+        let mut seen = Vec::new();
+        b.wait("all colors", |b| {
+            let [r, g, bl, _] = b.see(move |at| at(x, 20));
+            let color = match (r, g, bl) {
+                (255, 0, 0) => 0,
+                (0, 0, 255) => 1,
+                (0, 255, 0) => 2,
+                other => panic!("{other:?} at {x}"),
+            };
+            if seen.last() != Some(&color) {
+                seen.push(color);
+            }
+            seen.len() > 5
+        });
+        assert!(
+            seen.windows(2).all(|two| (two[0] + 1) % 3 == two[1]),
+            "{seen:?}"
+        );
+    }
+    // Others that take their place are not mixed up with them.
+    b.js("for (const i of document.images) i.src = i.src.includes('small') ? '/large.gif?2' : '/small.gif?2'; 0");
+    b.wait("the other way round", |b| {
+        b.js("[...document.images].map(i => i.complete && i.naturalWidth).join()") == text("400,40")
+    });
+    b.settle();
+    let at = b.see(|at| [at(90, 300), at(130, 20)]);
+    assert!(
+        at.iter()
+            .all(|c| c[..3].contains(&255) && c[..3].contains(&0)),
+        "{at:?}"
+    );
+}
+
+/// The programs of the graphics card, which take long to make (patch 61, D-072).
+fn shaders_are_kept(dir: &Path) {
+    // The engine starts only once in a process.
+    const CELL: &str = "AEGIS_TEST_CELL";
+    if let Ok(id) = std::env::var(CELL) {
+        let server = Server::start(|_| {
+            page(
+                "",
+                "<title>start</title><style>body { margin: 0; background: #f00 }</style>
+                <p style='margin: 200px; border-radius: 9px; box-shadow: 0 0 9px; filter: blur(2px)'>text",
+            )
+        });
+        let mut b = Browser::start(&id, dir);
+        b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+        b.wait_title("start");
+        assert_eq!(b.color(), "red");
+        b.settle();
+        return b.close();
+    }
+    let look = |id: &str| {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--scenario", "shaders_are_kept"])
+            .arg(dir)
+            .env(CELL, id)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status}");
+    };
+    let file = dir.join("standard").join("engine").join("shaders");
+    // Tabs that keep nothing do not keep these either.
+    look("standard~");
+    assert!(
+        find(dir, "shaders").is_empty(),
+        "{:?}",
+        find(dir, "shaders")
+    );
+    look("standard");
+    let first = fs::read(&file).unwrap();
+    assert!(first.len() > 10_000);
+    // The second start needs nothing new, so the file is not written again.
+    let written = fs::metadata(&file).unwrap().modified().unwrap();
+    look("standard");
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), written);
+    // The card must not get a damaged file. It is made again.
+    let mut damaged = first.clone();
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 1;
+    for bad in [damaged, first[..first.len() / 2].to_vec(), Vec::new()] {
+        fs::write(&file, &bad).unwrap();
+        look("standard");
+        assert!(fs::read(&file).unwrap().len() > 10_000);
+        assert_ne!(fs::read(&file).unwrap(), bad);
+    }
+}
+
+/// All files with this name.
+fn find(folder: &Path, name: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(find(&path, name));
+        } else if entry.file_name() == name {
+            found.push(path);
+        }
+    }
+    found
+}
+
 /// Servers refuse requests with more. YouTube counts on it (patch 59, D-072).
 fn cookies_have_a_largest_size(dir: &Path) {
     let server = Server::start(|path| {
@@ -1832,8 +2006,8 @@ fn two_colors(width: u32, height: u32, colors: [[u8; 3]; 2]) -> Vec<u8> {
     let mut file = b"BM".to_vec();
     let mut number = |n: u32| file.extend(n.to_le_bytes());
     number(62 + (row as u32 * height));
-    [0, 62, 40, width, height, 1 | 1 << 16].map(&mut number);
-    [0, 0, 0, 0, 2, 2].map(&mut number);
+    let numbers = [0, 62, 40, width, height, 1 | 1 << 16, 0, 0, 0, 0, 2, 2];
+    numbers.into_iter().for_each(number);
     for [r, g, b] in colors {
         file.extend([b, g, r, 0]);
     }

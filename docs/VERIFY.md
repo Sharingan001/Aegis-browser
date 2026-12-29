@@ -37,6 +37,8 @@ version was removed (D-029).
 | Boxes lie where Edge puts them: rows, fields, floating boxes, reversed rows, cells of tables and pages without a doctype | `boxes_lie_as_in_other_browsers`; needs our changed `servo-layout`, `servo-script` and `stylo` (D-064, D-068, D-069) |
 | `:has()` notices changes; icons that are drawn elsewhere in the page appear; a background can fill only the letters | `styles_can_ask_what_is_inside`, `shared_icons_are_drawn`, `letters_can_have_a_background` (D-064) |
 | Rows of links, in which no line may break inside a link, end where they end in Edge | `boxes_lie_as_in_other_browsers`; needs our changed `servo-layout` and `servo-script` (D-071) |
+| Pictures that are far away leave the memory and come back in time; the network cache has a size; cookies have at most 4,096 bytes | `far_pictures_leave_the_memory`, `files_do_not_fill_the_memory`, `cookies_have_a_largest_size`; needs our changed `servo-net`, `servo-layout` and `servo-pixels` (D-072) |
+| WebRender 0.70.1 reads pictures from shared memory, tells when it has read one for the last time, and takes programs of the graphics card from a file | `animated_pictures_move`, `shaders_are_kept`; needs our changed `servo-paint` (D-072) |
 | Vertical text is laid out and drawn | `text_can_run_down`; needs our changed `servo-layout` and `servo-fonts` (D-065) |
 | Everything that can be scrolled has a bar, and the page hears nothing of it | `scroll_bars_work` (D-066) |
 | Scrolling goes on while the scripts of a page work, and a page can still keep the wheel | `busy_pages_go_on_scrolling`; needs our changed `servo-paint` (D-067). `tests/smooth.ps1` measures the real window, by hand: on 2026-12-29, 0.17.0 and 0.18.0 kept every limit |

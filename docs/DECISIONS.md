@@ -1955,3 +1955,39 @@ the page is the same as a fresh one. The first version failed that in 5 cases, w
 - `normal` inside of `nowrap`: the last line of such a box can stay too long. `<wbr>` inside of `nowrap` does not break the line, as it does in Edge.
 - Between a picture and a space in a `nowrap` box before it, a line can break where Edge does not.
 - A box that has padding and begins with a space: its padding goes to the next line together with its text. In Edge, it can stay behind.
+
+## D-072 - 2026-12-29 - Pages that never end
+
+**Decision (owner):** long scrolling must be as smooth as in other browsers, with less memory and work of the processor. YouTube was named, too.
+
+**What was wrong:** not the scrolling itself, but what such a page leaves behind. After 42 seconds of Reddit, Aegis took 9.1 GB and 1,200 threads. This computer has 15.6 GB, so Windows had to move
+memory to the disk, and everything became slow. Seven causes, each repaired on its own:
+
+| Cause | Repair | Before | Now |
+|---|---|---|---|
+| Every video kept its decoder, ten or more threads and its file until the page was closed, also when it was paused or gone | A video that stands still for 3 seconds gives them back, and goes on from the same place. Before the first start half a second is enough. Up to 720p a decoder gets 2 threads, up to 1080p 4 (`src/media.rs`, `src/decoder.rs`) | 9GAG: 426 threads, 1,367 MB in the page | 90 threads, 581 MB |
+| The page kept the unpacked pixels of each picture that the browser already had | **Patch 56** (`vendor/servo-pixels`, new): it keeps the file, and unpacks it again if a script draws with the picture | 40 test pictures: about 300 MB in the page | 14 MB |
+| The browser kept every picture of a page, however far away | **Patch 57** (`vendor/servo-net`, `vendor/servo-layout`, `vendor/servo-script`): 128 MB for each page process. What is more than four windows away becomes a preview of 64 pixels, the farthest first, and is unpacked again three windows before the user is there. Photos get as many pixels as they are shown with | The same test: 399 MB | 232 to 280 MB |
+| The network cache counted files, not bytes | **Patch 58** (`vendor/servo-net`): 64 MB in memory. The largest files go first, then the oldest | 9GAG: 129 MB | at most 64 MB |
+| YouTube tries to set a cookie of 700,000 bytes for a short film. The engine kept it, sent it with each request, and YouTube refused them all: "You're offline" | **Patch 59** (`vendor/servo-net`): name and value together have at most 4,096 bytes, as the standard says | 3 Shorts, then none | 24 in the same time |
+| The thread that draws the window copied each picture of the page, also each one of a video and all of an animation | **Patch 60** (`vendor/servo-paint`): the graphics card gets them from the memory that the page shares. WebRender says when it has read one for the last time | Tumblr: up to 173 ms for one | none over 2 ms |
+| The programs of the graphics card were compiled again after each start, when a page first needed them | **Patch 61** (`vendor/servo-paint`): kept in the profile, 0.8 MB, in the file `engine/shaders` | up to 170 ms | up to 23 ms from the second start |
+
+Together, 42 seconds of Reddit take 1.7 GB instead of 9.1 GB, and 200 threads instead of 1,200. A search on YouTube: 1.1 GB instead of 1.5 GB.
+
+**Safety:** nothing was given up for speed. The size of each picture is checked before the graphics card reads it, because the memory belongs to a page that is not trusted. A damaged file of programs is
+not given to the driver. It says nothing about pages, and disposable Cells write none. Large cookies are refused before they are stored.
+
+**Alternatives:** smaller limits for all pages would unpack pictures again and again. No picture is given up while there is room. Asking the page for a picture only when it is seen, as other browsers do,
+shows empty places when somebody scrolls fast. The preview fills them.
+
+**Tests:** `far_pictures_leave_the_memory` (fails without patch 57: 399 MB), `files_do_not_fill_the_memory`, `cookies_have_a_largest_size`, `animated_pictures_move`, `shaders_are_kept`, and unit tests of the
+player: `a_film_that_stands_still_gives_back_its_decoder`, `a_film_in_pieces_goes_on_after_a_rest`, `small_films_get_few_threads`. `tests/smooth.ps1` has a new page, `feed`.
+
+**Limits:**
+
+- The limit of 128 MB is for each page process, so ten large pages in ten tabs can still take a lot. Tabs in the back do not give up more than others.
+- Animated pictures are kept whole. All their pictures stay in the memory while the page has them.
+- What scripts of a page keep is not limited.
+- Whoever scrolls back very fast can see the preview for a moment.
+- The first start after an update, or after a new driver, compiles the programs of the graphics card once more.

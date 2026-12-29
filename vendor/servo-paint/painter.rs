@@ -51,6 +51,7 @@ use webrender_api::{
     self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
     DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId, FontInstanceFlags,
     FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation,
+    ImageDescriptor,
     ImageData, ImageKey, NativeFontHandle, PipelineId as WebRenderPipelineId, PropertyBinding,
     PropertyBindingKey, PropertyValue, ReferenceFrameKind, RenderReasons, SampledScrollOffset,
     SpaceAndClipInfo, SpatialId, TransformStyle,
@@ -62,6 +63,8 @@ use crate::paint::{RepaintReason, WebRenderDebugOption};
 use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
 use crate::render_notifier::RenderNotifier;
 use crate::screenshot::ScreenshotTaker;
+use crate::shader_store::ShaderStore;
+use crate::shared_pictures::{Handlers, SharedPictures};
 use crate::web_content_animation::WebContentAnimator;
 #[cfg(feature = "webgl")]
 use crate::webrender_external_images::WebGLExternalImages;
@@ -127,7 +130,8 @@ pub(crate) struct Painter {
 
     /// A cache that stores data for all animating images uploaded to WebRender. This is used
     /// for animated images, which only need to update their offset in the data.
-    animation_image_cache: FxHashMap<ImageKey, Arc<Vec<u8>>>,
+    /// Aegis patch 60: the memory of the pictures, which belongs to the page too.
+    shared_pictures: SharedPictures,
 
     /// A [`WebContentAnimator`] used to manage web content-derived animations. Currently this only
     /// manages blinking caret animations.
@@ -253,6 +257,8 @@ impl Painter {
                 enable_dithering: true,
                 clear_color,
                 upload_method,
+                // Aegis patch 61.
+                cached_programs: ShaderStore::cache(opts::get().config_dir.as_deref()),
                 workers,
                 size_of_op: Some(servo_allocator::usable_size),
                 // This ensures that we can use the `PainterId` as the `IdNamespace`, which allows mapping
@@ -267,7 +273,12 @@ impl Painter {
         )
         .expect("Unable to initialize WebRender.");
 
-        webrender_renderer.set_external_image_handler(external_image_handlers);
+        let shared_pictures = SharedPictures::default();
+        webrender_renderer.set_external_image_handler(Box::new(Handlers {
+            others: external_image_handlers,
+            ours: shared_pictures.clone(),
+            locked: FxHashMap::default(),
+        }));
 
         let webrender_api = webrender_api_sender.create_api_by_client(painter_id.into());
         let webrender_document = webrender_api.add_document(rendering_context.size2d().to_i32());
@@ -292,7 +303,7 @@ impl Painter {
             webrender_gl,
             last_mouse_move_position: None,
             frame_delayer: Default::default(),
-            animation_image_cache: FxHashMap::default(),
+            shared_pictures,
             web_content_animator: WebContentAnimator::new(
                 paint.event_loop_waker.clone_box(),
                 (*timer_refresh_driver).clone(),
@@ -1140,21 +1151,27 @@ impl Painter {
             .prepare_screenshot_requests_for_render(self)
     }
 
-    fn serializable_image_data_to_image_data_maybe_caching(
-        &mut self,
+    /// Aegis patch 60: this copied every picture.
+    fn image_data(
+        &self,
+        transaction: &mut Transaction,
         key: ImageKey,
+        descriptor: &ImageDescriptor,
         data: SerializableImageData,
         is_animated_image: bool,
-    ) -> ImageData {
+    ) -> Option<ImageData> {
         match data {
-            SerializableImageData::Raw(shared_memory) => {
-                let data = shared_memory.into_arc_vec();
-                if is_animated_image {
-                    self.animation_image_cache.insert(key, Arc::clone(&data));
-                }
-                ImageData::Raw(data)
+            SerializableImageData::Raw(shared_memory) => self.shared_pictures.keep(
+                transaction,
+                key,
+                descriptor,
+                shared_memory,
+                is_animated_image,
+            ),
+            SerializableImageData::External(image) => {
+                self.shared_pictures.forget(transaction, key);
+                Some(ImageData::External(image))
             },
-            SerializableImageData::External(image) => ImageData::External(image),
         }
     }
 
@@ -1163,39 +1180,31 @@ impl Painter {
         for update in updates {
             match update {
                 ImageUpdate::AddImage(key, description, data, is_animated_image) => {
-                    txn.add_image(
-                        key,
-                        description,
-                        self.serializable_image_data_to_image_data_maybe_caching(
-                            key,
-                            data,
-                            is_animated_image,
-                        ),
-                        None,
-                    );
+                    if let Some(data) =
+                        self.image_data(&mut txn, key, &description, data, is_animated_image)
+                    {
+                        txn.add_image(key, description, data, None);
+                    }
                 },
                 ImageUpdate::DeleteImage(key) => {
                     txn.delete_image(key);
                     self.frame_delayer.delete_image(key);
-                    self.animation_image_cache.remove(&key);
+                    self.shared_pictures.forget(&mut txn, key);
                 },
                 ImageUpdate::UpdateImage(key, desc, data, epoch) => {
                     if let Some(epoch) = epoch {
                         self.frame_delayer.update_image(key, epoch);
                     }
-                    txn.update_image(key, desc, data.into(), &DirtyRect::All)
+                    if let Some(data) = self.image_data(&mut txn, key, &desc, data, false) {
+                        txn.update_image(key, desc, data, &DirtyRect::All);
+                    }
                 },
                 ImageUpdate::UpdateImageForAnimation(image_key, desc) => {
-                    let Some(image) = self.animation_image_cache.get(&image_key) else {
+                    let Some(image) = self.shared_pictures.again(image_key, &desc) else {
                         error!("Could not find image key in image cache.");
                         continue;
                     };
-                    txn.update_image(
-                        image_key,
-                        desc,
-                        ImageData::new_shared(image.clone()),
-                        &DirtyRect::All,
-                    );
+                    txn.update_image(image_key, desc, image, &DirtyRect::All);
                 },
             }
         }

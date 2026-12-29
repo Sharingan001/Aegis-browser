@@ -28,6 +28,8 @@ mod pipeline_details;
 mod refresh_driver;
 mod render_notifier;
 mod screenshot;
+mod shader_store;
+mod shared_pictures;
 mod touch;
 mod web_content_animation;
 #[cfg(feature = "webgl")]
