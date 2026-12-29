@@ -9,8 +9,8 @@ window, tabs, storage and protection rules, and draws pages with
 
 Made by **Kavryn**. Created by **Ishan Munday**.
 
-**A preview. Do not use it for real banking or hostile pages yet:** page code runs
-in a Windows sandbox, but nobody outside the project has reviewed it.
+**Nobody outside the project has reviewed its security yet.** Page code runs in a Windows
+sandbox, but do not use Aegis for real banking or hostile pages until then.
 
 [Install](#install) · [Presets](#presets) · [Protection](#protection) ·
 [Everyday browsing](#everyday-browsing) · [Limits](#honest-limits) · [Build](#build-and-run)
@@ -24,8 +24,9 @@ card, only slower.
 2. Open it. Windows warns about an unknown publisher, because the project has no code signing
    certificate. "More info" and "Run anyway" go on. Do this only with a file from that page.
 
-It installs for your Windows account only and needs no administrator rights. Removing it keeps
-your browsing data unless you choose to delete that too.
+It installs for your Windows account only and needs no administrator rights. You choose whether Aegis
+appears in the Start menu and on the desktop. Everything it needs is in this one file. Removing it, in
+the settings of Windows, keeps your browsing data unless you choose to delete that too.
 
 Aegis looks for updates when you ask it to, or each time a window opens if you turn that on. It
 accepts only updates signed with the project's key.

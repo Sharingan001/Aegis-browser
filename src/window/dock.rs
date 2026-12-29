@@ -661,7 +661,7 @@ impl View<'_> {
             .with_profile(|p| (p.history.len(), p.bookmarks.len(), p.problems.len()));
         let settings = &self.settings;
         vec![
-            ("Aegis", format!("{} (preview)", update::VERSION)),
+            ("Aegis", update::VERSION.into()),
             ("Engine", "Servo 0.9.0".into()),
             ("Computer", std::env::consts::ARCH.into()),
             ("Preset", self.preset.label.into()),

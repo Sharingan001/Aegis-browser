@@ -18,9 +18,9 @@ fn main() {
         .expect("the browser has a version");
     println!("cargo:rustc-env=AEGIS_VERSION={version}");
     // Buttons as Windows draws them today, and no question for administrator rights.
-    println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
     println!(
-        "cargo:rustc-link-arg-bins=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='amd64' publicKeyToken='6595b64144ccf1df' language='*'"
+        "cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='amd64' publicKeyToken='6595b64144ccf1df' language='*'"
     );
     println!("cargo:rerun-if-changed=../branding/icons/aegis.ico");
     winresource::WindowsResource::new()
@@ -38,10 +38,15 @@ fn main() {
     let packed = File::create(out).unwrap();
     if let Some(folder) = std::env::var_os("AEGIS_FILES").map(PathBuf::from) {
         let mut encoder = zstd::Encoder::new(packed, 19).unwrap();
-        for name in FILES {
+        let files = FILES.map(|name| {
             let path = folder.join(name);
             println!("cargo:rerun-if-changed={}", path.display());
-            let data = fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        });
+        // The size of everything, then the size and the content of each.
+        let all: usize = files.iter().map(Vec::len).sum();
+        encoder.write_all(&(all as u64).to_le_bytes()).unwrap();
+        for data in files {
             encoder
                 .write_all(&(data.len() as u64).to_le_bytes())
                 .unwrap();

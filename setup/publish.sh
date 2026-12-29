@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Signs the installer in the current folder and publishes it as a preview.
+# Signs the installer in the current folder and publishes it.
 # Needs VERSION, and KEY: the text of the private key. Without KEY it signs with a key
 # made on the spot, checks that, publishes nothing and fails.
 set -euo pipefail
@@ -28,5 +28,5 @@ if [ -z "${KEY:-}" ]; then
     echo "::error::Aegis $VERSION was not published: the repository has no secret named AEGIS_UPDATE_KEY."
     exit 1
 fi
-gh release create "v$VERSION" aegis-setup.exe update.json --prerelease --target "$GITHUB_SHA" \
-    --title "Aegis $VERSION (preview)" --notes-file "$root/docs/RELEASE_NOTES.md"
+gh release create "v$VERSION" aegis-setup.exe update.json --target "$GITHUB_SHA" \
+    --title "Aegis $VERSION" --notes-file "$root/docs/RELEASE_NOTES.md"

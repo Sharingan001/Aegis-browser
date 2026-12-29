@@ -1,5 +1,5 @@
-**A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
-has reviewed its security.
+**Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
+hostile pages until then.
 
 **New in 0.19.0:**
 

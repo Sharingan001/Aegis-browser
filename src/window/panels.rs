@@ -188,7 +188,7 @@ impl View<'_> {
                     theme::logo(ui.painter(), mark);
                     ui.vertical(|ui| {
                         ui.heading("Aegis by Kavryn");
-                        ui.label(format!("Version {}, a preview", update::VERSION));
+                        ui.label(format!("Version {}", update::VERSION));
                     });
                 });
                 ui.add_space(6.0);

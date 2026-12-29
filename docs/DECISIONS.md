@@ -2015,3 +2015,27 @@ By hand: with the first fault put back, the page on Tumblr failed and the browse
 - What scripts of a page keep is not limited.
 - Whoever scrolls back very fast can see the preview for a moment.
 - The first start after an update, or after a new driver, compiles the programs of the graphics card once more.
+
+## D-073 - 2026-12-29 - A setup window, icons, and no more "preview"
+
+**Decision (owner):** the installer gets icons in the Start menu and on the desktop and looks like that of a finished product. Releases are no longer called previews. This changes what D-039 says about them.
+
+- **"Preview" is only a word less.** What it stood for is still true: nobody outside the project has reviewed the security. The installer, the About panel, the README and the release notes go on saying that (rule 8),
+  and the last two still advise against real banking. GitHub now shows the newest release as "Latest".
+- **One window** for installing, updating and removing (`setup/src/window.rs`), in place of the message boxes: the question, the work with a bar, the result. It is made of Windows' own controls. So the keyboard, screen readers, high
+  contrast and every size of screen work, and the installer needs no new library. It is light also where Windows is dark, because Windows has no official way to make these controls dark.
+- **Icons:** both boxes are ticked at first. An update asks nothing and keeps what is there, so an icon that the user deleted stays away. Whoever has an older Aegis gets the icon on the desktop by opening the new installer once.
+- **Icons of others stay.** More products are called Aegis. The installer replaces and removes only icons that open this Aegis, and uses the name "Aegis Browser" where another one has the first name.
+- **An open Aegis:** the window waits and goes on by itself. Before, the user had to choose Retry. Cancelling and beginning are decided in one step, so a cancelled update never happens.
+- **Deleting data** needs a tick, which is off at first, and a second yes.
+- **Fixed folder:** the user cannot choose another one. The page sandbox gets the right to read this folder, and the uninstaller removes from it.
+- **"Installed apps" of Windows** gets links to the project and a quiet way to remove Aegis.
+- **Starting with Windows** was not built. "Startup menu" was understood as the Start menu.
+
+**Alternatives:** Inno Setup or WiX: another download, and tools that others maintain. A window drawn as the browser's own: it needs the graphics parts that it is about to install. Windows' task dialogs: only one box to tick.
+
+**Tests:** `setup/src/tests.rs` uses folders and a part of the registry of its own, so it runs where Aegis is installed, and GitHub runs it with every push: `the_window_installs_what_is_ticked`,
+`the_window_deletes_data_only_after_a_second_yes`, `nothing_changes_while_aegis_is_open`, `an_update_brings_back_nothing_the_user_removed`, `icons_of_other_programs_stay`, `everything_is_listed_and_goes_again`.
+`setup/tests/install.rs` still checks the files of a release, before it is published.
+
+**Limit:** Windows still warns about an unknown publisher, because the project has no code signing certificate.

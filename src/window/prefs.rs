@@ -1599,10 +1599,7 @@ impl View<'_> {
     }
 
     fn about(&mut self, rows: &mut Rows, new: &mut Settings) {
-        let version = format!(
-            "Version {}, a preview. Built on Servo 0.9.0.",
-            update::VERSION
-        );
+        let version = format!("Version {}. Built on Servo 0.9.0.", update::VERSION);
         rows.item("Aegis by Kavryn", &version, |ui| {
             self.command(ui, "About", Action::About);
         });

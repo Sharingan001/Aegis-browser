@@ -69,6 +69,9 @@ jobs:
         run: cargo test --release --locked --test live 2>&1 | Tee-Object log.txt
       - run: cargo clippy --release --locked --all-targets -- -D warnings 2>&1 | Tee-Object ../log.txt
         working-directory: setup
+      - name: The installer and its window
+        run: cargo test --release --locked --bins 2>&1 | Tee-Object ../log.txt
+        working-directory: setup
       # Shown on the run's page, which can be read without signing in.
       - name: What failed
         if: failure()

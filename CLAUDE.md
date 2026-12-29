@@ -61,7 +61,8 @@ are checked against this version. Re-run every check before changing it.
   `cargo test --release`.
 - A new control needs a scene in `src/window/controls.rs` if it is on a new page or panel (D-044).
 - Installer: `setup\make.ps1 -Browser <aegis.exe> -Target <short folder>` builds and tests it. `setup/` is a
-  crate of its own: run fmt and clippy there too.
+  crate of its own: run fmt, clippy and `cargo test --release --bins` there too. The last one is safe where Aegis is installed;
+  `tests/install.rs` is not and refuses. Its window is in `setup/src/window.rs`, of Windows' own controls (D-073).
 - Speed: `tests\smooth.ps1 -Browser <aegis.exe>` fails if a limit in docs/SYSTEM_DESIGN.md, "Speed", is broken (D-067). Run it before every
   release, and after every change to `src/window`, `vendor/servo-paint` or `vendor/servo-layout/display_list`. It needs a screen that is on,
   nothing in front of its window, and a mouse that nobody moves. GitHub cannot run it.

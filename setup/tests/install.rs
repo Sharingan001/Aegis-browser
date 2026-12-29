@@ -45,6 +45,18 @@ fn installs_refuses_while_running_and_removes() {
     let home = std::env::temp_dir().join(format!("aegis-setup-{}", std::process::id()));
     let program = home.join(r"Local\Programs\Aegis");
     let shortcut = home.join(r"Roaming\Microsoft\Windows\Start Menu\Programs\Aegis.lnk");
+    // Windows says where the desktop is, so this one is real.
+    let desktop = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "[Environment]::GetFolderPath('Desktop')",
+        ])
+        .output()
+        .unwrap();
+    let desktop = PathBuf::from(String::from_utf8(desktop.stdout).unwrap().trim());
+    let icon = desktop.join("Aegis.lnk");
+    assert!(desktop.is_absolute() && !icon.exists());
     let install = || run(Path::new(env!("CARGO_BIN_EXE_aegis-setup")), &home, "quiet");
     let same =
         |name: &str| fs::read(program.join(name)).unwrap() == fs::read(source.join(name)).unwrap();
@@ -59,7 +71,7 @@ fn installs_refuses_while_running_and_removes() {
     assert!(done.status.success(), "{done:?}");
     assert_eq!(names().len(), 9, "{:?}", names());
     assert!(names().iter().all(|n| same(n)));
-    assert!(shortcut.exists());
+    assert!(shortcut.exists() && icon.exists());
     let entry = listed().unwrap();
     assert!(
         [env!("AEGIS_VERSION"), "Kavryn", "uninstall.exe"]
@@ -98,7 +110,12 @@ fn installs_refuses_while_running_and_removes() {
     assert!(!install().status.success());
     assert_eq!(fs::read(program.join("LICENSES.txt")).unwrap(), b"old");
     drop(running);
+    fs::remove_file(&icon).unwrap();
     assert!(install().status.success());
+    assert!(
+        shortcut.exists() && !icon.exists(),
+        "a removed icon stays away"
+    );
     assert!(same("LICENSES.txt"), "an update replaces the files");
 
     let data = home.join(r"Local\Aegis\browser\standard");
