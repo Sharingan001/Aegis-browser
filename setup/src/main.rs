@@ -435,10 +435,18 @@ impl Setup {
         let setup = self.clone();
         let megabytes = self.size().unwrap_or(0).div_ceil(1_000_000);
         let place = self.program.display().to_string();
-        let greeting = self.installed().map_or_else(
-            || format!("The Setup Wizard will install Aegis {VERSION} on your computer."),
-            |old| format!("The Setup Wizard will replace Aegis {old} with version {VERSION}. Your Cells, bookmarks and settings stay."),
-        );
+        let greeting = if self.program.join("aegis.exe").exists() {
+            // Without its entry in Windows, its version is not known.
+            let old = self.installed().map_or_else(
+                || "the Aegis on your computer".into(),
+                |old| format!("Aegis {old}"),
+            );
+            format!(
+                "The Setup Wizard will replace {old} with version {VERSION}. Your Cells, bookmarks and settings stay."
+            )
+        } else {
+            format!("The Setup Wizard will install Aegis {VERSION} on your computer.")
+        };
         let questions = move |number: usize, choices: Choices| {
             let page = match number {
                 0 => {

@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Registry::{RRF_RT_ANY, RegGetValueW};
+use windows::Win32::System::Registry::{RRF_RT_ANY, RegDeleteKeyValueW, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, FindWindowExW, FindWindowW, GW_ENABLEDPOPUP, GetDlgItem, GetWindow, GetWindowTextW,
@@ -392,6 +392,28 @@ fn the_wizard_installs_what_is_ticked() {
     shown.tick(Choice::Launch);
     shown.click(IDOK.0);
     assert!(result.recv().unwrap());
+}
+
+/// Whoever has an Aegis hears that it is replaced, also when Windows forgot its version.
+#[test]
+fn an_update_is_greeted_as_one() {
+    let place = Place::new();
+    let greets = |begin: &str| {
+        let job = place.setup.install_window(false);
+        let text = (job.questions)(0, job.choices).unwrap().text;
+        assert!(text.starts_with(begin), "{text}");
+    };
+    greets("The Setup Wizard will install Aegis ");
+    place.setup.install(both(), GO_ON).unwrap();
+    greets(&format!(
+        "The Setup Wizard will replace Aegis {VERSION} with version {VERSION}."
+    ));
+    let entry = HSTRING::from(place.setup.key(ENTRY));
+    // SAFETY: the key belongs to this test, and the strings outlive the call.
+    unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &entry, w!("DisplayVersion")) }
+        .ok()
+        .unwrap();
+    greets("The Setup Wizard will replace the Aegis on your computer with version ");
 }
 
 #[test]

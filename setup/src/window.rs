@@ -106,7 +106,7 @@ pub struct Page {
     /// White, with the logo at the left: the first and the last page.
     outer: bool,
     title: String,
-    text: String,
+    pub text: String,
     pub parts: Vec<Part>,
     /// The button that goes on.
     next: &'static str,
