@@ -173,6 +173,59 @@ pub(crate) struct DisplayListBuilder<'a> {
 
     /// Knows whether the user wants dark pages (Aegis patch 29).
     device: &'a Device,
+
+    /// Where the pictures are (Aegis patch 57).
+    pictures: &'a mut Vec<PlacedPicture>,
+}
+
+/// Aegis patch 57: a picture on the page, and how many pixels of the page it covers.
+pub(crate) struct PlacedPicture {
+    key: wr::ImageKey,
+    node: ScrollTreeNodeId,
+    bounds: units::LayoutRect,
+    size: units::LayoutSize,
+}
+
+/// Aegis patch 57: tells the image cache which pictures the user may soon see.
+pub(crate) fn tell_where_pictures_are(paint_info: &PaintDisplayListInfo, pictures: &[PlacedPicture]) {
+    let Some(watcher) = pixels::pictures::WATCHER.get() else {
+        return;
+    };
+    let window = paint_info.viewport_details.layout_size();
+    let ratio = paint_info.viewport_details.hidpi_scale_factor.get();
+    let tree = &paint_info.scroll_tree;
+    let shown: Vec<_> = pictures
+        .iter()
+        .map(|picture| {
+            let offset = tree.reference_frame_offset(picture.node).to_vector();
+            let place = tree
+                .cumulative_node_to_root_transform(picture.node)
+                .to_transform()
+                .outer_transformed_box2d(&picture.bounds.translate(offset))
+                // Behind the user, who may turn it around.
+                .unwrap_or(units::LayoutRect::from_size(window));
+            let away = |start: f32, end: f32, window: f32| {
+                (start - window).max(-end).max(0.0) / window.max(1.0)
+            };
+            let covers = |size: f32, page: f32, screen: f32| match page > 0.0 {
+                true => size * screen / page * ratio,
+                false => 0.0,
+            };
+            pixels::pictures::Shown {
+                key: picture.key,
+                away: away(place.min.x, place.max.x, window.width).max(away(
+                    place.min.y,
+                    place.max.y,
+                    window.height,
+                )),
+                covers: (
+                    covers(picture.size.width, picture.bounds.width(), place.width()),
+                    covers(picture.size.height, picture.bounds.height(), place.height()),
+                ),
+            }
+        })
+        .collect();
+    (watcher.shown)(paint_info.pipeline_id.into(), &shown);
 }
 
 struct InspectorHighlight {
@@ -234,7 +287,9 @@ impl DisplayListBuilder<'_> {
         frame_focused: bool,
         masks: &mut MaskStore,
         device: &Device,
+        pictures: &mut Vec<PlacedPicture>,
     ) -> BuiltDisplayList {
+        pictures.clear();
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
         let pipeline_id = paint_info.pipeline_id;
@@ -283,6 +338,7 @@ impl DisplayListBuilder<'_> {
             turned: None,
             masks,
             device,
+            pictures,
         };
 
         // Clear any caret color from previous display list constructions.
@@ -618,6 +674,27 @@ impl DisplayListBuilder<'_> {
         );
 
         true
+    }
+
+    /// Aegis patch 57.
+    fn place_picture(
+        &mut self,
+        state: &TraversalState,
+        key: wr::ImageKey,
+        bounds: units::LayoutRect,
+        size: units::LayoutSize,
+        rendering: wr::ImageRendering,
+    ) {
+        let size = match rendering {
+            wr::ImageRendering::Pixelated => units::LayoutSize::new(f32::INFINITY, f32::INFINITY),
+            _ => size,
+        };
+        self.pictures.push(PlacedPicture {
+            key,
+            node: state.spatial_id,
+            bounds,
+            size,
+        });
     }
 
     fn common_properties(
@@ -1007,6 +1084,7 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         let common = self.common_properties(state, clip, &style);
 
         if let Some(image_key) = fragment.image_key {
+            self.place_picture(state, image_key, rect, rect.size(), image_rendering);
             self.wr().push_image(
                 &common,
                 rect,
@@ -2202,6 +2280,13 @@ impl<'a> BuilderForBoxFragment<'a> {
                     };
 
                     if let Some(layer) = layer {
+                        builder.place_picture(
+                            state,
+                            image_key,
+                            layer.bounds,
+                            if layer.repeat { layer.tile_size } else { layer.bounds.size() },
+                            style.get_image_rendering().to_webrender(),
+                        );
                         let needs_blending = layer.blend_mode != BackgroundBlendMode::Normal;
                         if needs_blending {
                             push_stacking_context(builder, layer.blend_mode, Default::default());
@@ -2518,6 +2603,9 @@ impl<'a> BuilderForBoxFragment<'a> {
                 width = size.width;
                 height = size.height;
                 let image_rendering = style.get_image_rendering().to_webrender();
+                // It is cut into parts by its own pixels, so it has to have all of them.
+                let all = units::LayoutSize::new(f32::INFINITY, f32::INFINITY);
+                builder.place_picture(state, key, border_image_area.to_box2d(), all, image_rendering);
                 NinePatchBorderSource::Image(key, image_rendering)
             },
             Ok(ResolvedImage::Gradient(gradient)) => {

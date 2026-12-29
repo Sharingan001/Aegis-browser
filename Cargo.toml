@@ -125,6 +125,8 @@ servo-layout = { path = "vendor/servo-layout" }
 # Tells the browser where a redirect leads, so that Link Guard can stop it (D-035).
 servo-net = { path = "vendor/servo-net" }
 servo-paint = { path = "vendor/servo-paint" }
+# A picture that the browser has does not lie unpacked in the page too (D-072).
+servo-pixels = { path = "vendor/servo-pixels" }
 # Offers pages only the fonts that every Windows has (D-055).
 servo-fonts = { path = "vendor/servo-fonts" }
 # Tells pages that they can bring films in pieces. The rest of it is in servo-script (D-058).

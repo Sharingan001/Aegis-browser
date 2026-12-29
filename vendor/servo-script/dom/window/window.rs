@@ -3684,6 +3684,14 @@ impl Window {
         cx: &mut JSContext,
         pinch_zoom_infos: PinchZoomInfos,
     ) {
+        // Aegis patch 57: the user may look closer than the page knows. Then a large picture has to
+        // have all its pixels.
+        if self.is_top_level() &&
+            let Some(watcher) = pixels::pictures::WATCHER.get()
+        {
+            (watcher.zoomed)(pinch_zoom_infos.zoom_factor.get() > 1.0);
+        }
+
         // We doesn't need to do anything if the following condition is fulfilled. Since there are no JS listener
         // to fire and we could reconstruct visual viewport from layout viewport in case JS access it.
         if pinch_zoom_infos.rect == Rect::from_size(self.viewport_details().size) &&

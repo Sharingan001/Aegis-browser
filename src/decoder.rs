@@ -217,8 +217,8 @@ fn graphics() -> Result<Graphics> {
 pub fn limit_threads(decoder: &ICodecAPI, (width, height): (u32, u32)) {
     // Windows refuses it without a sign.
     let threads: i32 = match width * height {
-        0..=921_600 => 2,
-        ..=2_088_960 => 4,
+        ..=921_600 => 2,
+        921_601..=2_088_960 => 4,
         _ => return,
     };
     // SAFETY: a plain call with values that outlive it. A decoder without this setting refuses.

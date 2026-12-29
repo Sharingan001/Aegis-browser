@@ -92,7 +92,8 @@ use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap, Accessi
 use crate::containers::note_sizes;
 use crate::context::{CachedImageOrError, ImageResolver, LayoutContext};
 use crate::display_list::{
-    DisplayListBuilder, HitTest, MaskStore, PaintTimingHandler, StackingContextTree,
+    DisplayListBuilder, HitTest, MaskStore, PaintTimingHandler, PlacedPicture, StackingContextTree,
+    tell_where_pictures_are,
     TopLayerContents,
 };
 use crate::dom::NodeExt;
@@ -226,6 +227,9 @@ pub struct LayoutThread {
 
     /// The masks of boxes (Aegis patch 28).
     masks: RefCell<MaskStore>,
+
+    /// The pictures of the last display list (Aegis patch 57).
+    pictures: RefCell<Vec<PlacedPicture>>,
 
     /// Aegis patch 50: styles of elements that are not shown, and the version of the document that
     /// they belong to. Emptied by every layout and by every change of the document.
@@ -798,6 +802,7 @@ impl Layout for LayoutThread {
             .paint_info
             .scroll_tree
             .set_all_scroll_offsets(scroll_states);
+        tell_where_pictures_are(&stacking_context_tree.paint_info, &self.pictures.borrow());
 
         // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
         // makes every one of them stale without any reflow occurring. Requesting an accessibility
@@ -959,6 +964,7 @@ impl LayoutThread {
             fragment_tree: Default::default(),
             stacking_context_tree: Default::default(),
             masks: RefCell::new(masks),
+            pictures: Default::default(),
             hidden_styles: Default::default(),
             paint_api: config.paint_api,
             stylist: Stylist::new(device, QuirksMode::NoQuirks),
@@ -1745,7 +1751,9 @@ impl LayoutThread {
             reflow_request.frame_focused,
             &mut self.masks.borrow_mut(),
             self.stylist.device(),
+            &mut self.pictures.borrow_mut(),
         );
+        tell_where_pictures_are(&stacking_context_tree.paint_info, &self.pictures.borrow());
 
         stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
         stacking_context_tree.paint_info.paint_timing_report = paint_timing_handler
@@ -1815,6 +1823,7 @@ impl LayoutThread {
                 offset,
                 external_scroll_id,
             );
+            tell_where_pictures_are(&stacking_context_tree.paint_info, &self.pictures.borrow());
 
             if self.accessibility_active() &&
                 let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
@@ -1883,6 +1892,8 @@ impl LayoutThread {
         self.paint_api
             .send_display_list(self.webview_id, &paint_info, empty_display_list);
         self.last_display_list_was_empty.set(true);
+        self.pictures.borrow_mut().clear();
+        tell_where_pictures_are(&paint_info, &[]);
         self.have_ever_generated_display_list.set(true);
 
         Some(ReflowResult {

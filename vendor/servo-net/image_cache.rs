@@ -23,7 +23,7 @@ use net_traits::image_cache::{
 };
 use net_traits::request::CorsSettings;
 use net_traits::{FetchResponseMsg, Metadata, NetworkError};
-use paint_api::{CrossProcessPaintApi, ImageUpdate, SerializableImageData};
+use paint_api::{CrossProcessPaintApi, ImageUpdate};
 use parking_lot::Mutex;
 use pixels::{CorsStatus, ImageFrame, ImageMetadata, PixelFormat, RasterImage, load_from_memory};
 use profile_traits::mem::{Report, ReportKind};
@@ -40,6 +40,7 @@ use webrender_api::ImageKey as WebRenderImageKey;
 use webrender_api::units::DeviceIntSize;
 
 use crate::image_cache::KeyCacheState::PipelineClosed;
+use crate::pictures::{self, Ready};
 
 const MAX_SVG_DEPTH: u32 = 500;
 
@@ -98,7 +99,7 @@ fn parse_svg_document_in_memory(
 
 fn decode_bytes_sync(
     key: LoadKey,
-    bytes: &[u8],
+    bytes: &Arc<Vec<u8>>,
     cors: CorsStatus,
     content_type: Option<Mime>,
     usvg_options: Arc<usvg::Options>,
@@ -121,7 +122,11 @@ fn decode_bytes_sync(
                 })
             })
     } else {
-        load_from_memory(bytes, cors).map(DecodedImage::Raster)
+        // Aegis patch 57: it is made ready here, where nobody waits for it.
+        load_from_memory(bytes, cors).map(|mut image| {
+            let ready = pictures::prepare(&mut image, Some(bytes));
+            DecodedImage::Raster(image, ready)
+        })
     };
 
     DecoderMsg { key, image }
@@ -129,18 +134,17 @@ fn decode_bytes_sync(
 
 fn set_webrender_image_key(
     paint_api: &CrossProcessPaintApi,
+    pipeline_id: PipelineId,
     image: &mut RasterImage,
+    ready: Option<Ready>,
     image_key: WebRenderImageKey,
 ) {
     if image.id.is_some() {
         return;
     }
 
-    let (descriptor, ipc_shared_memory, should_be_cached) =
-        image.webrender_image_descriptor_and_data_for_frame(0);
-    let data = SerializableImageData::Raw(ipc_shared_memory);
-
-    paint_api.add_image(image_key, descriptor, data, should_be_cached);
+    let ready = ready.unwrap_or_else(|| pictures::prepare(image, None));
+    pictures::add(paint_api, pipeline_id, image_key, ready);
     image.id = Some(image_key);
 }
 
@@ -262,7 +266,7 @@ impl std::fmt::Debug for VectorImageData {
 }
 
 enum DecodedImage {
-    Raster(RasterImage),
+    Raster(RasterImage, Ready),
     Vector(VectorImageData),
 }
 
@@ -414,9 +418,11 @@ struct RasterizationTask {
 }
 
 /// Used for storing images that do not have a `WebRenderImageKey` yet.
-#[derive(Debug, MallocSizeOf)]
+#[derive(MallocSizeOf)]
 enum PendingKey {
-    RasterImage((LoadKey, RasterImage)),
+    RasterImage(
+        #[ignore_malloc_size_of = "It waits only for a moment"] (LoadKey, RasterImage, Ready),
+    ),
     Svg((LoadKey, RasterImage, DeviceIntSize)),
 }
 
@@ -546,13 +552,19 @@ impl ImageCacheStore {
     /// Finishes loading the image by setting the WebRenderImageKey and calling `compete_load` or `complete_load_svg`.
     fn set_key_and_finish_load(&mut self, pending_image: PendingKey, image_key: WebRenderImageKey) {
         match pending_image {
-            PendingKey::RasterImage((pending_id, mut raster_image)) => {
+            PendingKey::RasterImage((pending_id, mut raster_image, ready)) => {
                 // We can have concurrent sync and async loads for the same image, so if it's
                 // not pending anymore we early return since the async result will be ignored in that case.
                 if self.pending_loads.get_by_key_mut(&pending_id).is_none() {
                     return;
                 }
-                set_webrender_image_key(&self.paint_api, &mut raster_image, image_key);
+                set_webrender_image_key(
+                    &self.paint_api,
+                    self.pipeline_id,
+                    &mut raster_image,
+                    Some(ready),
+                    image_key,
+                );
                 self.complete_load(pending_id, LoadResult::LoadedRasterImage(raster_image));
             },
             PendingKey::Svg((pending_id, mut raster_image, requested_size)) => {
@@ -564,7 +576,13 @@ impl ImageCacheStore {
                 {
                     return;
                 }
-                set_webrender_image_key(&self.paint_api, &mut raster_image, image_key);
+                set_webrender_image_key(
+                    &self.paint_api,
+                    self.pipeline_id,
+                    &mut raster_image,
+                    None,
+                    image_key,
+                );
                 self.svg_rasterization_task_store
                     .remove_being_rasterized(pending_id, requested_size);
                 self.complete_load_svg(raster_image, pending_id, requested_size);
@@ -739,6 +757,7 @@ impl ImageCacheStore {
             let ImageResponse::Loaded(Image::Raster(image), _) = loaded_image.image_response &&
             let Some(id) = image.id
         {
+            pictures::remove([id].into_iter());
             self.paint_api.update_images(
                 self.webview_id.into(),
                 vec![ImageUpdate::DeleteImage(id)].into(),
@@ -814,8 +833,12 @@ impl ImageCacheStore {
     fn handle_decoder(&mut self, msg: DecoderMsg) {
         let image = match msg.image {
             None => LoadResult::FailedToLoadOrDecode,
-            Some(DecodedImage::Raster(raster_image)) => {
-                self.load_image_with_keycache(PendingKey::RasterImage((msg.key, raster_image)));
+            Some(DecodedImage::Raster(raster_image, ready)) => {
+                self.load_image_with_keycache(PendingKey::RasterImage((
+                    msg.key,
+                    raster_image,
+                    ready,
+                )));
                 return;
             },
             Some(DecodedImage::Vector(vector_image_data)) => {
@@ -836,6 +859,7 @@ pub struct ImageCacheFactoryImpl {
 impl ImageCacheFactoryImpl {
     pub fn new(broken_image_icon_data: ResourceBytes) -> Self {
         debug!("Creating new ImageCacheFactoryImpl");
+        pictures::watch();
 
         Self {
             broken_image_icon_data: Arc::new(broken_image_icon_data),
@@ -1194,7 +1218,7 @@ impl ImageCache for ImageCacheImpl {
                     },
                     format: PixelFormat::RGBA8,
                     frames: vec![frame],
-                    bytes: Arc::new(bytes),
+                    bytes: bytes.into(),
                     id: None,
                     cors_status: vector_image.cors_status,
                     load_time: None,
@@ -1402,7 +1426,13 @@ impl ImageCache for ImageCacheImpl {
                     .paint_api
                     .generate_image_key_blocking(store.webview_id)
                     .expect("Could not generate image key for broken image icon");
-                set_webrender_image_key(&store.paint_api, &mut image, image_key);
+                set_webrender_image_key(
+                    &store.paint_api,
+                    store.pipeline_id,
+                    &mut image,
+                    None,
+                    image_key,
+                );
                 Some(Arc::new(image))
             })
             .clone()
@@ -1436,6 +1466,10 @@ impl ImageCacheStore {
             )
             .collect();
         if !deletions.is_empty() {
+            pictures::remove(deletions.iter().filter_map(|update| match update {
+                ImageUpdate::DeleteImage(key) => Some(*key),
+                _ => None,
+            }));
             self.paint_api
                 .update_images(self.webview_id.into(), deletions);
         }

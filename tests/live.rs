@@ -103,6 +103,12 @@ const SCENARIOS: &[Scenario] = &[
     ("pages_have_what_sites_expect", pages_have_what_sites_expect),
     ("icons_take_the_pages_colors", icons_take_the_pages_colors),
     ("long_texts_end_with_dots", long_texts_end_with_dots),
+    ("cookies_have_a_largest_size", cookies_have_a_largest_size),
+    ("files_do_not_fill_the_memory", files_do_not_fill_the_memory),
+    (
+        "far_pictures_leave_the_memory",
+        far_pictures_leave_the_memory,
+    ),
     ("masks_cut_out_shapes", masks_cut_out_shapes),
     (
         "boxes_lie_as_in_other_browsers",
@@ -1735,6 +1741,208 @@ fn icons_take_the_pages_colors(dir: &Path) {
             ${shape}/></g></svg>'></iframe>`; 0",
     );
     b.wait("the icon in the frame", |b| b.color() == "blue");
+}
+
+/// Servers refuse requests with more. YouTube counts on it (patch 59, D-072).
+fn cookies_have_a_largest_size(dir: &Path) {
+    let server = Server::start(|path| {
+        let headers = match path {
+            "/" => format!(
+                "Set-Cookie: fits={}\r\nSet-Cookie: more={}\r\n",
+                "a".repeat(4092),
+                "a".repeat(4093)
+            ),
+            _ => String::new(),
+        };
+        page(&headers, "<title>start</title>")
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    let sizes = "document.cookie.split('; ').map(c => c.slice(0, 5) + c.length).sort().join()";
+    assert_eq!(b.js(sizes), text("fits=4097"));
+    b.js("document.cookie = 'page=' + 'b'.repeat(4092); document.cookie = 'huge=' + 'b'.repeat(4093); 0");
+    assert_eq!(b.js(sizes), text("fits=4097,page=4097"));
+    // One that is too large does not replace the one that is there.
+    b.js("document.cookie = 'page=' + 'c'.repeat(700000); document.cookie = 'x=1'; 0");
+    assert_eq!(b.js(sizes), text("fits=4097,page=4097,x=13"));
+    b.js("fetch('/next').then(() => document.title = 'asked'); 0");
+    b.wait_title("asked");
+    let seen = server.seen.lock().unwrap();
+    let request = seen.iter().find(|r| r.starts_with("GET /next")).unwrap();
+    assert!(request.contains("page=bbb") && request.len() < 9500);
+}
+
+/// What processes take, in MB, as the Task Manager shows it.
+fn memory_of(processes: &[u32]) -> i64 {
+    let ids: Vec<_> = processes.iter().map(u32::to_string).collect();
+    let script = format!(
+        "[int]((Get-Process -Id {} | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB)",
+        ids.join(",")
+    );
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+        .unwrap();
+    let answer = String::from_utf8_lossy(&output.stdout);
+    answer.trim().parse().unwrap()
+}
+
+/// Files that a page loaded are kept for the next time, but not all of them (patch 58, D-072).
+fn files_do_not_fill_the_memory(dir: &Path) {
+    let server = Server::start(|path| match path {
+        "/" => page("", "<title>start</title>"),
+        // Each has 2 MB.
+        _ => page(
+            "Cache-Control: max-age=3600\r\n",
+            &path[1..2].repeat(2 << 20),
+        ),
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    let before = memory_of(&[std::process::id()]);
+    let load = |b: &mut Browser, from: u32, to: u32| {
+        b.js(&format!(
+            "(async () => {{
+                for (let n = {from}; n < {to}; n++) {{
+                    const text = await (await fetch('/' + n)).text();
+                    if (text.length !== 2 << 20 || text[5] !== String(n)[0]) throw n;
+                }}
+                document.title = 'loaded {to}';
+            }})(); 0"
+        ));
+        b.wait_title(&format!("loaded {to}"));
+    };
+    load(&mut b, 0, 150);
+    let after = memory_of(&[std::process::id()]);
+    assert!(
+        after - before < 170,
+        "{before} MB, after 300 MB of files {after} MB"
+    );
+    // The newest ones do not come from the server again.
+    let asked = server.seen.lock().unwrap().len();
+    load(&mut b, 140, 150);
+    assert_eq!(server.seen.lock().unwrap().len(), asked);
+}
+
+/// A bitmap with two colors, the first on the left half. Small as a file, large when unpacked.
+fn two_colors(width: u32, height: u32, colors: [[u8; 3]; 2]) -> Vec<u8> {
+    let row = (width as usize).div_ceil(32) * 4;
+    let mut file = b"BM".to_vec();
+    let mut number = |n: u32| file.extend(n.to_le_bytes());
+    number(62 + (row as u32 * height));
+    [0, 62, 40, width, height, 1 | 1 << 16].map(&mut number);
+    [0, 0, 0, 0, 2, 2].map(&mut number);
+    for [r, g, b] in colors {
+        file.extend([b, g, r, 0]);
+    }
+    let half = width as usize / 16;
+    let line: Vec<u8> = (0..row).map(|i| if i < half { 0 } else { 255 }).collect();
+    file.extend(line.repeat(height as usize));
+    file
+}
+
+/// A feed that never ends must not fill the memory with pictures that nobody sees
+/// (patches 56 and 57, D-072).
+fn far_pictures_leave_the_memory(dir: &Path) {
+    const COUNT: u8 = 40;
+    let colors = |n: u8| [[200, n * 6, 0], [0, n * 6, 200]];
+    let server = Server::listen(move |mut stream: TcpStream, seen| {
+        let request = read_request(&mut stream);
+        let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
+        let bitmap = match path.trim_start_matches('/').strip_suffix(".bmp") {
+            Some("photo") => Some(two_colors(8000, 6000, colors(20))),
+            Some(n) => Some(two_colors(1600, 1200, colors(n.parse().unwrap()))),
+            None => None,
+        };
+        let answer = match bitmap {
+            Some(file) => {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/bmp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    file.len()
+                );
+                [head.as_bytes(), &file].concat()
+            }
+            None => page(
+                "",
+                "<title>loading</title><style>body { margin: 0 } img { display: block; width: 800px; height: 600px }</style>
+                <div id=all></div><canvas id=c width=20 height=20></canvas><script>
+                all.innerHTML = Array.from({ length: +location.search.slice(1) }, (_, n) => `<img src=/${n}.bmp>`).join('');
+                onload = () => document.title = 'loaded';
+                </script>",
+            ),
+        };
+        seen.lock().unwrap().push(request);
+        let _ = stream.write_all(&answer);
+    });
+    let mut b = Browser::start("standard", dir);
+    // What the browser and the page take, in MB. The pictures alone would be 293 in each.
+    let memory = || [vec![std::process::id()], page_processes()].map(|ids| memory_of(&ids));
+    let few = |when: &str, empty: [i64; 2]| {
+        let now = memory();
+        assert!(
+            now[0] - empty[0] < 270 && now[1] - empty[1] < 100,
+            "{empty:?} MB without pictures, {when} {now:?} MB"
+        );
+    };
+    b.engine.navigate(&b.tab, server.url("plain.test", "/?0"));
+    b.wait_title("loaded");
+    let empty = memory();
+    b.engine.navigate(&b.tab, server.url("plain.test", "/?40"));
+    b.wait("the pictures", |b| {
+        b.js("document.title + document.images.length") == text("loaded40")
+    });
+
+    let both =
+        |b: &mut Browser| b.see(|at| [at(200, 300), at(600, 300)].map(|[r, g, b, _]| [r, g, b]));
+    let show = |b: &mut Browser, what: &str, expected: [[u8; 3]; 2]| {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let now = both(b);
+            if now == expected {
+                return;
+            }
+            assert!(Instant::now() < end, "{what}: {now:?} and not {expected:?}");
+        }
+    };
+    show(&mut b, "the first", colors(0));
+    b.settle();
+    few("first", empty);
+
+    // Down and up again, by the page and in jumps.
+    for n in [3, 9, 20, COUNT - 1, 30, 1, 0] {
+        b.js(&format!("scrollTo(0, {n} * 600); 0"));
+        show(&mut b, &format!("picture {n}"), colors(n));
+        // The next ones are there before the user is.
+        let next = if n == COUNT - 1 { n - 1 } else { n + 1 };
+        b.settle();
+        b.js(&format!("scrollTo(0, {next} * 600); 0"));
+        assert_eq!(both(&mut b), colors(next), "beside {n}");
+    }
+    few("later", empty);
+
+    // The page still has every pixel, also of a picture that the browser gave up.
+    let drawn = "const x = c.getContext('2d'); x.drawImage(all.children[39], 1590, 0, 10, 10, 0, 0, 20, 20);
+        [...x.getImageData(5, 5, 1, 1).data, all.children[39].naturalWidth].join()";
+    assert_eq!(b.js(drawn), text("0,234,200,255,1600"));
+
+    // A border cuts the picture by its own pixels.
+    b.js("scrollTo(0, 0); all.innerHTML = '<div style=\"width: 0; height: 200px; border: 400px solid; border-width: 0 400px; border-image: url(/39.bmp) 0 800\"></div>'; 0");
+    b.wait("the border", |b| {
+        b.see(|at| [at(200, 100), at(600, 100)].map(|[r, g, b, _]| [r, g, b])) == colors(39)
+    });
+
+    // A photo that is much larger than it is shown, 183 MB with all its pixels.
+    b.js("all.innerHTML = '<img id=photo src=/photo.bmp>'; photo.onload = () => document.title = 'photo'; 0");
+    b.wait_title("photo");
+    show(&mut b, "the photo", colors(20));
+    assert_eq!(b.js("photo.naturalWidth"), JSValue::Number(8000.0));
+    // As soon as it is shown larger, it gets the pixels that it needs: the edge is sharp.
+    b.js("photo.style.width = '8000px'; photo.style.height = '6000px'; scrollTo(3600, 0); 0");
+    b.wait("all its pixels", |b| {
+        b.see(|at| [at(399, 300), at(400, 300)].map(|[r, g, b, _]| [r, g, b])) == colors(20)
+    });
 }
 
 /// Many sites make icons from a color and a mask, for example Wikipedia (patch 28, D-062).

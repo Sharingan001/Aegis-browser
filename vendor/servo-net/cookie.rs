@@ -155,6 +155,13 @@ impl ServoCookie {
         request: &ServoUrl,
         source: CookieSource,
     ) -> Option<ServoCookie> {
+        // Aegis patch 59: "If the sum of the lengths of the name string and the value string is
+        // more than 4096 octets, abort this algorithm and ignore the set-cookie-string entirely."
+        // YouTube tries one of 700,000 for each short film, and answers no request that has it.
+        if cookie.name().len() + cookie.value().len() > 4096 {
+            return None;
+        }
+
         let persistent;
         let expiry_time;
 

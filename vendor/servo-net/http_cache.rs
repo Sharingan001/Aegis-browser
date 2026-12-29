@@ -9,7 +9,7 @@
 
 use std::ops::Bound;
 use std::sync::Arc as StdArc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use headers::{
@@ -316,7 +316,14 @@ pub struct HttpCache {
     /// cached responses.
     entries: QuickCache,
     disk_cache: Option<std::sync::Arc<DiskCache>>,
+    /// Aegis patch 58: so many bytes were loaded since `trim` counted them.
+    new_bytes: AtomicUsize,
 }
+
+/// Aegis patch 58: upstream limits only the number of files, so that they may take gigabytes.
+/// These are the limits for all of them, and for one if there is not enough room for all.
+const MOST_BYTES: usize = 64 << 20;
+const LARGE_FILE: usize = 8 << 20;
 
 impl std::fmt::Debug for HttpCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -355,6 +362,42 @@ impl HttpCache {
         Self {
             entries: memory_cache,
             disk_cache,
+            new_bytes: AtomicUsize::new(0),
+        }
+    }
+
+    /// Aegis patch 58: forgets the largest files, then the oldest ones, until there is room.
+    fn trim(&self) {
+        let mut files: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|(key, entry)| {
+                let resources = entry.try_read().ok()?;
+                let mut bytes = 0;
+                for resource in resources.iter() {
+                    match &*resource.body.lock() {
+                        ResponseBody::Done(body) => bytes += body.len(),
+                        ResponseBody::Empty => {},
+                        // It is still on its way, and somebody waits for it.
+                        ResponseBody::Receiving(_) => return None,
+                    }
+                }
+                let age = resources.iter().map(|resource| resource.last_validated).max();
+                Some((bytes < LARGE_FILE, age, bytes, key))
+            })
+            .collect();
+        let mut bytes: usize = files.iter().map(|(_, _, bytes, _)| bytes).sum();
+        if bytes <= MOST_BYTES {
+            return;
+        }
+        files.sort_by_key(|(small, age, _, _)| (*small, *age));
+        for (_, _, size, key) in files {
+            // Some more, so that this is not needed again for each file.
+            if bytes <= MOST_BYTES / 4 * 3 {
+                break;
+            }
+            bytes -= size;
+            self.entries.remove(&key);
         }
     }
 
@@ -1061,6 +1104,15 @@ impl HttpCache {
         };
 
         let actual_response = response.actual_response();
+
+        // Aegis patch 58.
+        if let ResponseBody::Done(body) = &*actual_response.body.lock() {
+            self.new_bytes.fetch_add(body.len(), Ordering::Relaxed);
+        }
+        if self.new_bytes.load(Ordering::Relaxed) > LARGE_FILE {
+            self.new_bytes.store(0, Ordering::Relaxed);
+            self.trim();
+        }
 
         // Ensure we only wake-up consumers of relevant resources,
         // ie we don't want to wake-up 200 awaiting consumers with a 206.
