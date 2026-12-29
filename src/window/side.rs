@@ -180,7 +180,8 @@ impl View<'_> {
                 ui.add(egui::Label::new(title).truncate().selectable(false));
             });
         });
-        ui.add_space(6.0);
+        let below = motion::arrive(ui, "list of the sidebar", title);
+        ui.add_space(6.0 + below);
         if matches!(side, Side::Bookmarks | Side::History) {
             let text = &mut self.pages.side.search;
             search_field(ui, text, &mut false, "Search here", 400.0);

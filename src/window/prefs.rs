@@ -409,6 +409,8 @@ impl View<'_> {
             .id_salt(("settings", salt as usize, searching))
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let below = motion::arrive(ui, "section", (salt as usize, searching));
+                ui.add_space(below);
                 ui.set_max_width(ui.available_width().min(size::PAGE));
                 let mut rows = Rows {
                     ui,

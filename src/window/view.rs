@@ -240,16 +240,25 @@ impl View<'_> {
     /// toolbar stay in reach, so that no page can lock them with its questions.
     fn panel_window(&mut self, ui: &mut Ui, page: egui::Rect) {
         let shown = motion::open(ui.ctx(), "panel shown", self.panel.is_some());
-        let Some(panel) = &*self.panel else { return };
-        let leaves = !panel.is_question() && !matches!(panel, Panel::Edit { .. });
         let window = ui.ctx().content_rect();
         let below = egui::Rect::from_min_max(egui::pos2(window.left(), page.top()), window.max);
+        let shade = Color32::from_black_alpha((110.0 * shown) as u8);
+        let Some(panel) = &*self.panel else {
+            // It is gone and holds nobody up. Only the light comes back slowly.
+            if shown > 0.0 {
+                let above = egui::LayerId::new(Order::Middle, Id::new("light comes back"));
+                let painter = ui.ctx().layer_painter(above);
+                painter.rect_filled(below, 0.0, shade);
+            }
+            return;
+        };
+        let what = std::mem::discriminant(panel);
+        let leaves = !panel.is_question() && !matches!(panel, Panel::Edit { .. });
         let dim = Area::new(Id::new("panel dims"))
             .order(Order::Middle)
             .fixed_pos(below.min)
             .show(ui.ctx(), |ui| {
                 let (area, dim) = ui.allocate_exact_size(below.size(), egui::Sense::CLICK);
-                let shade = Color32::from_black_alpha((110.0 * shown) as u8);
                 ui.painter().rect_filled(area, 0.0, shade);
                 dim
             });
@@ -278,6 +287,7 @@ impl View<'_> {
                             .show(ui, |ui| {
                                 // Without the scroll bar, which would come and go as lines wrap.
                                 ui.set_width(width - 12.0);
+                                motion::arrive(ui, "what the panel shows", what);
                                 self.panel(ui);
                             });
                     });

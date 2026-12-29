@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use egui::{Align, Frame, Key as EguiKey, Layout, Margin, RichText, ScrollArea, Sense, Ui, vec2};
+use servo::WebView;
 use url::Url;
 
 use super::dock::Dock;
@@ -11,7 +12,7 @@ use super::view::View;
 use super::widgets::{
     button, button_if, bytes, caption, empty, icon_button, list, search_field, segments, tick,
 };
-use super::{Do, Edited, Page, Panel, shorten};
+use super::{Do, Edited, Page, Panel, motion, shorten};
 use crate::bookmarks::{Bookmark, folders};
 use crate::cell::Cell;
 use crate::downloads::State;
@@ -120,6 +121,9 @@ impl View<'_> {
             .inner_margin(Margin::symmetric(side as i8, 16))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
+                let tab = self.view().map(WebView::id);
+                let below = motion::arrive(ui, "page", (tab, page as usize));
+                ui.add_space(below);
                 match page {
                     Page::Settings => self.settings_page(ui),
                     Page::History => self.history_page(ui),

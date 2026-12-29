@@ -11,7 +11,7 @@ use servo::{ConsoleLogLevel, WebView, WebViewId};
 use super::pages::memory;
 use super::view::View;
 use super::widgets::{Look, button, button_if, bytes, faded, icon_button, list, pick, tick};
-use super::{Do, shorten};
+use super::{Do, motion, shorten};
 use crate::diagnostics::{CookieInfo, Element, Elements, Inspection, MOVED, Request, redacted_url};
 use crate::engine::site_of;
 use crate::system::{self, Local, Usage};
@@ -192,6 +192,8 @@ impl View<'_> {
             });
         });
         ui.separator();
+        let below = motion::arrive(ui, "tool", self.pages.dock.part as usize);
+        ui.add_space(below);
         let tab = self.tabs.get(self.active);
         let site = tab.filter(|t| t.page().is_none()).map(|t| t.view.clone());
         if let Some(site) = &site {

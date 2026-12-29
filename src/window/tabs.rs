@@ -407,6 +407,7 @@ impl View<'_> {
         let button = icon_button(ui, true, icon::DOWN, &name);
         let id = Id::new(TAB_LIST);
         let fresh = !Popup::is_id_open(ui.ctx(), id);
+        let shown = motion::open(ui.ctx(), TAB_LIST, !fresh);
         if button.clicked() {
             *self.page_has_keys = false;
         }
@@ -417,7 +418,7 @@ impl View<'_> {
         Popup::from_toggle_button_response(&button)
             .id(id)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-            .gap(2.0)
+            .gap(6.0 * shown - 4.0)
             .show(|ui| {
                 ui.set_width(340.0);
                 let (text, focus) = (&mut self.pages.tab_search, &mut self.pages.focus_tabs);

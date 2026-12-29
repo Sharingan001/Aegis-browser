@@ -6,6 +6,8 @@ use egui::{
     vec2,
 };
 
+use servo::WebView;
+
 use super::bar::hint;
 use super::view::View;
 use super::widgets::{icon_button, menu_row, name_it, row, write_in};
@@ -66,12 +68,14 @@ impl View<'_> {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(GAP, 8.0);
+                let tab = self.view().map(WebView::id);
+                let below = motion::arrive(ui, "page", (tab, "start"));
                 ui.vertical_centered(|ui| {
                     // A third above, so that the middle of the page looks like its middle.
                     let id = Id::new("height of the start page");
                     let height: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(420.0);
                     let above = ((area.height() - height) * 0.38).max(24.0);
-                    ui.add_space(above);
+                    ui.add_space(above + below);
                     let top = ui.cursor().min.y;
                     self.start_head(ui, wide);
                     if self.settings.start_tiles && remembers {
