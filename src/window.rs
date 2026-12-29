@@ -1197,11 +1197,7 @@ impl Browser {
     fn pump(&mut self) {
         for event in self.engine().pump() {
             match event {
-                Event::Redraw => {
-                    if let Some(times) = &mut self.times {
-                        times.moved = true;
-                    }
-                }
+                Event::Redraw => {}
                 Event::Changed => self.update_title(),
                 Event::Opened(view) if self.tabs.len() < MAX_TABS => {
                     self.add_tab(Tab::new(view, None), false);

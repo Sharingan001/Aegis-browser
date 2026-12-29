@@ -105,6 +105,11 @@ const SCENARIOS: &[Scenario] = &[
     ("long_texts_end_with_dots", long_texts_end_with_dots),
     ("animated_pictures_move", animated_pictures_move),
     ("shaders_are_kept", shaders_are_kept),
+    (
+        "pages_change_while_they_scroll",
+        pages_change_while_they_scroll,
+    ),
+    ("fonts_go_while_pages_scroll", fonts_go_while_pages_scroll),
     ("cookies_have_a_largest_size", cookies_have_a_largest_size),
     ("files_do_not_fill_the_memory", files_do_not_fill_the_memory),
     (
@@ -1901,6 +1906,149 @@ fn shaders_are_kept(dir: &Path) {
         assert!(fs::read(&file).unwrap().len() > 10_000);
         assert_ne!(fs::read(&file).unwrap(), bad);
     }
+}
+
+fn file(kind: &str, content: &[u8]) -> Vec<u8> {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        content.len()
+    );
+    [head.as_bytes(), content].concat()
+}
+
+/// Turns the wheel by a little, up and down, until `done`.
+fn scroll_until(b: &mut Browser, what: &str, done: &str) {
+    let began = Instant::now();
+    let mut turns = 0;
+    loop {
+        for _ in 0..20 {
+            let delta = WheelDelta {
+                x: 0.0,
+                y: if turns % 40 < 20 { -30.0 } else { 30.0 },
+                z: 0.0,
+                mode: WheelMode::DeltaPixel,
+            };
+            let at = DevicePoint::new(700.0, 300.0);
+            let event = WheelEvent::new(delta, at.into(), Default::default());
+            b.tab.notify_input_event(InputEvent::Wheel(event));
+            turns += 1;
+            b.turn();
+        }
+        assert!(!b.engine.has_crashed(&b.tab), "the page stopped working");
+        if b.js(done) == text("true") {
+            return;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(40),
+            "waited for {what}: {:?}",
+            b.js("`${rounds} ${window.at}`")
+        );
+    }
+}
+
+/// The page is scrolled after a script has changed it and before it is drawn again. Then the list
+/// of its pictures is older than its boxes (patch 57, D-072). Tumblr stopped because of it.
+fn pages_change_while_they_scroll(dir: &Path) {
+    let server = Server::start(|request| {
+        if request.starts_with("/picture") {
+            return file("image/gif", &animation(40, &[[0, 0, 255]]));
+        }
+        page(
+            "",
+            "<title>start</title><style>
+            body { margin: 0; height: 9000px }
+            #boxes div { width: 60px; height: 20px; overflow: scroll }
+            </style><div id=boxes></div><script>
+            var rounds = 0;
+            const work = ms => { const end = performance.now() + ms; while (performance.now() < end); };
+            const box = '<div><p style=\"height: 90px\"></p><img src=/picture></div>';
+            const change = () => {
+                boxes.innerHTML = rounds++ % 2 ? '' : box.repeat(60);
+                // The boxes are asked for, but nothing is drawn yet.
+                document.elementFromPoint(5, 5);
+                work(6);
+                setTimeout(change, 1);
+            };
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    b.js("change(); 0");
+    scroll_until(&mut b, "400 changes", "String(rounds > 400)");
+    assert!(!b.engine.has_crashed(&b.tab));
+}
+
+/// Fonts that a page does not use any more are deleted. Until the page is drawn again, its text is
+/// still there (patch 63, D-072). The whole browser stopped because of it.
+fn fonts_go_while_pages_scroll(dir: &Path) {
+    // All its letters are equally wide, unlike those of the font that is there without it.
+    let font = egui::FontDefinitions::default().font_data["Hack"]
+        .font
+        .to_vec();
+    const WIDTH: &str = "const next = () => new Promise(requestAnimationFrame);
+        const width = () => document.querySelector('span').getBoundingClientRect().width;";
+    let server = Server::start(move |request| {
+        if request.starts_with("/font") {
+            return file("font/ttf", &font);
+        }
+        if request.starts_with("/frame") {
+            return page(
+                "",
+                &format!(
+                    "<style>@font-face {{ font-family: Own; src: url(/font?frame) }}
+                    p {{ font: 20px Own, serif }}</style>
+                    <p><span>iiiiiiiiiiiiiii</span></p><script>{WIDTH}
+                    const wait = async () => {{
+                        while (width() < 100) await next();
+                        parent.postMessage('ready', '*');
+                    }};
+                    wait()</script>"
+                ),
+            );
+        }
+        page(
+            "",
+            &format!(
+                "<title>start</title><style>
+                body {{ margin: 0; height: 9000px; font: 20px Own, serif }}
+                </style><div id=place></div><script>{WIDTH}
+                var rounds = 0, at;
+                place.innerHTML = '<p><span>iiiiiiiiiiiiiii</span> iiiiiiiiiii iiiiiiiiiiii</p>'.repeat(30);
+                const change = async () => {{
+                    const style = document.createElement('style');
+                    style.textContent = '@font-face {{ font-family: Own; src: url(/font?' + rounds + ') }}';
+                    const other = width();
+                    at = 'a font comes';
+                    document.head.append(style);
+                    while (width() == other) await next();
+                    await next();
+                    at = 'a font goes';
+                    style.remove();
+                    while (width() != other) await next();
+                    at = 'a frame comes and goes';
+                    const frame = document.createElement('iframe');
+                    const ready = new Promise(done => onmessage = done);
+                    frame.src = '/frame?' + rounds;
+                    place.prepend(frame);
+                    await ready;
+                    await next();
+                    await next();
+                    frame.remove();
+                    rounds++;
+                    change();
+                }};
+                </script>"
+            ),
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    b.js("change(); 0");
+    scroll_until(&mut b, "25 changes", "String(rounds > 25)");
+    assert!(!b.engine.has_crashed(&b.tab));
 }
 
 /// All files with this name.

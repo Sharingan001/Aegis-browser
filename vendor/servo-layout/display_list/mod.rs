@@ -187,8 +187,11 @@ pub(crate) struct PlacedPicture {
 }
 
 /// Aegis patch 57: tells the image cache which pictures the user may soon see.
-pub(crate) fn tell_where_pictures_are(paint_info: &PaintDisplayListInfo, pictures: &[PlacedPicture]) {
-    let Some(watcher) = pixels::pictures::WATCHER.get() else {
+pub(crate) fn tell_where_pictures_are(
+    paint_info: &PaintDisplayListInfo,
+    pictures: Option<&[PlacedPicture]>,
+) {
+    let (Some(watcher), Some(pictures)) = (pixels::pictures::WATCHER.get(), pictures) else {
         return;
     };
     let window = paint_info.viewport_details.layout_size();

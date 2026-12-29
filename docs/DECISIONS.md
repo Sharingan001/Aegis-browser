@@ -1960,8 +1960,8 @@ the page is the same as a fresh one. The first version failed that in 5 cases, w
 
 **Decision (owner):** long scrolling must be as smooth as in other browsers, with less memory and work of the processor. YouTube was named, too.
 
-**What was wrong:** not the scrolling itself, but what such a page leaves behind. After 42 seconds of Reddit, Aegis took 9.1 GB and 1,200 threads. This computer has 15.6 GB, so Windows had to move
-memory to the disk, and everything became slow. Seven causes, each repaired on its own:
+**What was wrong:** mostly what such a page leaves behind. After 42 seconds of Reddit, Aegis took 9.1 GB and 1,200 threads. This computer has 15.6 GB, so Windows had to move
+memory to the disk, and everything became slow. Eight causes, each repaired on its own:
 
 | Cause | Repair | Before | Now |
 |---|---|---|---|
@@ -1972,17 +1972,41 @@ memory to the disk, and everything became slow. Seven causes, each repaired on i
 | YouTube tries to set a cookie of 700,000 bytes for a short film. The engine kept it, sent it with each request, and YouTube refused them all: "You're offline" | **Patch 59** (`vendor/servo-net`): name and value together have at most 4,096 bytes, as the standard says | 3 Shorts, then none | 24 in the same time |
 | The thread that draws the window copied each picture of the page, also each one of a video and all of an animation | **Patch 60** (`vendor/servo-paint`): the graphics card gets them from the memory that the page shares. WebRender says when it has read one for the last time | Tumblr: up to 173 ms for one | none over 2 ms |
 | The programs of the graphics card were compiled again after each start, when a page first needed them | **Patch 61** (`vendor/servo-paint`): kept in the profile, 0.8 MB, in the file `engine/shaders` | up to 170 ms | up to 23 ms from the second start |
+| Each step of the wheel was given to WebRender after the picture that it belonged to. It came one picture late, and every fifth one missed its picture | **Patch 62** (`vendor/servo-paint`): the step is sent right before the picture is drawn, and the picture waits for WebRender, at most 3 ms. It does not wait where steps usually take more than 2 ms, because the page changes much, and never for the page | YouTube: 99 of 100 steps within 14 ms | 7 ms |
+
+On a screen with 165 pictures a second, in the real window, for 5 seconds with a used profile (0.18.0 counted steps in another way, see below, so only the last two columns can be compared exactly):
+
+| Site | Steps a second | 99 of 100 steps within | Longest | Work, of one core | Memory after it |
+|---|---|---|---|---|---|
+| Reddit | 151, now 160 | 12.7, now 11.9 ms | 73, now 35 ms | 163, now 156 % | 1,644, now 894 MB |
+| 9GAG | 144, now 161 | 12.8, now 9.7 ms | 62, now 55 ms | 124, now 113 % | 1,041, now 711 MB |
+| YouTube, search | 126, now 135 | 35.6, now 6.6 ms | 140 ms, now only at the end of the list | 150, now 107 % | 1,009, now 706 MB |
+
+At the end of what YouTube has loaded, the page stands still for 0.5 to 0.9 seconds until more arrives.
 
 Together, 42 seconds of Reddit take 1.7 GB instead of 9.1 GB, and 200 threads instead of 1,200. A search on YouTube: 1.1 GB instead of 1.5 GB.
 
 **Safety:** nothing was given up for speed. The size of each picture is checked before the graphics card reads it, because the memory belongs to a page that is not trusted. A damaged file of programs is
 not given to the driver. It says nothing about pages, and disposable Cells write none. Large cookies are refused before they are stored.
 
-**Alternatives:** smaller limits for all pages would unpack pictures again and again. No picture is given up while there is room. Asking the page for a picture only when it is seen, as other browsers do,
+**Two faults found on the way:**
+
+- The first version of patch 57 stopped pages. The list of pictures names places in the page's tree of scrolled boxes. When a script had made a new tree and somebody scrolled before the page was drawn
+  again, the list pointed to places that were gone. Tumblr stopped each time, and Reddit sometimes. All tests had passed, because none scrolled a page while it changed. The list now goes when the tree does.
+- With the page, **the whole browser ended**. A page that fails deletes its fonts, but its text stays in the window, and WebRender ends the program when a font is missing. **Patch 63** (`vendor/servo-layout`,
+  `vendor/servo-paint`): such a page first sends an empty picture. Fonts of a page that is being closed stay until it is out of the picture; nothing could be made to fail there, so that part is only a
+  precaution. And Aegis did not hear that a page had failed, so "This page stopped working" never appeared. Now the page process reports it (`src/sandbox.rs`).
+
+`tests/smooth.ps1` counted a step only when the engine reported it, and the engine holds reports back while something moves on the page. Some gaps that it showed were none. It now counts the steps that were drawn.
+
+**Alternatives:** steps could overtake the changes of the page on their way to WebRender. Then the next change would put the page back by a step. Smaller limits for all pages would unpack pictures again and again. No picture is given up while there is room. Asking the page for a picture only when it is seen, as other browsers do,
 shows empty places when somebody scrolls fast. The preview fills them.
 
-**Tests:** `far_pictures_leave_the_memory` (fails without patch 57: 399 MB), `files_do_not_fill_the_memory`, `cookies_have_a_largest_size`, `animated_pictures_move`, `shaders_are_kept`, and unit tests of the
+**Tests:** `far_pictures_leave_the_memory` (fails without patch 57: 399 MB), `files_do_not_fill_the_memory`, `cookies_have_a_largest_size`, `animated_pictures_move`, `shaders_are_kept`,
+`pages_change_while_they_scroll` (fails with the first version of patch 57), `fonts_go_while_pages_scroll`, `waits_only_while_steps_are_quick` (unit test, `cargo test -p servo-paint --lib`), and unit tests of the
 player: `a_film_that_stands_still_gives_back_its_decoder`, `a_film_in_pieces_goes_on_after_a_rest`, `small_films_get_few_threads`. `tests/smooth.ps1` has a new page, `feed`.
+
+By hand: with the first fault put back, the page on Tumblr failed and the browser went on. Before patch 63 it ended each time. Eight sites were scrolled for 18 seconds each, and no page failed.
 
 **Limits:**
 

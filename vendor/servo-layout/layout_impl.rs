@@ -228,8 +228,9 @@ pub struct LayoutThread {
     /// The masks of boxes (Aegis patch 28).
     masks: RefCell<MaskStore>,
 
-    /// The pictures of the last display list (Aegis patch 57).
-    pictures: RefCell<Vec<PlacedPicture>>,
+    /// The pictures of the last display list (Aegis patch 57). Nothing when there is a newer scroll
+    /// tree, because they name their places in the one that they were made with.
+    pictures: RefCell<Option<Vec<PlacedPicture>>>,
 
     /// Aegis patch 50: styles of elements that are not shown, and the version of the document that
     /// they belong to. Emptied by every layout and by every change of the document.
@@ -289,6 +290,18 @@ impl LayoutFactory for LayoutFactoryImpl {
 
 impl Drop for LayoutThread {
     fn drop(&mut self) {
+        // Aegis patch 63: when the page has failed, its last picture stays in the window. No text may
+        // be left in it, or drawing it without its fonts ends the whole browser.
+        let viewport_details = self
+            .stacking_context_tree
+            .try_borrow()
+            .ok()
+            .and_then(|tree| Some(tree.as_ref()?.paint_info.viewport_details));
+        if std::thread::panicking() &&
+            let Some(viewport_details) = viewport_details
+        {
+            self.send_empty_display_list(viewport_details, Default::default());
+        }
         let (keys, instance_keys) = self
             .font_context
             .collect_unused_webrender_resources(true /* all */);
@@ -802,7 +815,10 @@ impl Layout for LayoutThread {
             .paint_info
             .scroll_tree
             .set_all_scroll_offsets(scroll_states);
-        tell_where_pictures_are(&stacking_context_tree.paint_info, &self.pictures.borrow());
+        tell_where_pictures_are(
+            &stacking_context_tree.paint_info,
+            self.pictures.borrow().as_deref(),
+        );
 
         // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
         // makes every one of them stale without any reflow occurring. Requesting an accessibility
@@ -1683,6 +1699,7 @@ impl LayoutThread {
         }
 
         *stacking_context_tree = Some(new_stacking_context_tree);
+        self.pictures.borrow_mut().take();
 
         // The stacking context tree is up-to-date again.
         self.need_new_stacking_context_tree.set(false);
@@ -1751,9 +1768,12 @@ impl LayoutThread {
             reflow_request.frame_focused,
             &mut self.masks.borrow_mut(),
             self.stylist.device(),
-            &mut self.pictures.borrow_mut(),
+            self.pictures.borrow_mut().insert(Vec::new()),
         );
-        tell_where_pictures_are(&stacking_context_tree.paint_info, &self.pictures.borrow());
+        tell_where_pictures_are(
+            &stacking_context_tree.paint_info,
+            self.pictures.borrow().as_deref(),
+        );
 
         stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
         stacking_context_tree.paint_info.paint_timing_report = paint_timing_handler
@@ -1823,7 +1843,10 @@ impl LayoutThread {
                 offset,
                 external_scroll_id,
             );
-            tell_where_pictures_are(&stacking_context_tree.paint_info, &self.pictures.borrow());
+            tell_where_pictures_are(
+                &stacking_context_tree.paint_info,
+                self.pictures.borrow().as_deref(),
+            );
 
             if self.accessibility_active() &&
                 let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
@@ -1873,12 +1896,20 @@ impl LayoutThread {
             return None;
         }
 
-        // Send empty display list.
+        self.send_empty_display_list(reflow_request.viewport_details, reflow_request.epoch);
+
+        Some(ReflowResult {
+            reflow_phases_run: ReflowPhasesRun::BuiltDisplayList,
+            ..Default::default()
+        })
+    }
+
+    fn send_empty_display_list(&self, viewport_details: ViewportDetails, epoch: Epoch) {
         let paint_info = PaintDisplayListInfo::new(
-            reflow_request.viewport_details,
+            viewport_details,
             LayoutRect::zero(),
             self.id.into(),
-            reflow_request.epoch,
+            epoch,
             AxesScrollSensitivity {
                 x: ScrollType::InputEvents | ScrollType::Script,
                 y: ScrollType::InputEvents | ScrollType::Script,
@@ -1892,14 +1923,9 @@ impl LayoutThread {
         self.paint_api
             .send_display_list(self.webview_id, &paint_info, empty_display_list);
         self.last_display_list_was_empty.set(true);
-        self.pictures.borrow_mut().clear();
-        tell_where_pictures_are(&paint_info, &[]);
+        self.pictures.borrow_mut().take();
+        tell_where_pictures_are(&paint_info, Some(&[]));
         self.have_ever_generated_display_list.set(true);
-
-        Some(ReflowResult {
-            reflow_phases_run: ReflowPhasesRun::BuiltDisplayList,
-            ..Default::default()
-        })
     }
 
     pub(crate) fn ensure_containing_block_calculation(&self) {

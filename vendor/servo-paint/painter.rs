@@ -25,7 +25,7 @@ use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
 use paint_api::{
     ImageUpdate, PipelineExitSource, SendableFrameTree, SerializableDisplayListPayload,
-    SerializableImageData, WebRenderExternalImageHandlers, WebRenderImageHandlerType, WebViewTrait,
+    SerializableImageData, WebRenderExternalImageHandlers, WebViewTrait,
 };
 use profile_traits::time::{ProfilerCategory, ProfilerChan};
 use profile_traits::time_profile;
@@ -63,6 +63,7 @@ use crate::paint::{RepaintReason, WebRenderDebugOption};
 use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
 use crate::render_notifier::RenderNotifier;
 use crate::screenshot::ScreenshotTaker;
+use crate::scroll_steps::ScrollSteps;
 use crate::shader_store::ShaderStore;
 use crate::shared_pictures::{Handlers, SharedPictures};
 use crate::web_content_animation::WebContentAnimator;
@@ -128,8 +129,10 @@ pub(crate) struct Painter {
     /// The channel on which messages can be sent to the constellation.
     embedder_to_constellation_sender: Sender<EmbedderToConstellationMessage>,
 
-    /// A cache that stores data for all animating images uploaded to WebRender. This is used
-    /// for animated images, which only need to update their offset in the data.
+    /// Aegis patch 62: the step of the wheel that belongs in the next picture.
+    scroll_steps: ScrollSteps,
+    /// Aegis patch 63: fonts that no page uses any more, but maybe the picture in the window.
+    unused_fonts: (Vec<FontKey>, Vec<FontInstanceKey>),
     /// Aegis patch 60: the memory of the pictures, which belongs to the page too.
     shared_pictures: SharedPictures,
 
@@ -293,6 +296,8 @@ impl Painter {
             webview_renderers: Default::default(),
             rendering_context,
             needs_repaint: Cell::default(),
+            scroll_steps: ScrollSteps::default(),
+            unused_fonts: Default::default(),
             pending_frames: Default::default(),
             screenshot_taker: Default::default(),
             refresh_driver,
@@ -421,6 +426,10 @@ impl Painter {
 
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn render(&mut self, time_profiler_channel: &ProfilerChan) {
+        // Aegis patch 62: what was scrolled since the last picture belongs in this one.
+        self.perform_updates();
+        self.scroll_steps.wait();
+
         let refresh_driver = self.refresh_driver.clone();
         let notified_refresh_driver_observers = refresh_driver.notify_will_paint(self);
 
@@ -808,6 +817,9 @@ impl Painter {
             self.add_dynamic_properties_to_transaction(&mut transaction);
         }
 
+        if !scroll_offset_updates.is_empty() {
+            self.scroll_steps.sent_with(&mut transaction);
+        }
         for update in scroll_offset_updates {
             transaction.set_scroll_offsets(
                 update.external_scroll_id,
@@ -940,6 +952,7 @@ impl Painter {
             transaction.remove_pipeline(pipeline_id.into());
             self.send_transaction(transaction);
         }
+        self.delete_unused_fonts();
     }
 
     pub(crate) fn send_initial_pipeline_transaction(
@@ -1288,8 +1301,27 @@ impl Painter {
     }
 
     pub(crate) fn remove_fonts(&mut self, keys: Vec<FontKey>, instance_keys: Vec<FontInstanceKey>) {
+        self.unused_fonts.0.extend(keys);
+        self.unused_fonts.1.extend(instance_keys);
+        self.delete_unused_fonts();
+    }
+
+    /// Aegis patch 63: a page that is being closed deletes its fonts before it is taken out of the
+    /// picture. If somebody scrolls in between, WebRender ends the browser, because it draws text
+    /// whose font is missing. So they stay until no page is half closed.
+    fn delete_unused_fonts(&mut self) {
+        let closing = |renderer: &WebViewRenderer| {
+            let mut pipelines = renderer.pipelines.values();
+            pipelines.any(|pipeline| !pipeline.exited.is_empty())
+        };
+        if self.unused_fonts.0.is_empty() && self.unused_fonts.1.is_empty() ||
+            self.webview_renderers.values().any(closing)
+        {
+            return;
+        }
         let mut transaction = Transaction::new();
 
+        let (keys, instance_keys) = std::mem::take(&mut self.unused_fonts);
         for instance in instance_keys.into_iter() {
             transaction.delete_font_instance(instance);
         }
@@ -1350,6 +1382,7 @@ impl Painter {
         self.send_transaction(transaction);
 
         self.send_root_pipeline_display_list();
+        self.delete_unused_fonts();
     }
 
     pub(crate) fn is_empty(&mut self) -> bool {

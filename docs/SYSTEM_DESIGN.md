@@ -86,7 +86,7 @@ flowchart LR
 
 1. **The screen sets the beat.** Nothing that is seen waits for a clock of its own.
 2. **The hand comes first.** Turning the wheel moves the page even while its scripts are busy. Only the first step of a turn may ask the page.
-3. **The window never waits for a page.** Scripts and layout run in the process of the page. What the window needs from it arrives as a message, and until then the window shows what it has.
+3. **The window never waits for a page.** Scripts and layout run in the process of the page. What the window needs from it arrives as a message, and until then the window shows what it has. For its own renderer it waits 3 ms at most, and only where that is usually enough (D-072).
 4. **What is painted is kept.** Scrolling moves it. Only what is new is painted.
 5. **Nothing changes, nothing is done.** No picture and no work for a page that rests, for a mouse that only passes over it, for a tab in the back, or for a minimized window.
 6. **The window's thread does no slow work.** Lists, downloads, updates and the network have threads of their own. The disk is touched there only for small files that must be safe before it goes on, such as the sealed log and the settings.
@@ -98,10 +98,13 @@ flowchart LR
 
 | What | Limit | Now | Before D-067 |
 |---|---|---|---|
-| Scrolling while something moves on the page: 95 of 100 pictures come within | 2.5 pictures of the screen (15.2 ms) | 7 to 14 ms | 31 ms |
-| The same: 99 of 100 | 4 pictures (24.2 ms) | 12 to 21 ms | 49 ms |
-| Scrolling while scripts work 45 of every 100 ms: 95 of 100 | 2.5 pictures (15.2 ms) | 6 to 12 ms | 57 ms |
-| The window's own work for a picture, 95 of 100 | 5 ms | 2 to 3 ms | 3 to 4 ms |
+| Scrolling a page that never ends, with photos and videos: 95 of 100 pictures come within | 2.5 pictures of the screen (15.2 ms) | 6 ms | - |
+| The same: 99 of 100 | 4 pictures (24.2 ms) | 7 to 10 ms | - |
+| Memory of all processes after it | 500 MB | 331 to 358 MB | 601 MB in 0.18.0 |
+| Scrolling while something moves on the page: 95 of 100 pictures come within | 2.5 pictures of the screen (15.2 ms) | 6 ms | 31 ms |
+| The same: 99 of 100 | 4 pictures (24.2 ms) | 7 to 12 ms | 49 ms |
+| Scrolling while scripts work 45 of every 100 ms: 95 of 100 | 2.5 pictures (15.2 ms) | 6 ms | 57 ms |
+| The window's own work for a picture, 95 of 100 | 5 ms | 1 to 3 ms | 3 to 4 ms |
 | Work of all processes for a page that rests | 1 % of one core | 0 % | 0 % |
 | Pictures a second while the mouse passes over such a page | 5 | 1 | over 90 |
 | Pictures a second in a minimized window whose page always moves | 1 | 0 to 1 | 165 |
@@ -109,7 +112,7 @@ flowchart LR
 | Pause of the window when 20,000 visits are saved (unit test, not `smooth.ps1`) | a third of the time that saving takes | 3 ms of 146 | 147 ms |
 
 It needs a screen and a window that nothing covers, so it cannot run on GitHub. **Run it before every release, and after every change to `src/window`, `vendor/servo-paint` or `vendor/servo-layout/display_list`.**
-What GitHub can check is in the live tests: `busy_pages_go_on_scrolling`.
+What GitHub can check is in the live tests: `busy_pages_go_on_scrolling`, `far_pictures_leave_the_memory`, `pages_change_while_they_scroll`.
 
 **What is slow and known**, in the order of what a user would notice most:
 

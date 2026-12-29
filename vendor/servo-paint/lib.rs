@@ -17,6 +17,7 @@ use servo_base::generic_channel::RoutedReceiver;
 use servo_constellation_traits::EmbedderToConstellationMessage;
 
 pub use crate::paint::{Paint, WebRenderDebugOption};
+pub use crate::scroll_steps::SCROLLED_PICTURES;
 
 #[macro_use]
 mod tracing;
@@ -28,6 +29,7 @@ mod pipeline_details;
 mod refresh_driver;
 mod render_notifier;
 mod screenshot;
+mod scroll_steps;
 mod shader_store;
 mod shared_pictures;
 mod touch;

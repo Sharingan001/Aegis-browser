@@ -85,6 +85,7 @@ pub fn page_process(run_pages: fn(String)) -> Option<ExitCode> {
                 let mut file = || arguments.next().unwrap_or_default();
                 let _ = crate::decoder::STORE.set([file(), file()]);
                 crate::media::install(asks, sound);
+                report_failures();
                 run_pages(token);
                 Ok(0)
             })
@@ -99,6 +100,16 @@ pub fn page_process(run_pages: fn(String)) -> Option<ExitCode> {
             ExitCode::FAILURE
         }
     })
+}
+
+/// The engine hears of a page that failed only if its thread logs an error. Otherwise the user sees
+/// an empty page and no reason (D-072).
+fn report_failures() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |failure| {
+        usual(failure);
+        log::error!("{failure}");
+    }));
 }
 
 fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {

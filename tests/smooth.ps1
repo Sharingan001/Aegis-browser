@@ -1,8 +1,8 @@
 # Measures how smoothly a real Aegis window scrolls, and fails if it breaks a limit of D-067.
-#   tests\smooth.ps1 -Browser path\to\aegis.exe [-Address https://...]
+#   tests\smooth.ps1 -Browser path\to\aegis.exe [-Address https://... | -Only feed|calm|busy]
 # Without an address it opens tests\smooth.html, calm, busy and minimized, and an empty page.
 # It needs a screen, and nothing in front of the window: Windows slows down what is covered.
-param([Parameter(Mandatory)][string]$Browser, [string]$Address, [int]$Load = 4, [int]$Scroll = 5, [string]$Only = '')
+param([Parameter(Mandatory)][string]$Browser, [string]$Address, [int]$Load = 4, [int]$Scroll = 5, [string]$Only = '', [string]$Used = '')
 $ErrorActionPreference = 'Stop'
 $Browser = (Resolve-Path $Browser).Path
 Add-Type @"
@@ -65,9 +65,11 @@ function Measure-Page([string]$Name, [string]$Page, [string]$Does = 'scroll') {
 
 function Measure-Once([string]$Name, [string]$Page, [string]$Does) {
     $out = Join-Path $folder "$Name-$(Get-Random)"
-    New-Item -ItemType Directory -Force "$out\profile" | Out-Null
+    # A new profile each time, or with -Used one that was used before, as at home.
+    $own = if ($Used) { $Used } else { "$out\profile" }
+    New-Item -ItemType Directory -Force $out, $own | Out-Null
     $before = $env:LOCALAPPDATA, $env:AEGIS_TIMES
-    $env:LOCALAPPDATA = "$out\profile"; $env:AEGIS_TIMES = '1'
+    $env:LOCALAPPDATA = $own; $env:AEGIS_TIMES = '1'
     $process = Start-Process $Browser -ArgumentList 'standard', $Page -PassThru -RedirectStandardError "$out\times.txt"
     $env:LOCALAPPDATA, $env:AEGIS_TIMES = $before
     try {
@@ -105,14 +107,15 @@ function Measure-Once([string]$Name, [string]$Page, [string]$Does) {
         if (-not $process.HasExited) { [void]$process.CloseMainWindow(); if (-not $process.WaitForExit(8000)) { Stop-Process -Id $process.Id -Force } }
     }
     if (-not $quiet) { return }
-    # PICTURE <when> <milliseconds to draw> <milliseconds until it was shown> <1 if the page moved>
+    # PICTURE <when> <milliseconds to draw> <milliseconds until it was shown> <1 if the page has another place than in the last one>
     $pictures = @(Get-Content "$out\times.txt" | Where-Object { $_ -match '^PICTURE [\d.]+ [\d.]+ [\d.]+ [01]$' } | ForEach-Object {
             $p = $_.Split(' '); [pscustomobject]@{ At = [double]$p[1]; Draw = [double]$p[2]; Show = [double]$p[3]; Moved = $p[4] -eq '1' }
         } | Where-Object { $_.At -ge $from -and $_.At -le $to })
     $moved = @($pictures | Where-Object Moved)
     $gaps = @(for ($i = 1; $i -lt $moved.Count; $i++) { $moved[$i].At - $moved[$i - 1].At })
+    $all = @(for ($i = 1; $i -lt $pictures.Count; $i++) { $pictures[$i].At - $pictures[$i - 1].At })
     [pscustomobject]@{
-        Page = $Name; Moved = [int]($moved.Count * 1000 / ($to - $from)); Gap = Get-Share $gaps 0.5; Gap95 = Get-Share $gaps 0.95; Gap99 = Get-Share $gaps 0.99
+        Page = $Name; Any99 = Get-Share $all 0.99; Moved = [int]($moved.Count * 1000 / ($to - $from)); Gap = Get-Share $gaps 0.5; Gap95 = Get-Share $gaps 0.95; Gap99 = Get-Share $gaps 0.99
         Draw95 = Get-Share $pictures.Draw 0.95; Work = [int]$work; Title = $title; Pictures = [int]($pictures.Count * 1000 / ($to - $from))
         Memory = $memory; MemoryAfter = $after; Longest = Get-Share $gaps 1
     }
@@ -165,13 +168,13 @@ try {
         Assert-Limit 'feed: 99 of 100 pictures come within (ms)' $seen.Gap99 (4 * $beat)
         Assert-Limit 'feed: memory after scrolling (MB)' $seen.MemoryAfter 500
     }
-    if ($Only -eq 'feed') { if ($broken) { throw "$($broken.Count) limits are broken" }; return }
-    foreach ($name in 'calm', 'busy') {
+    foreach ($name in 'calm', 'busy' | Where-Object { $Only -in '', $_ }) {
         $seen = Measure-Page $name "http://localhost:$port/?$name"; $seen | Format-List
         Assert-Limit "$name`: 95 of 100 pictures come within (ms)" $seen.Gap95 (2.5 * $beat)
         Assert-Limit "$name`: 99 of 100 pictures come within (ms)" $seen.Gap99 (4 * $beat)
         Assert-Limit "$name`: drawing a picture takes (ms)" $seen.Draw95 5
     }
+    if ($Only) { if ($broken) { throw "$($broken.Count) limits are broken" }; return }
     # A page where nothing moves, first alone, then with the mouse over it.
     $seen = Measure-Page 'still' "http://localhost:$port/still" 'nothing'; $seen | Format-List
     Assert-Limit 'still: work of one processor core (%)' $seen.Work 1
