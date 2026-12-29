@@ -159,6 +159,22 @@ impl Drop for Painter {
     }
 }
 
+/// Aegis patch 67: WebRender takes surfaces of 2048 by 2048 pixels, 16 MB each, for small pictures,
+/// colored letters, and what it draws in between, such as shadows. A page of YouTube had six, and
+/// most of them were empty. These have a quarter of that. What does not fit gets a surface of its
+/// own size, and if there is more, it takes another one.
+fn options_with_small_surfaces() -> webrender::WebRenderOptions {
+    let mut options = webrender::WebRenderOptions {
+        max_shared_surface_size: 1024,
+        ..Default::default()
+    };
+    let sizes = &mut options.texture_cache_config;
+    sizes.color8_linear_texture_size = 1024;
+    sizes.color8_glyph_texture_size = 1024;
+    sizes.alpha8_glyph_texture_size = 1024;
+    options
+}
+
 impl Painter {
     pub(crate) fn new(rendering_context: Rc<dyn RenderingContext>, paint: &Paint) -> Self {
         let webrender_gl = rendering_context.gleam_gl_api();
@@ -270,7 +286,7 @@ impl Painter {
                 render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
                 scene_builder_hooks: Some(Box::new(BoostWebRenderThread)),
                 shared_font_namespace: Some(painter_id.into()),
-                ..Default::default()
+                ..options_with_small_surfaces()
             },
             None,
         )
