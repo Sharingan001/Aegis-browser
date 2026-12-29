@@ -252,6 +252,19 @@ fn a_full_buffer_forgets_what_is_over() {
     assert!(film.bytes() < 1000);
 }
 
+/// Long before a buffer is full, it forgets what somebody watched a while ago, and nothing else.
+#[test]
+fn a_long_film_does_not_fill_its_room() {
+    let (film, buffer) = film(Container::Mp4, AAC);
+    let all = film.bytes();
+    assert!(film.make_room(buffer, TIDY_SOUND - all, 90 * SECOND));
+    assert_eq!(film.bytes(), all, "there is little yet");
+    assert!(film.make_room(buffer, TIDY_SOUND, 25 * SECOND));
+    assert_eq!(film.bytes(), all, "somebody may jump back to it");
+    assert!(film.make_room(buffer, TIDY_SOUND, 34 * SECOND));
+    assert!(film.bytes() < 1000);
+}
+
 #[test]
 fn damaged_pieces_are_refused() {
     let add = |container, data: &[u8]| {

@@ -22,8 +22,13 @@ const JOINED: Time = SECOND / 10;
 /// A film may begin a little after the place that was asked for.
 const NEAR: Time = SECOND / 2;
 /// What one buffer may hold, as in other browsers. 4K needs about 3 MB for each second.
-const ROOM_FOR_PICTURES: usize = 300 << 20;
+const ROOM_FOR_PICTURES: usize = 150 << 20;
 const ROOM_FOR_SOUND: usize = 16 << 20;
+/// From here on, a buffer forgets what was over `OVER` ago. Sites load it again if somebody jumps
+/// back. Otherwise a long film would fill all of the room above (D-075).
+const TIDY_PICTURES: usize = 32 << 20;
+const TIDY_SOUND: usize = 4 << 20;
+const OVER: Time = 30 * SECOND;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Codec {
@@ -238,6 +243,19 @@ impl Track {
     fn take(&mut self, decode: Time) {
         if let Some(sample) = self.samples.remove(&decode) {
             self.bytes -= sample.data.len();
+        }
+    }
+
+    /// Removes what is over before `limit`, up to a sample that needs no other, so that the rest
+    /// can still be decoded.
+    fn forget(&mut self, limit: Time) {
+        let keep = self.samples.values().rev();
+        let keep = keep.filter(|s| s.key).find(|s| s.time <= limit);
+        if let Some(keep) = keep.map(|s| s.decode) {
+            let rest = self.samples.split_off(&keep);
+            let gone = std::mem::replace(&mut self.samples, rest);
+            self.bytes -= gone.values().map(|s| s.data.len()).sum::<usize>();
+            self.look();
         }
     }
 
@@ -532,7 +550,8 @@ impl Film {
         });
     }
 
-    /// Whether `more` bytes fit. Removes what lies well behind `now` if they do not.
+    /// Whether `more` bytes fit. Removes what lies well behind `now` before there is too much, and
+    /// also what lies a little behind it if they do not fit.
     pub fn make_room(&self, buffer: usize, more: usize, now: Time) -> bool {
         self.change(|state| {
             let Some(buffer) = state.buffers.get_mut(&buffer) else {
@@ -542,28 +561,22 @@ impl Film {
                 .tracks
                 .iter()
                 .any(|t| t.format.codec.kind() == Kind::Picture);
-            let room = if pictures {
-                ROOM_FOR_PICTURES
+            let (tidy, room) = if pictures {
+                (TIDY_PICTURES, ROOM_FOR_PICTURES)
             } else {
-                ROOM_FOR_SOUND
+                (TIDY_SOUND, ROOM_FOR_SOUND)
             };
-            let used = |buffer: &Buffer| buffer.tracks.iter().map(|t| t.bytes).sum::<usize>();
-            if used(buffer) + more <= room {
-                return true;
-            }
-            for track in &mut buffer.tracks {
-                // Up to a sample that needs no other, so that the rest can still be decoded.
-                let limit = now - 10 * SECOND;
-                let keep = track.samples.values().rev();
-                let keep = keep.filter(|s| s.key).find(|s| s.time <= limit);
-                if let Some(keep) = keep.map(|s| s.decode) {
-                    let rest = track.samples.split_off(&keep);
-                    let gone = std::mem::replace(&mut track.samples, rest);
-                    track.bytes -= gone.values().map(|s| s.data.len()).sum::<usize>();
-                    track.look();
+            let fits = |buffer: &Buffer, room| {
+                buffer.tracks.iter().map(|t| t.bytes).sum::<usize>() + more <= room
+            };
+            for (room, over) in [(tidy, OVER), (room, 10 * SECOND)] {
+                if !fits(buffer, room) {
+                    for track in &mut buffer.tracks {
+                        track.forget(now - over);
+                    }
                 }
             }
-            used(buffer) + more <= room
+            fits(buffer, room)
         })
     }
 

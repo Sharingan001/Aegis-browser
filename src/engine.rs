@@ -358,6 +358,13 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     prefs.devtools_server_enabled = false;
     prefs.devtools_server_listen_address = settings.cross_site_cookies.join(" ");
     prefs.js_asmjs_enabled = false;
+    // What scripts no longer use is given back sooner: a page of YouTube with a film in Full HD
+    // needs 500 MB instead of 640 MB. Scripts that make a lot of it lose 5 to 13 % (D-075).
+    prefs.js_mem_gc_high_frequency_heap_growth_max = 200;
+    prefs.js_mem_gc_high_frequency_heap_growth_min = 130;
+    prefs.js_mem_gc_low_frequency_heap_growth = 115;
+    prefs.js_mem_gc_malloc_threshold_base_mb = 8;
+    prefs.js_mem_gc_empty_chunk_count_min = 0;
     // Pages then get the time zone UTC as well (D-055).
     if preset.uses_tor() {
         prefs.intl_locale_override = "en-US".into();
