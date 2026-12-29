@@ -1,6 +1,17 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.20.0:**
+
+- **Less memory when you go from site to site.** Aegis kept up to 20 pages that you had left alive in each tab. Now it keeps the last four of all tabs, so going back to them is still instant.
+  An older page is loaded again when you go back to it, and starts at its top. Pages in which you typed something, and answers to forms, are not given up so early.
+  In our test, 16 sites one after another in one tab took 820 MB before, and 380 MB now.
+- **Less memory for each tab:** a new tab no longer keeps an empty page behind it. Ten small pages in ten tabs took 500 MB before, and 350 MB now.
+- **A new Setup Wizard** for installing, updating and removing Aegis. It can make icons in the Start menu and on the desktop. If you already have Aegis and want the icon on the desktop,
+  open the new `aegis-setup.exe` once.
+- **Releases are no longer called "preview".** What it stood for is still true: nobody outside the project has reviewed the security yet.
+- Newer lists of ads and trackers.
+
 **New in 0.19.0:**
 
 - **Long scrolling is smoother and needs much less memory.** After 42 seconds of Reddit, 0.18.0 took 9.1 GB in our test, and 0.19.0 takes 1.7 GB. Pictures that are far away leave the
