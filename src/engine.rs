@@ -2098,6 +2098,36 @@ impl Engine {
             .collect()
     }
 
+    /// What fills the memory of the engine, largest first, as text. For `examples/site.rs`.
+    pub fn report_memory(&self, tell: impl Fn(String) + Send + 'static) {
+        let told = servo_base::generic_channel::GenericCallback::new(move |report| {
+            let report: servo::profile_traits::mem::MemoryReportResult = match report {
+                Ok(report) => report,
+                Err(e) => return tell(format!("no report: {e:?}")),
+            };
+            for process in report.results {
+                let mut sizes = std::collections::BTreeMap::<String, usize>::new();
+                for part in process.reports {
+                    // Without the address, which would be a page that the user visits.
+                    let path = part.path.iter().filter(|p| !p.contains("url("));
+                    let path = path.map(String::as_str).collect::<Vec<_>>().join("/");
+                    *sizes.entry(format!("{:?} {path}", part.kind)).or_default() += part.size;
+                }
+                let mut sizes: Vec<_> = sizes
+                    .into_iter()
+                    .filter(|(_, size)| *size > 1 << 20)
+                    .collect();
+                sizes.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+                for (path, size) in sizes {
+                    tell(format!("{} {:>6} MB {path}", process.pid, size >> 20));
+                }
+            }
+        });
+        if let Ok(told) = told {
+            self.servo.create_memory_report(told);
+        }
+    }
+
     /// Reads or clears what the developer tools collected.
     pub fn with_diagnostics<T>(&self, change: impl FnOnce(&mut Diagnostics) -> T) -> T {
         change(&mut self.rules.diagnostics.borrow_mut())

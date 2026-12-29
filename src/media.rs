@@ -47,13 +47,19 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::core::{Error, GUID, HRESULT, HSTRING, Interface, PCWSTR, Ref, Result, implement, w};
 
-use crate::decoder::{Data, Pieces, has_card, known_as, open};
+use crate::decoder::{Data, Pieces, has_card, known_as, leave_card, limit_threads, open};
 use crate::sound::{ALL, Frame, LEAST, Limiter, SILENCE, Stretcher, fold, spread};
 use crate::speaker::{RATE, hurry};
 
 /// How much of a file is kept in memory, before and behind the place that is being read.
 const AHEAD: u64 = 32 << 20;
 const BEHIND: u64 = 8 << 20;
+/// What is kept of a file while its player rests, at the start and around its place.
+const RESTING: u64 = 1 << 20;
+/// A film that stands still for so long gives its decoder back. A feed has dozens of them.
+const REST_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
+/// The same for one that has not played yet, whose first picture is there.
+const WAITS_FOR: Duration = Duration::from_millis(500);
 /// It takes less time to wait for a download to get this far than to start another one.
 const NEAR: u64 = 1 << 20;
 const SOUND: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
@@ -279,6 +285,10 @@ struct Bytes {
     idle: bool,
     asking: bool,
     closed: bool,
+    /// The server can send any part again.
+    parts: bool,
+    /// The player rests, and needs no more for now.
+    resting: bool,
 }
 
 struct Download {
@@ -310,9 +320,24 @@ impl Download {
                     .chunks
                     .retain(|at, chunk| at + chunk.len() as u64 > from && *at < to);
             }
-            bytes.idle = bytes.next > bytes.reading + AHEAD;
+            let enough = if bytes.resting { RESTING } else { AHEAD };
+            bytes.idle = bytes.next > bytes.reading + enough;
             !bytes.idle
         })
+    }
+
+    /// Forgets what the server can send again. The start says how the file is made.
+    fn rest(&self) {
+        self.change(|bytes| {
+            if bytes.parts {
+                bytes.resting = true;
+                let near = bytes.reading.saturating_sub(RESTING)..bytes.reading + RESTING;
+                bytes.chunks.retain(|at, chunk| {
+                    let end = at + chunk.len() as u64;
+                    *at < RESTING || (end > near.start && *at < near.end)
+                });
+            }
+        });
     }
 
     /// Fills `out` from `at` on, or up to the end of the file. Waits for the download, or has
@@ -587,6 +612,23 @@ impl File {
             pixels.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
             let shown = reader.SetCurrentMediaType(PICTURE, None, &pixels).is_ok()
                 && reader.SetStreamSelection(PICTURE, true).is_ok();
+            let mut settings = None;
+            if shown
+                && reader
+                    .GetServiceForStream(
+                        PICTURE,
+                        &GUID::zeroed(),
+                        &ICodecAPI::IID,
+                        (&raw mut settings).cast(),
+                    )
+                    .is_ok()
+                && let Some(settings) = settings
+                && let Ok(size) = reader
+                    .GetNativeMediaType(PICTURE, 0)
+                    .and_then(|own| own.GetUINT64(&MF_MT_FRAME_SIZE))
+            {
+                limit_threads(&settings, ((size >> 32) as u32, size as u32));
+            }
             if !sound && !shown {
                 return Err(MF_E_TOPO_CODEC_NOT_FOUND.into());
             }
@@ -960,6 +1002,8 @@ struct State {
     base: f64,
     since: Instant,
     duration: Option<f64>,
+    /// The decoder was given back until the film goes on.
+    resting: bool,
 }
 
 impl State {
@@ -1100,13 +1144,38 @@ impl Shared {
         }
     }
 
+    /// `None` if the player was stopped.
+    fn open(self: &Arc<Self>) -> Result<Option<Source>> {
+        Ok(match self.film.get() {
+            None => Some(Source::File(File::open(self)?)),
+            Some(film) => {
+                let pieces = self.wait_for_start(film);
+                pieces.map(|pieces| Source::Pieces(Box::new(pieces)))
+            }
+        })
+    }
+
+    /// Waits until the film goes on or jumps. After its end, only a jump counts. False when the
+    /// player was stopped.
+    fn rest(&self, over: bool) -> bool {
+        leave_card();
+        self.download.rest();
+        let mut state = self.state.lock().unwrap();
+        while !state.stopped && state.seek.is_none() && (over || !state.runs()) {
+            state.resting = true;
+            state = self.changed.wait(state).unwrap();
+        }
+        state.resting = false;
+        state.ready = false;
+        let stopped = state.stopped;
+        drop(state);
+        self.download.change(|bytes| bytes.resting = false);
+        !stopped
+    }
+
     fn play_file(self: &Arc<Self>) -> Result<()> {
-        let mut source = match self.film.get() {
-            None => Source::File(File::open(self)?),
-            Some(film) => match self.wait_for_start(film) {
-                Some(pieces) => Source::Pieces(Box::new(pieces)),
-                None => return Ok(()),
-            },
+        let Some(mut source) = self.open()? else {
+            return Ok(());
         };
         let size = source.size();
         let (width, height) = size.unwrap_or((0, 0));
@@ -1148,6 +1217,8 @@ impl Shared {
         let mut end: f64 = 0.0;
         let mut over = false;
         let mut told = Instant::now();
+        let mut still_since: Option<Instant> = None;
+        let mut rest_after = WAITS_FOR;
         loop {
             let mut state = self.state.lock().unwrap();
             if state.stopped {
@@ -1165,6 +1236,40 @@ impl Shared {
                 (end, over) = (time, false);
                 pictures_until = time;
                 source.go_to(time)?;
+                continue;
+            }
+
+            if state.runs() || !(state.ready || over) {
+                still_since = None;
+                if state.runs() {
+                    rest_after = REST_AFTER;
+                }
+            } else if still_since.get_or_insert_with(Instant::now).elapsed() >= rest_after {
+                still_since = None;
+                let time = state.base;
+                state.sound.clear();
+                state.stretcher.clear();
+                (state.sound_at, state.delay) = (time, 0.0);
+                drop(state);
+                drop(source);
+                frames.clear();
+                if !self.rest(over) {
+                    return Ok(());
+                }
+                source = match self.open()? {
+                    Some(source) => source,
+                    None => return Ok(()),
+                };
+                // Goes on where it was, without telling the page. A jump is done above.
+                let mut state = self.state.lock().unwrap();
+                state.base = time;
+                state.sound_ended = !source.has_sound();
+                drop(state);
+                frames_ended = size.is_none();
+                (target, pictures_until) = (time, time);
+                if time > 0.0 {
+                    source.go_to(time)?;
+                }
                 continue;
             }
 
@@ -1312,7 +1417,10 @@ impl Shared {
                 let next = frames.front().map_or(0.005, |(time, _)| time - now);
                 std::thread::sleep(Duration::from_secs_f64(next.clamp(0.001, 0.005)));
             } else {
-                drop(self.changed.wait(state).unwrap());
+                let rest = still_since.map_or(rest_after, |since| {
+                    rest_after.saturating_sub(since.elapsed())
+                });
+                drop(self.changed.wait_timeout(state, rest).unwrap());
             }
         }
     }
@@ -1461,6 +1569,7 @@ impl FilePlayer {
                 base: 0.0,
                 since: Instant::now(),
                 duration: None,
+                resting: false,
             }),
             changed: Condvar::new(),
             events,
@@ -1572,7 +1681,8 @@ impl Player for FilePlayer {
     }
 
     /// The engine calls this for each answer of the server, before the data.
-    fn set_seekable(&self, _: bool) -> Done {
+    fn set_seekable(&self, parts: bool) -> Done {
+        self.shared.download.change(|bytes| bytes.parts = parts);
         self.started.get_or_init(|| {
             let shared = self.shared.clone();
             std::thread::spawn(move || shared.run());
@@ -2021,6 +2131,125 @@ mod tests {
     }
 
     /// Only where Windows has these decoders, which it gets from its store.
+    /// Waits until the player has given back its decoder.
+    fn wait_for_rest(player: &FilePlayer) {
+        let started = Instant::now();
+        while !player.state().resting {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "it never rests"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_film_that_stands_still_gives_back_its_decoder() {
+        // Twice: from a server that can send parts of a file, and from one that cannot.
+        for parts in [true, false] {
+            let (callback, events) = events();
+            let screen = Screen::default();
+            let renderer = Arc::new(Mutex::new(screen.clone()));
+            let player = FilePlayer::new(ClientContextId::build(1, 1), callback, Some(renderer));
+            player.set_mute(true).unwrap();
+            // As long as a real one, so that something can be forgotten.
+            let mut file = CLIP.to_vec();
+            file.extend((3u32 << 20).to_be_bytes());
+            file.extend(b"free");
+            file.resize(CLIP.len() + (3 << 20), 0);
+            player.set_input_size(file.len() as u64).unwrap();
+            player.set_seekable(parts).unwrap();
+            for chunk in file.chunks(100_000) {
+                player.push_data(chunk.to_vec()).unwrap();
+            }
+            player.end_of_stream().unwrap();
+            wait(&events, |event| {
+                matches!(event, PlayerEvent::StateChanged(PlaybackState::Paused)).then_some(())
+            });
+            wait_for_rest(&player);
+            let kept = || -> usize {
+                let bytes = player.shared.download.bytes.lock().unwrap();
+                bytes.chunks.values().map(Vec::len).sum()
+            };
+            assert_eq!(kept() < 2 << 20, parts, "{} bytes", kept());
+            assert_eq!(screen.0.lock().unwrap().len(), 1, "the picture stays");
+
+            // It goes on where it was, up to a pause in the middle.
+            player.play().unwrap();
+            let middle = wait(&events, |event| match event {
+                PlayerEvent::PositionChanged(at) if at > 1.0 => Some(at),
+                _ => None,
+            });
+            assert!(middle < 1.5, "{middle}");
+            player.pause().unwrap();
+            let at = player.state().base;
+            wait_for_rest(&player);
+            assert_eq!(player.state().base, at);
+            // Changes that are no reason to wake up.
+            player.set_volume(0.5).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(player.state().resting);
+            while events.try_recv().is_ok() {}
+            player.play().unwrap();
+            let next = wait(&events, |event| match event {
+                PlayerEvent::PositionChanged(at) => Some(at),
+                PlayerEvent::SeekDone(_) => panic!("the page did not ask for a jump"),
+                _ => None,
+            });
+            assert!((at - 0.01..at + 0.5).contains(&next), "{at}, then {next}");
+            wait(&events, |e| {
+                matches!(e, PlayerEvent::EndOfStream).then_some(())
+            });
+
+            // After the end it rests although it was never paused, and only a jump wakes it.
+            wait_for_rest(&player);
+            player.seek(0.5).unwrap();
+            let sought =
+                |event| matches!(event, PlayerEvent::SeekDone(at) if at == 0.5).then_some(());
+            wait(&events, sought);
+            wait_for_rest(&player);
+            player.stop().unwrap();
+            let started = Instant::now();
+            while Arc::strong_count(&player.shared) > 1 {
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "its thread stays"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    #[test]
+    fn a_film_in_pieces_goes_on_after_a_rest() {
+        let (callback, events) = events();
+        let screen = Screen::default();
+        let renderer = Arc::new(Mutex::new(screen.clone()));
+        let player = FilePlayer::new(ClientContextId::build(1, 1), callback, Some(renderer));
+        let id = MediaStreamId::new();
+        let film = Film::new(id.id().as_u128());
+        player.set_stream(&id, true).unwrap();
+        let picture = film.add_buffer(aegis_pieces::Container::Mp4);
+        for part in cut(PICTURES) {
+            film.add(picture, part, &mut as_it_is()).unwrap();
+        }
+        film.set_ended(true);
+        player.seek(1.5).unwrap();
+        wait(&events, |event| {
+            matches!(event, PlayerEvent::SeekDone(_)).then_some(())
+        });
+        wait_for_rest(&player);
+        let before = screen.0.lock().unwrap().len();
+        player.play().unwrap();
+        wait(&events, |event| {
+            matches!(event, PlayerEvent::EndOfStream).then_some(())
+        });
+        let shown = screen.0.lock().unwrap();
+        let mut seconds: Vec<_> = shown[before..].iter().map(|p| second_of(p)).collect();
+        seconds.dedup();
+        assert_eq!(seconds, [1, 2, 3]);
+    }
+
     #[test]
     fn films_of_other_kinds_are_decoded() {
         for (name, format, container, data) in [

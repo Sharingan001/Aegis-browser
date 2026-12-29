@@ -95,6 +95,9 @@ fn main() -> ExitCode {
         }
         if !asked && started.elapsed() > Duration::from_secs(seconds) {
             asked = true;
+            if std::env::var_os("AEGIS_MEMORY").is_some() {
+                engine.report_memory(|line| println!("MEMORY {line}"));
+            }
             let answer = answer.clone();
             tab.evaluate_javascript(script, move |r| {
                 let _ = answer.send(format!("{r:?}"));

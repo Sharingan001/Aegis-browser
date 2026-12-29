@@ -20,6 +20,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTask
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::WinRT::IActivationFactory;
 use windows::core::{Error, GUID, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, Result, s};
 
@@ -146,8 +147,13 @@ fn decoders(kind: GUID, format: GUID) -> Vec<IMFActivate> {
 }
 
 thread_local! {
-    /// The graphics card. Nothing if it cannot decode VP9 in 4K, or if it has failed.
-    static GRAPHICS: RefCell<Option<Graphics>> = RefCell::new(graphics().ok());
+    /// The graphics card, once this thread has asked for it. `Some(None)` if it cannot decode VP9
+    /// in 4K, or if it has failed.
+    static GRAPHICS: RefCell<Option<Option<Graphics>>> = const { RefCell::new(None) };
+}
+
+fn card() -> Option<Graphics> {
+    GRAPHICS.with_borrow_mut(|card| card.get_or_insert_with(|| graphics().ok()).clone())
 }
 
 /// Whether a graphics card decodes VP9 in 4K.
@@ -204,6 +210,24 @@ fn graphics() -> Result<Graphics> {
             manager,
         })
     }
+}
+
+/// Left alone, Windows takes about ten threads with their own memory for each film, however small
+/// it is. A feed has many small ones.
+pub fn limit_threads(decoder: &ICodecAPI, (width, height): (u32, u32)) {
+    // Windows refuses it without a sign.
+    let threads: i32 = match width * height {
+        0..=921_600 => 2,
+        ..=2_088_960 => 4,
+        _ => return,
+    };
+    // SAFETY: a plain call with values that outlive it. A decoder without this setting refuses.
+    let _ = unsafe { decoder.SetValue(&CODECAPI_AVDecNumWorkerThreads, &VARIANT::from(threads)) };
+}
+
+/// Gives back what this thread has of the graphics card. The next decoder asks for it again.
+pub fn leave_card() {
+    GRAPHICS.with_borrow_mut(|card| *card = card.take().filter(Option::is_none));
 }
 
 /// So many pictures are on their way from the graphics card while it does the next ones.
@@ -521,7 +545,7 @@ impl Decoder {
                     // The tests have small films, and check this way too.
                     && (cfg!(test) || format.width * format.height > 1920 * 1088)
                     && wishes.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) != 0
-                    && let Some(card) = GRAPHICS.with(|card| card.borrow().clone())
+                    && let Some(card) = card()
                 {
                     let manager = card.manager.as_raw() as usize;
                     step.0
@@ -532,6 +556,11 @@ impl Decoder {
                         spare: Rc::default(),
                     });
                 }
+            }
+            if kind == MFMediaType_Video
+                && let Ok(settings) = step.0.cast::<ICodecAPI>()
+            {
+                limit_threads(&settings, (format.width, format.height));
             }
             step.0.SetInputType(0, &input, 0)?;
             let mut decoder = Self {
@@ -666,7 +695,7 @@ impl Track {
         if result.is_err() && self.decoder.as_ref().is_some_and(|d| d.on_card.is_some()) {
             // Its driver was replaced, or the computer slept. The processor takes over, from the
             // last picture before that needs no other.
-            GRAPHICS.with(|card| card.take());
+            GRAPHICS.set(Some(None));
             (self.decoder, self.next) = (None, None);
             self.place = Place::new(self.until);
             return self.decode(film);
@@ -789,6 +818,26 @@ mod tests {
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
     use super::*;
+
+    #[test]
+    fn small_films_get_few_threads() {
+        // SAFETY: once for this thread, before any other use of COM on it.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }.unwrap();
+        let (kind, name) = known_as(Codec::H264);
+        let decoder: ICodecAPI = open(kind, name).unwrap().cast().unwrap();
+        let threads = || {
+            let value = unsafe { decoder.GetValue(&CODECAPI_AVDecNumWorkerThreads) }.unwrap();
+            i32::try_from(&value).unwrap()
+        };
+        let own = threads();
+        limit_threads(&decoder, (3840, 2160));
+        assert_eq!(threads(), own);
+        limit_threads(&decoder, (1920, 1080));
+        assert_eq!(threads(), 4);
+        limit_threads(&decoder, (460, 816));
+        assert_eq!(threads(), 2);
+    }
 
     /// As a page has to open them, which gets no list.
     #[test]

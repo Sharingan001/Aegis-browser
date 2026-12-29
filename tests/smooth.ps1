@@ -2,7 +2,7 @@
 #   tests\smooth.ps1 -Browser path\to\aegis.exe [-Address https://...]
 # Without an address it opens tests\smooth.html, calm, busy and minimized, and an empty page.
 # It needs a screen, and nothing in front of the window: Windows slows down what is covered.
-param([Parameter(Mandatory)][string]$Browser, [string]$Address, [int]$Load = 4, [int]$Scroll = 5)
+param([Parameter(Mandatory)][string]$Browser, [string]$Address, [int]$Load = 4, [int]$Scroll = 5, [string]$Only = '')
 $ErrorActionPreference = 'Stop'
 $Browser = (Resolve-Path $Browser).Path
 Add-Type @"
@@ -35,6 +35,12 @@ function Get-Share($values, $part) {
 function Get-Work {
     $all = Get-CimInstance Win32_Process -Filter "Name = '$(Split-Path $Browser -Leaf)'" | Where-Object ExecutablePath -eq $Browser
     ($all | ForEach-Object { ($_.UserModeTime + $_.KernelModeTime) / 1e7 } | Measure-Object -Sum).Sum
+}
+
+# What Aegis' processes keep in memory for themselves, in MB.
+function Get-Memory {
+    $all = Get-CimInstance Win32_Process -Filter "Name = '$(Split-Path $Browser -Leaf)'" | Where-Object ExecutablePath -eq $Browser
+    [int](($all | Measure-Object PrivatePageCount -Sum).Sum / 1MB)
 }
 
 # Whether the middle and the corners of the window can be seen.
@@ -81,11 +87,11 @@ function Measure-Once([string]$Name, [string]$Page, [string]$Does) {
         [void][Screen]::PostMessage($window, 0x200, [IntPtr]::Zero, $inside)
         if ($Does -eq 'minimize') { [void][Screen]::ShowWindow($window, 6) }
         Start-Sleep -Milliseconds 300
-        $work = Get-Work; $from = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); $until = (Get-Date).AddSeconds($Scroll); $turn = 0
+        $work = Get-Work; $memory = Get-Memory; $from = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); $until = (Get-Date).AddSeconds($Scroll); $turn = 0
         while ((Get-Date) -lt $until) {
             # Down and back up again, as a hand does it: a turn of the wheel every 120 ms.
-            $way = if ($turn++ % 40 -lt 26) { -120 } else { 120 }
-            if ($Does -eq 'scroll') { [void][Screen]::PostMessage($window, 0x20A, [IntPtr]($way -shl 16), $onScreen) }
+            $way = if ($Does -eq 'feed') { $turn++; -480 } elseif ($turn++ % 40 -lt 26) { -120 } else { 120 }
+            if ($Does -in 'scroll', 'feed') { [void][Screen]::PostMessage($window, 0x20A, [IntPtr]($way -shl 16), $onScreen) }
             foreach ($part in 1..8) {
                 if ($Does -eq 'mouse') { [void][Screen]::PostMessage($window, 0x200, [IntPtr]::Zero, [IntPtr](($mouse.Y -shl 16) -bor (500 + 20 * $part + $turn % 7))) }
                 Start-Sleep -Milliseconds 15
@@ -94,7 +100,7 @@ function Measure-Once([string]$Name, [string]$Page, [string]$Does) {
             $quiet = $quiet -and $now.X -eq $user.X -and $now.Y -eq $user.Y
         }
         $to = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); $work = ((Get-Work) - $work) * 100000 / ($to - $from)
-        $process.Refresh(); $title = $process.MainWindowTitle; $quiet = $quiet -and ($Does -eq 'minimize' -or (Test-Seen $window))
+        $after = Get-Memory; $process.Refresh(); $title = $process.MainWindowTitle; $quiet = $quiet -and ($Does -eq 'minimize' -or (Test-Seen $window))
     } finally {
         if (-not $process.HasExited) { [void]$process.CloseMainWindow(); if (-not $process.WaitForExit(8000)) { Stop-Process -Id $process.Id -Force } }
     }
@@ -108,6 +114,7 @@ function Measure-Once([string]$Name, [string]$Page, [string]$Does) {
     [pscustomobject]@{
         Page = $Name; Moved = [int]($moved.Count * 1000 / ($to - $from)); Gap = Get-Share $gaps 0.5; Gap95 = Get-Share $gaps 0.95; Gap99 = Get-Share $gaps 0.99
         Draw95 = Get-Share $pictures.Draw 0.95; Work = [int]$work; Title = $title; Pictures = [int]($pictures.Count * 1000 / ($to - $from))
+        Memory = $memory; MemoryAfter = $after; Longest = Get-Share $gaps 1
     }
 }
 
@@ -120,22 +127,41 @@ function Assert-Limit([string]$What, [double]$Is, [double]$Most) {
 $server = $null
 try {
     if ($Address) {
-        Measure-Page 'address' $Address | Format-List
+        Measure-Page 'address' $Address 'feed' | Format-List
         return
     }
     $server = [Net.HttpListener]::new(); $port = Get-Random -Minimum 20000 -Maximum 40000
     $server.Prefixes.Add("http://localhost:$port/"); $server.Start()
     $page = [IO.File]::ReadAllBytes("$PSScriptRoot\smooth.html")
+    $feed = [IO.File]::ReadAllBytes("$PSScriptRoot\feed.html")
+    # Photos as large as those of social networks. Each post has an address of its own.
+    Add-Type -AssemblyName System.Drawing
+    $pictures = @(foreach ($n in 0..7) {
+            $photo = New-Object Drawing.Bitmap 1440, 1080; $draw = [Drawing.Graphics]::FromImage($photo); $chance = New-Object Random $n
+            foreach ($i in 1..500) {
+                $ink = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(160, $chance.Next(256), $chance.Next(256), $chance.Next(256)))
+                $draw.FillEllipse($ink, $chance.Next(-100, 1440), $chance.Next(-100, 1080), $chance.Next(20, 300), $chance.Next(20, 300))
+            }
+            $file = New-Object IO.MemoryStream; $photo.Save($file, [Drawing.Imaging.ImageFormat]::Jpeg); , $file.ToArray()
+        })
     $answers = [PowerShell]::Create().AddScript({
-            param($server, $page)
+            param($server, $page, $feed, $pictures)
             while ($server.IsListening) {
                 try { $asked = $server.GetContext() } catch { return }
-                $body = if ($asked.Request.Url.AbsolutePath -eq '/still') { [Text.Encoding]::UTF8.GetBytes('<title>still</title><p>Nothing moves here') } else { $page }
+                $path = $asked.Request.Url.AbsolutePath
                 $asked.Response.ContentType = 'text/html; charset=utf-8'
+                $body = if ($path -eq '/still') { [Text.Encoding]::UTF8.GetBytes('<title>still</title><p>Nothing moves here') }
+                elseif ($path -eq '/feed') { $feed }
+                elseif ($path -match '^/picture/(\d+)') { $asked.Response.ContentType = 'image/jpeg'; $pictures[[int]$Matches[1] % $pictures.Count] }
+                else { $page }
                 $asked.Response.OutputStream.Write($body, 0, $body.Length); $asked.Response.Close()
             }
-        }).AddArgument($server).AddArgument($page)
+        }).AddArgument($server).AddArgument($page).AddArgument($feed).AddArgument($pictures)
     [void]$answers.BeginInvoke()
+    if ($Only -in '', 'feed') {
+        $seen = Measure-Page 'feed' "http://localhost:$port/feed" 'feed'; $seen | Format-List
+    }
+    if ($Only -eq 'feed') { return }
     foreach ($name in 'calm', 'busy') {
         $seen = Measure-Page $name "http://localhost:$port/?$name"; $seen | Format-List
         Assert-Limit "$name`: 95 of 100 pictures come within (ms)" $seen.Gap95 (2.5 * $beat)
