@@ -289,8 +289,11 @@ impl View<'_> {
                         if *loading {
                             ui.label("Downloading and checking it...");
                             ui.spinner();
-                        } else if primary(ui, "Update").clicked() {
-                            actions.push(Do::Update(update.clone()));
+                        } else {
+                            ui.label("All Aegis windows close for the update. They open again with their tabs. Disposable windows and those with Tor do not.");
+                            if primary(ui, "Update and restart").clicked() {
+                                actions.push(Do::Update(update.clone()));
+                            }
                         }
                     }
                 }

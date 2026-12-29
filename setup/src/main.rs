@@ -1,10 +1,12 @@
 //! Installs Aegis for one Windows account, without administrator rights, and removes it.
 //!
 //! `aegis-setup` asks and installs. `update` skips the question, because the browser
-//! asked it. `uninstall` removes. `quiet` shows nothing and never deletes the user's data.
+//! asked it, and `close` says that it also asked whether Aegis may be closed. `uninstall`
+//! removes. `quiet` shows nothing and never deletes the user's data.
 #![windows_subsystem = "windows"]
 
 mod files;
+mod running;
 #[cfg(test)]
 mod tests;
 mod window;
@@ -36,6 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::{HSTRING, Interface};
 
 use files::FILES;
+use running::Closing;
 use window::{Choice, Choices, Job, News, Page, Part, Report, Task};
 
 const VERSION: &str = env!("AEGIS_VERSION");
@@ -114,9 +117,66 @@ impl Setup {
         format!(r"{}\{below}", self.registry)
     }
 
+    /// Here Aegis and its installer leave word for each other (`src/update.rs`). Aegis empties
+    /// the folder when it starts.
+    fn word(&self, name: &str) -> PathBuf {
+        self.data.join("update").join(name)
+    }
+
+    /// Tells the windows of Aegis that they close because of an update, so they keep their tabs.
+    fn say_why(&self) {
+        let word = self.word("closing");
+        // Without it they close as they always do.
+        let _ = fs::create_dir_all(self.data.join("update")).and_then(|()| fs::write(word, ""));
+    }
+
+    /// From here on, windows close as they always do.
+    fn stop_closing(&self) {
+        let _ = remove(&self.word("closing"));
+        // Stays if there is more in it.
+        let _ = fs::remove_dir(self.data.join("update"));
+    }
+
+    /// The Cells whose windows closed because of this update, each of them once.
+    fn closed(&self) -> Vec<String> {
+        let list = fs::read_to_string(self.word("closed")).unwrap_or_default();
+        let mut cells: Vec<String> = Vec::new();
+        // Anything else than a name would be an order to Aegis.
+        for cell in list.lines().filter(|l| l.starts_with(char::is_alphabetic)) {
+            if !cells.iter().any(|c| c == cell) {
+                cells.push(cell.into());
+            }
+        }
+        cells
+    }
+
+    /// Opens Aegis, with the windows that were open before.
+    fn launch(&self) -> io::Result<()> {
+        let mut cells = self.closed();
+        let _ = remove(&self.word("closed"));
+        if cells.is_empty() {
+            cells.push("standard".into());
+        }
+        for cell in cells {
+            Command::new(self.program.join("aegis.exe"))
+                .arg(cell)
+                .spawn()?;
+        }
+        Ok(())
+    }
+
     /// Windows does not let anyone write to a program that is running.
     fn wait_until_closed(&self, report: Report) -> Outcome {
+        // One that an earlier installer left would open the wrong windows.
+        remove(&self.word("closed"))?;
+        let done = self.close_and_wait(report);
+        self.stop_closing();
+        done
+    }
+
+    fn close_and_wait(&self, report: Report) -> Outcome {
         let program = self.program.join("aegis.exe");
+        let mut closing = None;
         loop {
             let open = match OpenOptions::new().write(true).open(&program) {
                 Ok(_) => false,
@@ -127,6 +187,13 @@ impl Setup {
             }
             if !open {
                 return Ok(());
+            }
+            if report(News::MayClose) {
+                let closing = closing.get_or_insert_with(|| {
+                    self.say_why();
+                    Closing::new(&program)
+                });
+                closing.go_on();
             }
             std::thread::sleep(Duration::from_millis(300));
         }
@@ -386,6 +453,7 @@ impl Setup {
 
     fn uninstall(&self, wipe: bool, report: Report) -> Outcome {
         self.wait_until_closed(report)?;
+        remove(&self.word("closed"))?;
         report(News::Doing(Task::Remove));
         self.remove_shortcuts(&self.start_menu)?;
         self.remove_shortcuts(&self.desktop)?;
@@ -430,8 +498,9 @@ impl Setup {
         Ok(())
     }
 
-    /// The wizard that installs. An update asks nothing and opens Aegis at the end.
-    fn install_window(&self, update: bool) -> Job {
+    /// The wizard that installs. An update asks nothing and opens Aegis at the end. With
+    /// `closes`, the user has agreed that Aegis is closed for it.
+    fn install_window(&self, update: bool, closes: bool) -> Job {
         let setup = self.clone();
         let megabytes = self.size().unwrap_or(0).div_ceil(1_000_000);
         let place = self.program.display().to_string();
@@ -523,7 +592,7 @@ impl Setup {
             };
             Some(page)
         };
-        let program = self.program.clone();
+        let after = self.clone();
         let mut choices = self.usual_icons().with(Choice::Launch);
         if !update {
             // The user sees both boxes and can untick them.
@@ -540,6 +609,7 @@ impl Setup {
                 }
             }),
             sure: None,
+            closes,
             cancel: if update {
                 "Are you sure you want to cancel the update of Aegis?"
             } else {
@@ -574,8 +644,8 @@ impl Setup {
             }),
             finish: Box::new(move |choices| {
                 if choices.has(Choice::Launch) {
-                    Command::new(program.join("aegis.exe"))
-                        .spawn()
+                    after
+                        .launch()
                         .map_err(|e| format!("Aegis is installed, but did not start: {e}"))?;
                 }
                 Ok(())
@@ -610,6 +680,7 @@ impl Setup {
                 Choice::Wipe,
                 "Delete all Cells, bookmarks, cookies, settings and audit logs of Aegis?\n\nThis cannot be undone.".into(),
             )),
+            closes: false,
             cancel: "Are you sure you want to cancel? Aegis stays on your computer.",
             working: ["Removing Aegis", "Please wait while the Setup Wizard removes Aegis."],
             work: Arc::new(move |choices, report| {
@@ -706,7 +777,7 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-fn run(quiet: bool, remove: bool, update: bool) -> Result<bool, Failure> {
+fn run(quiet: bool, remove: bool, update: bool, closes: bool) -> Result<bool, Failure> {
     let setup = Setup::new()?;
     if quiet {
         let report = |news| !matches!(news, News::StillOpen);
@@ -717,17 +788,21 @@ fn run(quiet: bool, remove: bool, update: bool) -> Result<bool, Failure> {
         }
         return Ok(true);
     }
-    Ok(window::show(if remove {
+    let shown = window::show(if remove {
         setup.uninstall_window()
     } else {
-        setup.install_window(update)
-    })?)
+        setup.install_window(update, closes)
+    });
+    // The work may still wait if it was cancelled.
+    setup.stop_closing();
+    Ok(shown?)
 }
 
 fn main() -> ExitCode {
     let has = |word: &str| std::env::args().skip(1).any(|a| a == word);
     let quiet = has("quiet");
-    match run(quiet, PACKED.is_empty() || has("uninstall"), has("update")) {
+    let removes = PACKED.is_empty() || has("uninstall");
+    match run(quiet, removes, has("update"), has("close")) {
         Ok(true) => ExitCode::SUCCESS,
         // The window has shown why.
         Ok(false) => ExitCode::FAILURE,

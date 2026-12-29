@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -28,7 +28,7 @@ use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
     SetProcessDpiAwarenessContext, SystemParametersInfoForDpi,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -37,6 +37,8 @@ pub enum News {
     Percent(u32),
     /// Aegis is open. The work asks again a little later.
     StillOpen,
+    /// Asks whether the user agreed that Aegis is closed.
+    MayClose,
     /// From here on, something is changed, and cancelling is no longer possible.
     Begin,
     Doing(Task),
@@ -91,7 +93,7 @@ impl Choices {
 }
 
 /// Left, top, width and height in the units of Windows Installer: 72 to an inch.
-type Place = [i32; 4];
+pub type Place = [i32; 4];
 
 pub enum Part {
     Text(Place, String),
@@ -207,6 +209,8 @@ pub struct Job {
     pub questions: Box<Questions>,
     /// Asked once more before the work, if this is ticked.
     pub sure: Option<(Choice, String)>,
+    /// The user has agreed already that Aegis is closed for this.
+    pub closes: bool,
     /// Asked before something is cancelled.
     pub cancel: &'static str,
     /// Title and text while it works.
@@ -231,6 +235,14 @@ pub const BACK: i32 = 3;
 pub const FIRST_TICK: i32 = 10;
 /// Text is no control that somebody can use.
 const NOTHING: i32 = -1;
+
+/// While Aegis is open, before and after the user has agreed that it is closed.
+pub const OPEN: [&str; 2] = [
+    "Aegis is open. Click Close Aegis, or close all its windows yourself. Setup then goes on by itself.",
+    "Aegis is closing. If one of its windows asks you something, answer it there. Setup then goes on by itself.",
+];
+/// Where this text stands.
+pub const WORDS: Place = [20, 65, 330, 32];
 
 const NEWS: u32 = WM_APP;
 const RESULT: u32 = WM_APP + 1;
@@ -309,6 +321,8 @@ struct Window {
     step: Cell<Step>,
     choices: Cell<Choices>,
     decided: Arc<AtomicU8>,
+    /// Whether the user agreed that Aegis is closed.
+    closes: Arc<AtomicBool>,
     failed: Cell<bool>,
 }
 
@@ -377,6 +391,7 @@ pub fn show(job: Job) -> windows::core::Result<bool> {
             fonts: RefCell::new(None),
             step: Cell::new(Step::Ask(0)),
             choices: Cell::new(job.choices),
+            closes: Arc::new(job.closes.into()),
             job,
             decided: Arc::default(),
             failed: Cell::new(false),
@@ -522,7 +537,28 @@ impl Window {
                 Err(e) => self.fail(&e),
             },
             Step::Failed => self.close(),
-            Step::Work => (),
+            // The button works only while Aegis is open.
+            Step::Work => {
+                self.closes.store(true, Ordering::SeqCst);
+                self.wait();
+            }
+        }
+    }
+
+    /// Aegis is open. Offers to close it, until the user has agreed.
+    fn wait(&self) {
+        let agreed = self.closes.load(Ordering::SeqCst);
+        // SAFETY: only asks. The button belongs to this window.
+        let offered = unsafe { IsWindowEnabled(self.next) }.as_bool();
+        self.write(self.words.get(), OPEN[usize::from(agreed)]);
+        self.write(self.status.get(), "Waiting for Aegis to close");
+        if agreed && offered {
+            self.focus(self.cancel);
+            self.enable(self.next, false);
+        } else if !agreed && !offered {
+            self.write(self.next, "&Close Aegis");
+            self.enable(self.next, true);
+            self.focus(self.next);
         }
     }
 
@@ -570,7 +606,7 @@ impl Window {
         let [title, text] = self.job.working;
         let mut page = Page::inner(title, "", "&Next");
         page.parts = vec![
-            Part::Text([20, 65, 330, 32], text.into()),
+            Part::Text(WORDS, text.into()),
             Part::Text([20, 100, 50, 13], "Status:".into()),
             Part::Text([70, 100, 280, 13], String::new()),
         ];
@@ -597,6 +633,7 @@ impl Window {
         self.enable(self.next, false);
 
         let (work, decided) = (self.job.work.clone(), self.decided.clone());
+        let closes = self.closes.clone();
         let (choices, window) = (self.choices.get(), self.handle.0 as isize);
         std::thread::spawn(move || {
             let window = HWND(window as *mut _);
@@ -611,6 +648,9 @@ impl Window {
                 }
                 News::StillOpen => {
                     send(STILL_OPEN, 0) && decided.load(Ordering::SeqCst) != CANCELLED
+                }
+                News::MayClose => {
+                    closes.load(Ordering::SeqCst) && decided.load(Ordering::SeqCst) == FREE
                 }
                 News::Doing(task) => send(DOING, task as usize),
                 News::Begin => {
@@ -645,13 +685,7 @@ impl Window {
                     unsafe { SendMessageW(self.bar.get(), PBM_SETPOS, Some(WPARAM(value)), None) };
                 }
             }
-            STILL_OPEN => {
-                self.write(
-                    self.words.get(),
-                    "Files that Setup has to change are in use. Close all Aegis windows. Setup then goes on by itself.",
-                );
-                self.write(self.status.get(), "Waiting for Aegis to close");
-            }
+            STILL_OPEN => self.wait(),
             DOING => {
                 if let Some((_, text)) = Task::ALL.get(value) {
                     self.write(self.status.get(), text);
@@ -659,6 +693,8 @@ impl Window {
             }
             _ => {
                 self.write(self.words.get(), self.job.working[1]);
+                self.write(self.next, "&Next");
+                self.enable(self.next, false);
                 self.enable(self.cancel, false);
             }
         }

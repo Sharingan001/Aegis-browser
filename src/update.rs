@@ -2,9 +2,10 @@
 //! fingerprint are signed with a key that only the owner's release process has, so whoever
 //! controls the download page can hold an update back, but cannot change or replace one.
 
-use std::fs;
-use std::io::Read;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use base64::Engine;
@@ -14,10 +15,12 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use url::Url;
 
+use crate::cell::Cell;
 use crate::downloads::Fetch;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_INSTALLER: u64 = 300 << 20;
+const WORD_COUNTS: Duration = Duration::from_secs(60 * 60);
 
 /// Where updates come from, and whose signature counts.
 #[derive(Clone)]
@@ -48,7 +51,7 @@ impl Default for Source {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Update {
     pub version: String,
-    sha256: String,
+    pub(crate) sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -96,6 +99,21 @@ impl Signed {
 /// Where installers are saved, given the folder of all profiles. Cleared when Aegis starts.
 pub fn folder(base: &Path) -> PathBuf {
     base.with_file_name("update")
+}
+
+/// Whether an installer is closing all windows of Aegis at the moment, with the user's yes. It
+/// leaves word in the folder above. One that was ended in the middle cannot take it back.
+pub fn is_closing(base: &Path) -> bool {
+    let word = fs::metadata(folder(base).join("closing")).and_then(|word| word.modified());
+    word.is_ok_and(|at| at.elapsed().is_ok_and(|age| age < WORD_COUNTS))
+}
+
+/// Asks the installer to open this window again (`Setup::launch` in `setup/src/main.rs`).
+pub fn open_again(base: &Path, cell: &Cell) -> io::Result<()> {
+    let list = folder(base).join("closed");
+    let mut list = File::options().append(true).create(true).open(list)?;
+    // In one piece, because several windows close at the same time.
+    list.write_all(format!("{}\n", cell.id()).as_bytes())
 }
 
 /// Requests a file for Aegis itself, not for a page.
@@ -180,6 +198,28 @@ mod tests {
             assert_eq!(numbers(bad), None, "{bad}");
         }
         assert!(numbers(VERSION).is_some());
+    }
+
+    /// Aegis and its installer agree on the names of these files and on what is in them.
+    #[test]
+    fn windows_know_why_they_close_and_are_listed() {
+        let home = tempfile::tempdir().unwrap();
+        let (home, base) = (home.path(), home.path().join("browser"));
+        assert!(!is_closing(&base));
+        fs::create_dir_all(home.join("update")).unwrap();
+        fs::write(home.join("update").join("closing"), "").unwrap();
+        assert!(is_closing(&base));
+        for id in ["standard", "standard+My bank"] {
+            open_again(&base, &Cell::parse(id).unwrap()).unwrap();
+        }
+        let list = fs::read_to_string(home.join("update").join("closed")).unwrap();
+        assert_eq!(list, "standard\nstandard+My bank\n");
+        // The word of an installer that never finished.
+        let word = home.join("update").join("closing");
+        let word = File::options().write(true).open(word);
+        let long_ago = std::time::SystemTime::now() - WORD_COUNTS;
+        word.unwrap().set_modified(long_ago).unwrap();
+        assert!(!is_closing(&base));
     }
 
     #[test]

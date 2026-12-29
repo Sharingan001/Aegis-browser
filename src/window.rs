@@ -43,7 +43,7 @@ use crate::profile::{Kept, LastTab, Profile, now};
 use crate::settings::{Background, Motion, Settings, Startup};
 use crate::system::animations;
 use crate::theme::{self, icon};
-use crate::update::Update;
+use crate::update::{self, Update};
 use crate::xray::Finding;
 
 mod act;
@@ -244,6 +244,16 @@ impl Suggestions {
             Vec::new()
         };
     }
+}
+
+/// Whether this window opens again after it was closed, with its tabs.
+#[derive(Clone, Copy, PartialEq)]
+enum Again {
+    No,
+    /// The window opens itself again.
+    Itself,
+    /// An installer closes it and opens it again.
+    Updated,
 }
 
 enum Full {
@@ -564,7 +574,7 @@ struct Browser {
     moving: bool,
     saved_at: Instant,
     /// Open the window again after closing it.
-    restart: bool,
+    again: Again,
     /// Where the sidebar lies above the page, in points.
     side: egui::Rect,
     /// Where the page is, in physical pixels.
@@ -725,7 +735,7 @@ impl App {
             applied: settings.clone(),
             moving: false,
             saved_at: Instant::now(),
-            restart: false,
+            again: Again::No,
             side: egui::Rect::NOTHING,
             page: Rect::zero(),
             mouse: DevicePoint::zero(),
@@ -836,13 +846,17 @@ impl ApplicationHandler<Wake> for App {
         };
         // Saving takes a moment that nobody should have to watch.
         browser.window.set_visible(false);
-        let restart = browser.restart;
+        let again = browser.again;
+        let base = browser.engine().base();
         let saved = browser.shut_down();
         drop(browser);
         if let Err(e) = saved {
             self.failure = Some(format!("Could not save the profile: {e}"));
-        } else if restart {
+        } else if again == Again::Itself {
             self.failure = start(&self.cell).err();
+        } else if again == Again::Updated && self.cell.keeps_data() {
+            // Otherwise the update opens the usual window. The tabs are kept in any case.
+            let _ = update::open_again(&base, &self.cell);
         }
     }
 }

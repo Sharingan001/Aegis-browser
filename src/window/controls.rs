@@ -25,6 +25,7 @@ use crate::linkguard::{Finding as Sign, Level};
 use crate::profile::{Kept, LastTab, now};
 use crate::settings::Settings;
 use crate::theme;
+use crate::update::Update;
 
 /// The parts of the window that the interface borrows.
 struct Stage<'a> {
@@ -515,6 +516,16 @@ fn panels<'a>(engine: &'a Engine, webview: &'a WebView) -> Vec<(&'static str, Pa
             "updates",
             Box::new(|| Panel::Updates {
                 result: Some(Ok(None)),
+                loading: false,
+            }),
+        ),
+        (
+            "a newer version",
+            Box::new(|| Panel::Updates {
+                result: Some(Ok(Some(Update {
+                    version: "99.0.0".into(),
+                    sha256: String::new(),
+                }))),
                 loading: false,
             }),
         ),

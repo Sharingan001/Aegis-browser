@@ -11,8 +11,10 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Registry::{RRF_RT_ANY, RegDeleteKeyValueW, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, FindWindowExW, FindWindowW, GW_ENABLEDPOPUP, GetDlgItem, GetWindow, GetWindowTextW,
-    IDCANCEL, IDNO, IDOK, IDYES, IsWindowVisible, MESSAGEBOX_RESULT, SendMessageW,
+    BM_CLICK, CreateWindowExW, DispatchMessageW, FindWindowExW, FindWindowW, GW_ENABLEDPOPUP,
+    GetDlgItem, GetMessageW, GetWindow, GetWindowTextW, IDCANCEL, IDNO, IDOK, IDYES, IsWindow,
+    IsWindowVisible, MESSAGEBOX_RESULT, MSG, SendMessageW, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE,
 };
 use windows::core::{PCWSTR, w};
 
@@ -299,14 +301,12 @@ fn nothing_changes_while_aegis_is_open() {
 
     // An update waits in its window, and goes on by itself. These files cannot start.
     let open = hold(&place);
-    let (shown, result) = place.window(|setup| setup.install_window(true));
+    let (shown, result) = place.window(|setup| setup.install_window(true, false));
     until("wait", || {
-        shown
-            .texts()
-            .contains("Close all Aegis windows")
-            .then_some(())
+        shown.texts().contains("Aegis is open.").then_some(())
     });
-    assert!(shown.part(IDOK.0).is_none() && place.holds("1"));
+    assert_eq!(shown.next(), "Close Aegis");
+    assert!(place.holds("1"));
     drop(open);
     shown.wait_for("Finish");
     assert!(place.holds("2"), "{}", shown.texts());
@@ -320,12 +320,9 @@ fn nothing_changes_while_aegis_is_open() {
     // Or it is cancelled, and nothing changes, also when Aegis closes during the question.
     place.setup.packed = packed("3");
     let open = hold(&place);
-    let (shown, result) = place.window(|setup| setup.install_window(true));
+    let (shown, result) = place.window(|setup| setup.install_window(true, false));
     until("wait", || {
-        shown
-            .texts()
-            .contains("Close all Aegis windows")
-            .then_some(())
+        shown.texts().contains("Aegis is open.").then_some(())
     });
     shown.click_and_answer(IDCANCEL.0, IDNO);
     let window = shown.0.0 as usize;
@@ -347,10 +344,154 @@ fn nothing_changes_while_aegis_is_open() {
     assert!(place.holds("2") && place.icons() == [true, true]);
 }
 
+/// Plays Aegis for the test below: a copy of this program runs only this. With "hangs" in its
+/// environment it has no window.
+#[test]
+#[ignore = "is started by the test below"]
+fn stand_in() {
+    let Some(data) = std::env::var_os("AEGIS_TEST_DATA").map(PathBuf::from) else {
+        return;
+    };
+    let cell = std::env::var("AEGIS_TEST_CELL").unwrap();
+    if cell == "hangs" {
+        thread::sleep(Duration::from_secs(60));
+    }
+    // SAFETY: a plain window of Windows' own, which `WM_CLOSE` destroys. Strings outlive the calls.
+    unsafe {
+        let (style, title) = (WS_OVERLAPPEDWINDOW | WS_VISIBLE, HSTRING::from(&cell));
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            &title,
+            style,
+            0,
+            0,
+            300,
+            200,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let mut message = MSG::default();
+        while IsWindow(Some(window)).as_bool() && GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            DispatchMessageW(&message);
+        }
+    }
+    // As `update::open_again` in the browser.
+    if data.join("update").join("closing").exists() {
+        let list = data.join("update").join("closed");
+        let mut list = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(list)
+            .unwrap();
+        list.write_all(format!("{cell}\n").as_bytes()).unwrap();
+    }
+}
+
+/// Ends with the test, also if that fails.
+struct StandIn(std::process::Child);
+
+impl StandIn {
+    fn runs(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_none()
+    }
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts the stand-in from where Aegis is installed.
+fn start_stand_in(place: &Place, cell: &str) -> StandIn {
+    let program = place.setup.program.join("aegis.exe");
+    // One that runs already is the same file.
+    let _ = fs::copy(std::env::current_exe().unwrap(), &program);
+    let child = Command::new(program)
+        .args(["--ignored", "--exact", "tests::stand_in"])
+        .env("AEGIS_TEST_DATA", &place.setup.data)
+        .env("AEGIS_TEST_CELL", cell)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(StandIn)
+        .unwrap();
+    if cell != "hangs" {
+        until("stand-in", || {
+            // SAFETY: only looks for a window.
+            unsafe { FindWindowW(w!("STATIC"), &HSTRING::from(cell)) }.ok()
+        });
+    }
+    child
+}
+
+/// Nobody has to look for open windows. Those of other programs stay, whatever their name.
+#[test]
+fn aegis_closes_only_when_the_user_agrees() {
+    let mut place = Place::new();
+    place.setup.install(both(), GO_ON).unwrap();
+    place.setup.packed = packed("2");
+    let id = std::process::id();
+    let cells = [format!("standard+A{id}"), format!("standard+B{id}")];
+    let other = Place::new();
+    other.setup.install(both(), GO_ON).unwrap();
+    let mut stays = start_stand_in(&other, &format!("standard+C{id}"));
+
+    // By hand: the wizard offers it, and does nothing before the click.
+    let mut open = cells.clone().map(|cell| start_stand_in(&place, &cell));
+    let (shown, result) = place.window(|setup| setup.install_window(true, false));
+    shown.wait_for("Close Aegis");
+    thread::sleep(Duration::from_millis(700));
+    assert!(open.iter_mut().all(StandIn::runs));
+    assert!(!place.setup.word("closing").exists());
+    shown.click(IDOK.0);
+    shown.wait_for("Finish");
+    assert!(place.holds("2"), "{}", shown.texts());
+    let mut closed = place.setup.closed();
+    // The files of this test cannot start, so nothing took the list.
+    assert!(closed.is_empty(), "it was used: {closed:?}");
+    shown.click(IDOK.0);
+    result.recv().unwrap();
+    assert!(!open.iter_mut().any(StandIn::runs));
+
+    // Agreed in the browser: without a click. They are told why, and are listed.
+    place.setup.packed = packed("3");
+    let mut open = cells.clone().map(|cell| start_stand_in(&place, &cell));
+    place.setup.install(both(), GO_ON).unwrap();
+    assert!(place.holds("3"));
+    closed = place.setup.closed();
+    closed.sort();
+    assert_eq!(closed, cells);
+    assert!(!place.setup.word("closing").exists());
+    assert!(!open.iter_mut().any(StandIn::runs));
+
+    // What hangs without a window is ended.
+    let mut hangs = start_stand_in(&place, "hangs");
+    place.setup.install(both(), GO_ON).unwrap();
+    assert!(!hangs.runs() && place.holds("3"));
+
+    assert!(stays.runs(), "another program");
+}
+
+#[test]
+fn only_cells_are_opened_again() {
+    let place = Place::new();
+    assert!(place.setup.closed().is_empty());
+    fs::create_dir_all(place.setup.data.join("update")).unwrap();
+    let list = "standard\nstandard+My bank\n--sandboxed-pages\n\nstandard\n/x\n";
+    fs::write(place.setup.word("closed"), list).unwrap();
+    assert_eq!(place.setup.closed(), ["standard", "standard+My bank"]);
+}
+
 #[test]
 fn the_wizard_installs_what_is_ticked() {
     let place = Place::new();
-    let (shown, result) = place.window(|setup| setup.install_window(false));
+    let (shown, result) = place.window(|setup| setup.install_window(false, false));
     let says = |text: &str| assert!(shown.texts().contains(text), "{}", shown.texts());
     says("Welcome to the Aegis Setup Wizard");
     says("Nobody outside the project has reviewed the security");
@@ -399,7 +540,7 @@ fn the_wizard_installs_what_is_ticked() {
 fn an_update_is_greeted_as_one() {
     let place = Place::new();
     let greets = |begin: &str| {
-        let job = place.setup.install_window(false);
+        let job = place.setup.install_window(false, false);
         let text = (job.questions)(0, job.choices).unwrap().text;
         assert!(text.starts_with(begin), "{text}");
     };
@@ -451,16 +592,21 @@ fn every_text_fits() {
     place.setup.install(both(), GO_ON).unwrap();
     fs::create_dir_all(&place.setup.data).unwrap();
     let mut pages = Vec::new();
-    let installed = place.setup.install_window(false);
+    let installed = place.setup.install_window(false, false);
     let removed = place.setup.uninstall_window();
     place.setup.program = r"C:\Users\maximiliane.mustermann\AppData\Local\Programs\Aegis".into();
-    let new = place.setup.install_window(false);
+    let new = place.setup.install_window(false, false);
     for job in [&installed, &removed, &new] {
         for choices in [job.choices, job.choices.with(Choice::Wipe)] {
             pages.extend((0..).map_while(|number| (job.questions)(number, choices)));
             pages.extend((job.done)(choices));
         }
     }
+    pages.extend(window::OPEN.map(|text| {
+        let mut page = Page::inner("Updating Aegis", "", "&Next");
+        page.parts = vec![Part::Text(window::WORDS, text.into())];
+        page
+    }));
     assert!(pages.len() > 20);
     for page in &pages {
         for dpi in [96, 120, 144, 168, 192, 216, 240] {
@@ -483,6 +629,58 @@ fn the_license_is_shown_whole() {
     assert!(!shown.contains("**") && !shown.contains("---"));
 }
 
+/// Updates a real Aegis with two windows, in folders of its own. `LOCALAPPDATA` must name an empty
+/// folder for tests, and `AEGIS_FILES` the files of Aegis when this is compiled.
+#[test]
+#[ignore = "opens windows of the real browser"]
+fn a_real_update_opens_the_same_windows() {
+    let address = std::env::var("AEGIS_TEST_ADDRESS").unwrap();
+    let mut place = Place::new();
+    let local = folder("LOCALAPPDATA").unwrap();
+    assert!(fs::read_dir(&local).unwrap().next().is_none(), "not empty");
+    place.setup.data = local.join("Aegis");
+    place.setup.program = local.join("Programs").join("Aegis");
+    place.setup.packed = PACKED;
+    place.setup.install(both(), GO_ON).unwrap();
+    let program = place.setup.program.join("aegis.exe");
+    let titles = || -> Vec<String> {
+        let windows = Closing::new(&program).windows();
+        let titles = windows.into_iter().map(|window| {
+            let mut text = [0; 200];
+            // SAFETY: the buffer outlives the call.
+            let length = unsafe { GetWindowTextW(window, &mut text) };
+            String::from_utf16_lossy(&text[..length as usize])
+        });
+        let mut titles: Vec<_> = titles.filter(|title| !title.is_empty()).collect();
+        titles.sort();
+        titles
+    };
+    let shows = |page: &str| titles().iter().any(|title| title.contains(page));
+    // Ended if this fails.
+    let _open = [("standard", "first"), ("standard+Work", "second")].map(|(cell, page)| {
+        let mut open = Command::new(&program);
+        open.args([cell, &format!("{address}/{page}.html")]);
+        let open = StandIn(open.spawn().unwrap());
+        until(page, || shows(page).then_some(()));
+        open
+    });
+    let before = titles();
+    let start = Instant::now();
+    let (_, result) = place.window(|setup| setup.install_window(true, true));
+    assert!(result.recv().unwrap());
+    println!("updated after {:?}", start.elapsed());
+    until("both windows", || (titles() == before).then_some(()));
+    println!("{before:?} are back after {:?}", start.elapsed());
+    // Closed without an update, they are not kept.
+    assert!(!place.setup.word("closing").exists());
+    let mut closing = Closing::new(&program);
+    until("end", || {
+        closing.go_on();
+        let opened = OpenOptions::new().write(true).open(&program);
+        opened.is_ok().then_some(())
+    });
+}
+
 /// For looking by hand: `cargo test --release --bins -- --ignored look`.
 #[test]
 #[ignore = "waits for somebody to use the windows"]
@@ -491,7 +689,7 @@ fn look_at_the_windows() {
     if !PACKED.is_empty() {
         place.setup.packed = PACKED;
     }
-    let (_, installed) = place.window(|setup| setup.install_window(false));
+    let (_, installed) = place.window(|setup| setup.install_window(false, false));
     assert!(installed.recv().unwrap());
     fs::create_dir_all(&place.setup.data).unwrap();
     let (_, removed) = place.window(|setup| setup.uninstall_window());

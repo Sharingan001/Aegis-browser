@@ -16,7 +16,7 @@ use super::bar::DOWNLOADS;
 use super::dock::Part;
 use super::start::MAX_TILES;
 use super::tabs::TAB_LIST;
-use super::{Browser, Clear, Do, Find, Full, MAX_TABS, Page, Panel, Tab};
+use super::{Again, Browser, Clear, Do, Find, Full, MAX_TABS, Page, Panel, Tab};
 use crate::bookmarks::{self, Bookmark};
 use crate::cell::{self, Cell};
 use crate::downloads::{self, State};
@@ -26,6 +26,7 @@ use crate::ledger::Change;
 use crate::palette::Action;
 use crate::profile::{Kept, LastTab, now};
 use crate::settings::{Background, Settings, Startup};
+use crate::update;
 
 /// Larger files are no backups or bookmarks of a person.
 const MAX_IMPORT: u64 = 50_000_000;
@@ -456,7 +457,7 @@ impl Browser {
             }
             Do::Picture(choose) => self.change_picture(choose),
             Do::Restart => {
-                self.restart = true;
+                self.again = Again::Itself;
                 self.quit();
             }
             Do::Quit => {
@@ -586,6 +587,9 @@ impl Browser {
     /// Closes the window. Downloads would be lost, so they are asked about.
     /// So are several tabs, if the user wants that and they would not come back.
     pub(super) fn quit(&mut self) {
+        if update::is_closing(&self.engine().base()) {
+            self.again = Again::Updated;
+        }
         let count = self.tabs.len();
         let ask = self
             .engine()
@@ -593,7 +597,7 @@ impl Browser {
         let (text, yes) = if self.engine().is_downloading() {
             let text = "A download is not complete. Closing the window cancels it.";
             (text.to_owned(), "Close and cancel it")
-        } else if ask && count > 1 && !self.restart {
+        } else if ask && count > 1 && self.again == Again::No {
             (format!("It has {count} tabs."), "Close it")
         } else {
             return self.act(Do::Quit);
@@ -911,7 +915,7 @@ impl Browser {
                 ..
             }) if accept => request.authenticate(user, password),
             Some(Panel::Confirm { does: Some(d), .. }) if accept => self.act(*d),
-            Some(Panel::Confirm { .. }) => self.restart = false,
+            Some(Panel::Confirm { .. }) => self.again = Again::No,
             _ => {}
         }
         self.page_has_keys = self.tab().is_some_and(|t| t.page().is_none());
@@ -1027,7 +1031,7 @@ impl Browser {
             return;
         }
         let (mut tabs, active) = self.open_tabs();
-        let restart = self.restart;
+        let restart = self.again != Again::No;
         let changed = self.engine().with_profile(|p| {
             let keep = restart || p.settings.startup == Startup::LastTabs;
             tabs.retain(|t| keep || t.pinned);
@@ -1273,14 +1277,15 @@ impl Browser {
                 return Err("The audit log could not be written.".into());
             }
             Command::new(path)
-                .arg("update")
+                // The panel said that all windows close.
+                .args(["update", "close"])
                 .spawn()
                 .map_err(|e| format!("The installer did not start: {e}"))
         });
         match started {
             Ok(_) => {
                 self.panel = None;
-                self.tell("Close all Aegis windows to finish the update.");
+                self.tell("Aegis closes for the update, and opens again when it is done.");
                 self.next_question();
             }
             Err(e) => {
