@@ -30,8 +30,11 @@ impl Beat {
                     thread::sleep(EVEN.saturating_sub(last.elapsed()));
                 }
                 last = Instant::now();
+                // Taken before the first one runs. What a page asks for in answer to this picture
+                // must wait for the next one, or it could measure how long a picture takes (D-075).
+                let others: Vec<Begins> = asked.try_iter().collect();
                 begins();
-                asked.try_iter().for_each(|begins| begins());
+                others.into_iter().for_each(|begins| begins());
             }
         });
         Self(sender)
@@ -67,5 +70,27 @@ mod tests {
             // Nobody asked for more.
             assert!(came.recv_timeout(Duration::from_millis(60)).is_err());
         }
+    }
+
+    /// The page is faster than the thread that told it, as on a busy computer.
+    #[test]
+    fn an_answer_waits_for_the_next_beat() {
+        fn ask(to: Sender<Begins>, left: u32, came: Sender<Instant>) {
+            let again = to.clone();
+            let _ = to.send(Box::new(move || {
+                let _ = came.send(Instant::now());
+                if left > 0 {
+                    ask(again.clone(), left - 1, came.clone());
+                }
+            }));
+        }
+        let beat = Beat::new(true);
+        let (sender, came) = channel();
+        ask(beat.0.clone(), 9, sender);
+        let came: Vec<Instant> = (0..10)
+            .map(|_| came.recv_timeout(Duration::from_secs(1)).unwrap())
+            .collect();
+        let took = came[9] - came[0];
+        assert!(took >= EVEN * 8, "{took:?}");
     }
 }
