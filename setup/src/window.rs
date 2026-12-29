@@ -1,42 +1,35 @@
-//! The window of the installer and of the uninstaller: a question, the work, the result.
-//! It is made of Windows' own controls, so the keyboard, screen readers and high contrast work.
+//! The Setup Wizard, in the form that people know from MSI packages: a white first and last
+//! page with the logo, pages with a banner between them, and Back, Next and Cancel, which never
+//! move. Places and sizes are those of the dialogs of the WiX Toolset (D-073). Everything is one
+//! of Windows' own controls, so the keyboard, screen readers and high contrast work.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontW,
-    CreateSolidBrush, DEFAULT_CHARSET, DeleteObject, EndPaint, FONT_QUALITY, FW_NORMAL,
-    FW_SEMIBOLD, FillRect, GetMonitorInfoW, GetSysColor, GetSysColorBrush, HDC, HFONT,
-    InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
-    SYS_COLOR_INDEX, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    BF_TOP, BeginPaint, BeginPath, COLOR_BTNFACE, COLOR_WINDOW, COLOR_WINDOWTEXT, CloseFigure,
+    CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW, CreatePen, CreateSolidBrush,
+    DeleteDC, DeleteObject, DrawEdge, EDGE_ETCHED, EndPaint, EndPath, FW_BOLD, FillRect,
+    GetMonitorInfoW, GetSysColor, GetSysColorBrush, HALFTONE, HDC, HFONT, InvalidateRect, LineTo,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, MoveToEx, PAINTSTRUCT, PS_SOLID,
+    PolyBezierTo, SRCCOPY, SYS_COLOR_INDEX, SelectObject, SetBkColor, SetStretchBltMode,
+    SetTextColor, StretchBlt, StrokeAndFillPath,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
     BST_CHECKED, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
-    InitCommonControlsEx, PBM_SETBARCOLOR, PBM_SETPOS, PBS_SMOOTH, SetWindowTheme,
+    InitCommonControlsEx, PBM_SETPOS,
 };
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
-    SetProcessDpiAwarenessContext,
+    SetProcessDpiAwarenessContext, SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
-use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, CW_USEDEFAULT, CreateWindowExW,
-    DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx,
-    GWL_EXSTYLE, GetMessageW, HICON, HMENU, ICON_BIG, ICON_SMALL, IDC_ARROW, IDCANCEL, IDOK, IDYES,
-    IMAGE_ICON, IsDialogMessageW, LR_DEFAULTCOLOR, LoadCursorW, LoadImageW, MB_DEFBUTTON2,
-    MB_ICONWARNING, MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SW_HIDE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_PAINT, WM_SETFONT, WM_SETICON, WNDCLASSW,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE,
-};
+use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 /// What the work says while it runs.
@@ -44,35 +37,180 @@ pub enum News {
     Percent(u32),
     /// Aegis is open. The work asks again a little later.
     StillOpen,
-    /// From here on, something is changed.
+    /// From here on, something is changed, and cancelling is no longer possible.
     Begin,
+    Doing(Task),
+}
+
+#[derive(Clone, Copy)]
+pub enum Task {
+    Unpack,
+    Copy,
+    Register,
+    Shortcuts,
+    Remove,
+    Data,
+}
+
+impl Task {
+    const ALL: [(Self, &str); 6] = [
+        (Self::Unpack, "Unpacking files"),
+        (Self::Copy, "Copying new files"),
+        (Self::Register, "Registering Aegis with Windows"),
+        (Self::Shortcuts, "Creating shortcuts"),
+        (Self::Remove, "Removing files"),
+        (Self::Data, "Deleting your data"),
+    ];
 }
 
 /// Takes the news, and says whether to go on.
 pub type Report<'a> = &'a dyn Fn(News) -> bool;
 
-pub struct Page {
-    pub title: String,
-    pub text: String,
-    /// At most two boxes, and whether they are ticked at first.
-    pub boxes: Vec<(&'static str, bool)>,
-    pub button: &'static str,
-    /// Asked once more if the first box is ticked.
-    pub sure: Option<String>,
+/// What can be ticked.
+#[derive(Clone, Copy, Debug)]
+pub enum Choice {
+    Accept,
+    StartMenu,
+    Desktop,
+    Launch,
+    Wipe,
 }
 
-/// These get the boxes, ticked or not, of the page that the user left.
-type Work = dyn Fn(&[bool], Report) -> Result<(), String> + Send + Sync;
-type Last = dyn Fn(&[bool]) -> Option<Page>;
-type Finish = dyn Fn(&[bool]) -> Result<(), String>;
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Choices([bool; 5]);
+
+impl Choices {
+    pub fn with(mut self, choice: Choice) -> Self {
+        self.0[choice as usize] = true;
+        self
+    }
+
+    pub fn has(self, choice: Choice) -> bool {
+        self.0[choice as usize]
+    }
+}
+
+/// Left, top, width and height in the units of Windows Installer: 72 to an inch.
+type Place = [i32; 4];
+
+pub enum Part {
+    Text(Place, String),
+    Tick(Place, Choice, &'static str),
+    /// Can be read and copied, but not changed.
+    Field(Place, String),
+    /// Long text with a scroll bar.
+    Scroll(Place, String),
+}
+
+pub struct Page {
+    /// White, with the logo at the left: the first and the last page.
+    outer: bool,
+    title: String,
+    text: String,
+    pub parts: Vec<Part>,
+    /// The button that goes on.
+    next: &'static str,
+    /// It cannot be used before this is ticked.
+    pub needs: Option<Choice>,
+}
+
+impl Page {
+    pub fn outer(title: &str, text: String, next: &'static str) -> Self {
+        Self {
+            outer: true,
+            title: title.into(),
+            text,
+            parts: Vec::new(),
+            next,
+            needs: None,
+        }
+    }
+
+    /// The text stands in the banner, below the title.
+    pub fn inner(title: &str, text: &str, next: &'static str) -> Self {
+        Self {
+            outer: false,
+            ..Self::outer(title, text.into(), next)
+        }
+    }
+
+    /// The title and the text, where they stand.
+    fn heading(&self) -> Vec<(&str, Place, Look)> {
+        let (title, text) = (self.title.as_str(), self.text.as_str());
+        if self.outer {
+            vec![
+                (title, [135, 20, 220, 50], Look::Large),
+                (text, [135, 80, 220, 70], Look::Text),
+            ]
+        } else if text.is_empty() {
+            vec![(title, [15, 15, 290, 15], Look::Bold)]
+        } else {
+            vec![
+                (title, [15, 6, 290, 15], Look::Bold),
+                (text, [25, 23, 290, 15], Look::Text),
+            ]
+        }
+    }
+
+    /// The texts that do not fit into their places on a screen with `dpi` dots per inch.
+    #[cfg(test)]
+    pub fn cut_off(&self, dpi: i32) -> Vec<String> {
+        use windows::Win32::Graphics::Gdi::{DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, DrawTextW};
+        let mut texts = self.heading();
+        for part in &self.parts {
+            match part {
+                Part::Text(place, text) | Part::Field(place, text) => {
+                    texts.push((text, *place, Look::Text));
+                }
+                Part::Tick([x, y, width, height], _, label) => {
+                    // Beside the box itself.
+                    texts.push((label, [*x, *y, width - 14, *height], Look::Text));
+                }
+                Part::Scroll(..) => (),
+            }
+        }
+        let fonts = fonts_for(dpi);
+        let cut = |(text, [_, _, width, height], look): &(&str, Place, Look)| {
+            let mut wide: Vec<u16> = text.encode_utf16().collect();
+            let (width, height) = (pixels(*width, dpi), pixels(*height, dpi));
+            let mut needs = RECT {
+                right: width,
+                ..RECT::default()
+            };
+            // SAFETY: only measures, with a font and a text that live.
+            unsafe {
+                let on = CreateCompatibleDC(None);
+                let before = SelectObject(on, fonts.of(*look).into());
+                let how = DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX;
+                DrawTextW(on, &mut wide, &mut needs, how);
+                SelectObject(on, before);
+                let _ = DeleteDC(on);
+            }
+            needs.right > width || needs.bottom > height
+        };
+        let found = texts.iter().filter(|text| cut(text));
+        let found = found.map(|(text, ..)| (*text).to_owned()).collect();
+        drop_fonts(Some(fonts));
+        found
+    }
+}
+
+type Questions = dyn Fn(usize, Choices) -> Option<Page>;
+type Work = dyn Fn(Choices, Report) -> Result<(), String> + Send + Sync;
+type Last = dyn Fn(Choices) -> Option<Page>;
+type Finish = dyn Fn(Choices) -> Result<(), String>;
 
 pub struct Job {
     pub caption: String,
-    /// Beside the logo: the version and the maker.
-    pub about: String,
-    /// Without a question, the work starts at once.
-    pub ask: Option<Page>,
-    pub working: &'static str,
+    pub choices: Choices,
+    /// The pages before the work, one after the other. Without any, it starts at once.
+    pub questions: Box<Questions>,
+    /// Asked once more before the work, if this is ticked.
+    pub sure: Option<(Choice, String)>,
+    /// Asked before something is cancelled.
+    pub cancel: &'static str,
+    /// Title and text while it works.
+    pub working: [&'static str; 2],
     pub work: Arc<Work>,
     /// Without a last page, the window closes by itself.
     pub done: Box<Last>,
@@ -82,68 +220,100 @@ pub struct Job {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
-    Ask,
-    /// The work waits for Aegis to close. Nothing is changed yet.
-    Waiting,
+    Ask(usize),
     Work,
     Done,
     Failed,
 }
 
-pub const FIRST_BOX: i32 = 10;
+pub const BACK: i32 = 3;
+/// The number of a box is this and its place in `Choice`.
+pub const FIRST_TICK: i32 = 10;
+/// Text is no control that somebody can use.
+const NOTHING: i32 = -1;
+
 const NEWS: u32 = WM_APP;
 const RESULT: u32 = WM_APP + 1;
-const STILL_OPEN: usize = usize::MAX;
+const PERCENT: usize = 0;
+const STILL_OPEN: usize = 1;
+const BEGUN_NOW: usize = 2;
+const DOING: usize = 3;
+
+/// Whether the work has begun or was cancelled. Only one of them can happen, and while the user
+/// is asked about cancelling, nothing begins.
+const FREE: u8 = 0;
 const BEGUN: u8 = 1;
 const CANCELLED: u8 = 2;
+const ASKING: u8 = 3;
 
-/// Sizes at 96 dots per inch.
-const WIDTH: i32 = 520;
-const HEIGHT: i32 = 376;
-const HEADER: i32 = 96;
-const FOOTER: i32 = 60;
-const EDGE: i32 = 28;
-/// The darkest color of the logo. The name and the version are readable on it.
-const DARK: COLORREF = COLORREF(0x0019_0f0b);
-/// The button that Aegis recommends (`src/theme.rs`).
-const BLUE: COLORREF = COLORREF(0x008b_6133);
-const NAME: COLORREF = COLORREF(0x00fb_faf9);
-const ABOUT: COLORREF = COLORREF(0x00b8_a394);
+const WIDTH: i32 = 370;
+const HEIGHT: i32 = 270;
+const BANNER: i32 = 44;
+/// The line above the buttons.
+const LINE: i32 = 234;
+
+/// The colors of the logo (`src/theme.rs`).
+const MARK: [COLORREF; 3] = [
+    COLORREF(0x0019_0f0b),
+    COLORREF(0x00f8_bd38),
+    COLORREF(0x00fb_faf9),
+];
 
 struct Fonts {
-    name: HFONT,
-    title: HFONT,
     text: HFONT,
-    logo: HICON,
+    /// The title in the banner.
+    bold: HFONT,
+    /// The title of the first and the last page.
+    large: HFONT,
+}
+
+impl Fonts {
+    fn of(&self, look: Look) -> HFONT {
+        match look {
+            Look::Text => self.text,
+            Look::Bold => self.bold,
+            Look::Large => self.large,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Text,
+    Bold,
+    Large,
+}
+
+/// One control of the page that is shown.
+struct Shown {
+    handle: HWND,
+    place: Place,
+    look: Look,
+    white: bool,
 }
 
 struct Window {
     handle: HWND,
-    title: HWND,
-    text: HWND,
-    boxes: [HWND; 2],
-    bar: HWND,
-    go: HWND,
+    back: HWND,
+    next: HWND,
     cancel: HWND,
+    parts: RefCell<Vec<Shown>>,
+    /// Of the page that shows the work.
+    words: Cell<HWND>,
+    status: Cell<HWND>,
+    bar: Cell<HWND>,
+    outer: Cell<bool>,
+    needs: Cell<Option<Choice>>,
     fonts: RefCell<Option<Fonts>>,
     job: Job,
     step: Cell<Step>,
-    /// How many boxes the page has.
-    shown: Cell<usize>,
-    chosen: RefCell<Vec<bool>>,
-    /// Whether the work has begun or was cancelled. Only one of them can happen.
+    choices: Cell<Choices>,
     decided: Arc<AtomicU8>,
     failed: Cell<bool>,
 }
 
 thread_local! {
     static WINDOW: RefCell<Option<Rc<Window>>> = const { RefCell::new(None) };
-}
-
-/// Says whether nothing was decided before.
-fn decide(about: &AtomicU8, what: u8) -> bool {
-    let before = about.compare_exchange(0, what, Ordering::SeqCst, Ordering::SeqCst);
-    before.is_ok()
 }
 
 fn module() -> HINSTANCE {
@@ -163,21 +333,23 @@ pub fn show(job: Job) -> windows::core::Result<bool> {
             dwICC: ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES,
         });
         let class = w!("AegisSetup");
+        // The first icon of this program.
+        let icon = PCWSTR(std::ptr::without_provenance(1));
         // Fails if the class is there already, which is just as good.
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(receive),
             hInstance: module(),
+            hIcon: LoadIconW(Some(module()), icon).unwrap_or_default(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
+            hbrBackground: GetSysColorBrush(COLOR_BTNFACE),
             lpszClassName: class,
             ..Default::default()
         });
-        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
         let handle = CreateWindowExW(
             WS_EX_CONTROLPARENT,
             class,
             &HSTRING::from(&job.caption),
-            style,
+            WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             WIDTH,
@@ -187,56 +359,32 @@ pub fn show(job: Job) -> windows::core::Result<bool> {
             Some(module()),
             None,
         )?;
-        let part = |class: PCWSTR, style: u32, id: i32| {
-            CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                class,
-                None,
-                WS_CHILD | WINDOW_STYLE(style),
-                0,
-                0,
-                0,
-                0,
-                Some(handle),
-                Some(HMENU(id as usize as *mut _)),
-                Some(module()),
-                None,
-            )
+        let button = |label: PCWSTR, kind: i32, id: i32| {
+            let style = WS_TABSTOP | WS_VISIBLE | WINDOW_STYLE(kind as u32);
+            control(handle, w!("BUTTON"), label, style, WINDOW_EX_STYLE(0), id)
         };
-        const NO_PREFIX: u32 = 0x80;
-        let tab = WS_TABSTOP.0;
         let window = Rc::new(Window {
             handle,
-            title: part(w!("STATIC"), NO_PREFIX | WS_VISIBLE.0, -1)?,
-            text: part(w!("STATIC"), NO_PREFIX | WS_VISIBLE.0, -1)?,
-            boxes: [
-                part(w!("BUTTON"), BS_AUTOCHECKBOX as u32 | tab, FIRST_BOX)?,
-                part(w!("BUTTON"), BS_AUTOCHECKBOX as u32 | tab, FIRST_BOX + 1)?,
-            ],
-            bar: part(w!("msctls_progress32"), PBS_SMOOTH, -1)?,
-            go: part(w!("BUTTON"), BS_DEFPUSHBUTTON as u32 | tab, IDOK.0)?,
-            cancel: part(w!("BUTTON"), tab, IDCANCEL.0)?,
+            back: button(w!("&Back"), BS_PUSHBUTTON, BACK)?,
+            next: button(w!("&Next"), BS_DEFPUSHBUTTON, IDOK.0)?,
+            cancel: button(w!("Cancel"), BS_PUSHBUTTON, IDCANCEL.0)?,
+            parts: RefCell::default(),
+            words: Cell::default(),
+            status: Cell::default(),
+            bar: Cell::default(),
+            outer: Cell::new(false),
+            needs: Cell::new(None),
             fonts: RefCell::new(None),
+            step: Cell::new(Step::Ask(0)),
+            choices: Cell::new(job.choices),
             job,
-            step: Cell::new(Step::Ask),
-            shown: Cell::new(0),
-            chosen: RefCell::default(),
             decided: Arc::default(),
             failed: Cell::new(false),
         });
-        // Windows' own bar is green. Only a plain one takes a color, and it has a sunken edge.
-        let _ = SetWindowTheme(window.bar, w!(""), w!(""));
-        SetWindowLongPtrW(window.bar, GWL_EXSTYLE, 0);
-        let blue = LPARAM(BLUE.0 as isize);
-        SendMessageW(window.bar, PBM_SETBARCOLOR, None, Some(blue));
         WINDOW.set(Some(window.clone()));
         window.centre();
-        window.dress();
-        window.layout();
-        match &window.job.ask {
-            Some(page) => window.open(page, Step::Ask),
-            None => window.work(),
-        }
+        window.make_fonts();
+        window.ask(0)?;
         let _ = ShowWindow(handle, SW_SHOW);
         let _ = SetForegroundWindow(handle);
 
@@ -253,6 +401,34 @@ pub fn show(job: Job) -> windows::core::Result<bool> {
     }
 }
 
+/// A part of the window, without a place yet.
+fn control(
+    window: HWND,
+    class: PCWSTR,
+    label: PCWSTR,
+    style: WINDOW_STYLE,
+    more: WINDOW_EX_STYLE,
+    id: i32,
+) -> windows::core::Result<HWND> {
+    // SAFETY: the window lives, and both strings outlive the call.
+    unsafe {
+        CreateWindowExW(
+            more,
+            class,
+            label,
+            WS_CHILD | style,
+            0,
+            0,
+            0,
+            0,
+            Some(window),
+            Some(HMENU(std::ptr::without_provenance_mut(id as usize))),
+            Some(module()),
+            None,
+        )
+    }
+}
+
 extern "system" fn receive(handle: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let window = WINDOW.with_borrow(Clone::clone);
     let answer = window
@@ -265,12 +441,14 @@ extern "system" fn receive(handle: HWND, message: u32, w: WPARAM, l: LPARAM) -> 
 impl Window {
     fn receive(&self, message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         match message {
-            WM_COMMAND if w.0 & 0xffff == IDOK.0 as usize => self.go(),
-            WM_COMMAND if w.0 & 0xffff == IDCANCEL.0 as usize => self.leave(),
-            WM_COMMAND => return None,
+            WM_COMMAND => match (w.0 & 0xffff) as i32 {
+                id if id == IDOK.0 => self.go(),
+                id if id == IDCANCEL.0 => self.leave(),
+                BACK => self.go_back(),
+                _ => self.allow_next(),
+            },
             WM_CLOSE => self.leave(),
-            NEWS if w.0 == STILL_OPEN => self.wait(),
-            NEWS => self.go_on(w.0),
+            NEWS => self.hear(w.0, l.0 as usize),
             RESULT => {
                 // SAFETY: `work` made this pointer for this message, which arrives once.
                 let result = unsafe { Box::from_raw(l.0 as *mut Result<(), String>) };
@@ -278,23 +456,23 @@ impl Window {
             }
             WM_PAINT => self.paint(),
             WM_CTLCOLORSTATIC => {
+                let part = HWND(l.0 as *mut _);
+                let parts = self.parts.borrow();
+                let white = parts.iter().any(|p| p.white && p.handle == part);
+                let color = if white { COLOR_WINDOW } else { COLOR_BTNFACE };
                 // SAFETY: Windows lends this device context for the message.
                 unsafe {
                     let to = HDC(w.0 as *mut _);
                     SetTextColor(to, system(COLOR_WINDOWTEXT));
-                    SetBkColor(to, system(COLOR_WINDOW));
-                    return Some(LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize));
+                    SetBkColor(to, system(color));
+                    return Some(LRESULT(GetSysColorBrush(color).0 as isize));
                 }
             }
             WM_DPICHANGED => {
                 // SAFETY: Windows sends a rectangle with this message.
-                unsafe {
-                    let to = *(l.0 as *const RECT);
-                    self.place(self.handle, to);
-                    self.dress();
-                    self.layout();
-                    let _ = InvalidateRect(Some(self.handle), None, true);
-                }
+                unsafe { self.put(self.handle, *(l.0 as *const RECT)) };
+                self.make_fonts();
+                self.layout();
             }
             // SAFETY: ends the loop of this thread.
             WM_DESTROY => unsafe { PostQuitMessage(0) },
@@ -303,47 +481,84 @@ impl Window {
         Some(LRESULT(0))
     }
 
-    /// The button that goes on.
+    /// Shows this question, or starts the work after the last one.
+    fn ask(&self, number: usize) -> windows::core::Result<()> {
+        let Some(page) = (self.job.questions)(number, self.choices.get()) else {
+            return self.work();
+        };
+        self.open(&page, Step::Ask(number))?;
+        self.enable(self.back, number > 0);
+        self.enable(self.cancel, true);
+        Ok(())
+    }
+
+    fn go_back(&self) {
+        if let Step::Ask(number @ 1..) = self.step.get() {
+            self.remember();
+            self.expect(self.ask(number - 1));
+        }
+    }
+
+    /// Next, Install, Remove or Finish.
     fn go(&self) {
+        self.remember();
+        let choices = self.choices.get();
         match self.step.get() {
-            Step::Ask => {
-                let ticked = self.ticked();
-                let sure = self.job.ask.as_ref().and_then(|page| page.sure.as_ref());
-                if let Some(question) = sure.filter(|_| ticked.first() == Some(&true)) {
-                    let kind = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2;
-                    let (question, caption) = (question.into(), (&self.job.caption).into());
-                    // SAFETY: both strings outlive the call.
-                    let answer = unsafe {
-                        let (question, caption): (HSTRING, HSTRING) = (question, caption);
-                        MessageBoxW(Some(self.handle), &question, &caption, kind)
-                    };
-                    if answer != IDYES {
-                        return;
-                    }
+            Step::Ask(number) => {
+                if self.needs.get().is_some_and(|needed| !choices.has(needed)) {
+                    return;
                 }
-                *self.chosen.borrow_mut() = ticked;
-                self.work();
+                let last = (self.job.questions)(number + 1, choices).is_none();
+                let sure = self.job.sure.as_ref();
+                if let Some((_, text)) = sure.filter(|(c, _)| last && choices.has(*c))
+                    && !self.confirm(text, MB_ICONWARNING)
+                {
+                    return;
+                }
+                self.expect(self.ask(number + 1));
             }
-            Step::Done => match (self.job.finish)(&self.ticked()) {
+            Step::Done => match (self.job.finish)(choices) {
                 Ok(()) => self.close(),
                 Err(e) => self.fail(&e),
             },
             Step::Failed => self.close(),
-            Step::Waiting | Step::Work => (),
+            Step::Work => (),
         }
     }
 
     /// Cancel, Escape and the cross. Work that has begun is finished first.
     fn leave(&self) {
         match self.step.get() {
-            Step::Waiting => {
-                if decide(&self.decided, CANCELLED) {
+            Step::Ask(_) => {
+                if self.confirm(self.job.cancel, MB_ICONINFORMATION) {
                     self.close();
                 }
             }
-            Step::Work => (),
-            Step::Ask | Step::Done | Step::Failed => self.close(),
+            Step::Work => {
+                if !change(&self.decided, FREE, ASKING) {
+                    return;
+                }
+                if self.confirm(self.job.cancel, MB_ICONINFORMATION) {
+                    self.decided.store(CANCELLED, Ordering::SeqCst);
+                    self.close();
+                } else {
+                    self.decided.store(FREE, Ordering::SeqCst);
+                }
+            }
+            Step::Done | Step::Failed => self.close(),
         }
+    }
+
+    /// "No" is the answer that changes nothing, so it is the default.
+    fn confirm(&self, question: &str, icon: MESSAGEBOX_STYLE) -> bool {
+        let (question, caption) = (question.into(), (&self.job.caption).into());
+        let kind = MB_YESNO | MB_DEFBUTTON2 | icon;
+        // SAFETY: both strings outlive the call.
+        let answer = unsafe {
+            let (question, caption): (HSTRING, HSTRING) = (question, caption);
+            MessageBoxW(Some(self.handle), &question, &caption, kind)
+        };
+        answer == IDYES
     }
 
     fn close(&self) {
@@ -351,70 +566,116 @@ impl Window {
         let _ = unsafe { DestroyWindow(self.handle) };
     }
 
-    fn work(&self) {
-        self.go_on(0);
+    fn work(&self) -> windows::core::Result<()> {
+        let [title, text] = self.job.working;
+        let mut page = Page::inner(title, "", "&Next");
+        page.parts = vec![
+            Part::Text([20, 65, 330, 32], text.into()),
+            Part::Text([20, 100, 50, 13], "Status:".into()),
+            Part::Text([70, 100, 280, 13], String::new()),
+        ];
+        self.open(&page, Step::Work)?;
+        let bar = self.add(
+            w!("msctls_progress32"),
+            "",
+            (WINDOW_STYLE(0), WINDOW_EX_STYLE(0)),
+            NOTHING,
+            ([20, 116, 330, 10], Look::Text, false),
+        )?;
+        let parts = self.parts.borrow();
+        let [.., words, _, status, _] = &parts[..] else {
+            unreachable!("the parts above")
+        };
+        self.words.set(words.handle);
+        self.status.set(status.handle);
+        self.bar.set(bar);
+        drop(parts);
+        self.layout();
+        self.enable(self.cancel, true);
+        self.focus(self.cancel);
+        self.enable(self.back, false);
+        self.enable(self.next, false);
+
         let (work, decided) = (self.job.work.clone(), self.decided.clone());
-        let (chosen, window) = (self.chosen.borrow().clone(), self.handle.0 as isize);
+        let (choices, window) = (self.choices.get(), self.handle.0 as isize);
         std::thread::spawn(move || {
             let window = HWND(window as *mut _);
-            let report = |news| {
-                let value = match news {
-                    News::Percent(value) => value as usize,
-                    News::StillOpen => STILL_OPEN,
-                    News::Begin => return decide(&decided, BEGUN),
-                };
+            let send = |kind: usize, value: usize| {
                 // SAFETY: a message without pointers. It fails if the window is gone.
-                let there = unsafe { PostMessageW(Some(window), NEWS, WPARAM(value), LPARAM(0)) };
-                there.is_ok() && decided.load(Ordering::SeqCst) != CANCELLED
+                unsafe { PostMessageW(Some(window), NEWS, WPARAM(kind), LPARAM(value as isize)) }
+                    .is_ok()
             };
-            let result = Box::into_raw(Box::new(work(&chosen, &report)));
+            let report = |news| match news {
+                News::Percent(value) => {
+                    send(PERCENT, value as usize) && decided.load(Ordering::SeqCst) != CANCELLED
+                }
+                News::StillOpen => {
+                    send(STILL_OPEN, 0) && decided.load(Ordering::SeqCst) != CANCELLED
+                }
+                News::Doing(task) => send(DOING, task as usize),
+                News::Begin => {
+                    // While the user is asked, the answer is not known yet.
+                    while decided.load(Ordering::SeqCst) == ASKING {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    let begun = change(&decided, FREE, BEGUN);
+                    begun && send(BEGUN_NOW, 0)
+                }
+            };
+            let result = Box::into_raw(Box::new(work(choices, &report)));
             // SAFETY: `receive` takes the pointer back. Without a window, it is dropped here.
             unsafe {
-                let sent = PostMessageW(Some(window), RESULT, WPARAM(0), LPARAM(result as isize));
-                if sent.is_err() {
+                if PostMessageW(Some(window), RESULT, WPARAM(0), LPARAM(result as isize)).is_err() {
                     drop(Box::from_raw(result));
                 }
             }
         });
+        Ok(())
     }
 
-    fn wait(&self) {
-        if self.step.replace(Step::Waiting) != Step::Waiting {
-            self.write(
-                self.text,
-                "Close all Aegis windows. Then this goes on by itself.",
-            );
-            self.enable(self.cancel, true);
-            self.focus(self.cancel);
+    fn hear(&self, kind: usize, value: usize) {
+        if self.step.get() != Step::Work {
+            return;
         }
-    }
-
-    fn go_on(&self, percent: usize) {
-        if self.step.replace(Step::Work) != Step::Work {
-            self.write(self.title, self.job.working);
-            self.write(self.text, "This takes a few seconds.");
-            for part in self.boxes {
-                self.show(part, false);
+        match kind {
+            PERCENT => {
+                // Windows lets the bar glide forward and stay behind the work, but not back.
+                for value in [value + 1, value] {
+                    // SAFETY: a message with a number only.
+                    unsafe { SendMessageW(self.bar.get(), PBM_SETPOS, Some(WPARAM(value)), None) };
+                }
             }
-            self.show(self.bar, true);
-            self.show(self.go, false);
-            self.show(self.cancel, true);
-            self.write(self.cancel, "Cancel");
-            self.enable(self.cancel, false);
-            self.layout();
+            STILL_OPEN => {
+                self.write(
+                    self.words.get(),
+                    "Files that Setup has to change are in use. Close all Aegis windows. Setup then goes on by itself.",
+                );
+                self.write(self.status.get(), "Waiting for Aegis to close");
+            }
+            DOING => {
+                if let Some((_, text)) = Task::ALL.get(value) {
+                    self.write(self.status.get(), text);
+                }
+            }
+            _ => {
+                self.write(self.words.get(), self.job.working[1]);
+                self.enable(self.cancel, false);
+            }
         }
-        // SAFETY: a message with a number only.
-        unsafe { SendMessageW(self.bar, PBM_SETPOS, Some(WPARAM(percent)), None) };
     }
 
     fn end(&self, result: Result<(), String>) {
-        if let Err(e) = result {
-            return self.fail(&e);
-        }
-        let chosen = self.chosen.borrow().clone();
-        match (self.job.done)(&chosen) {
-            Some(page) => self.open(&page, Step::Done),
-            None => match (self.job.finish)(&[]) {
+        let last = match result {
+            Ok(()) => (self.job.done)(self.choices.get()),
+            Err(e) => return self.fail(&e),
+        };
+        match last {
+            Some(page) => {
+                self.expect(self.open(&page, Step::Done));
+                self.enable(self.back, false);
+                self.enable(self.cancel, false);
+            }
+            None => match (self.job.finish)(self.choices.get()) {
                 Ok(()) => self.close(),
                 Err(e) => self.fail(&e),
             },
@@ -423,48 +684,136 @@ impl Window {
 
     fn fail(&self, error: &str) {
         self.failed.set(true);
-        let page = Page {
-            title: "This did not work".into(),
-            text: error.into(),
-            boxes: Vec::new(),
-            button: "Close",
-            sure: None,
-        };
-        self.open(&page, Step::Failed);
-    }
-
-    fn open(&self, page: &Page, step: Step) {
-        self.step.set(step);
-        self.shown.set(page.boxes.len());
-        self.layout();
-        self.write(self.title, &page.title);
-        self.write(self.text, &page.text);
-        self.show(self.bar, false);
-        for (i, part) in self.boxes.into_iter().enumerate() {
-            if let Some((label, ticked)) = page.boxes.get(i) {
-                self.write(part, label);
-                // SAFETY: a message with a number only.
-                unsafe {
-                    SendMessageW(part, BM_SETCHECK, Some(WPARAM(usize::from(*ticked))), None)
-                };
-            }
-            self.show(part, i < page.boxes.len());
+        let title = format!("{} did not finish", self.job.caption);
+        let page = Page::outer(&title, error.into(), "&Finish");
+        if self.open(&page, Step::Failed).is_err() {
+            return self.close();
         }
-        self.write(self.go, page.button);
-        self.show(self.go, true);
-        self.write(self.cancel, "Cancel");
-        self.enable(self.cancel, true);
-        self.show(self.cancel, step == Step::Ask);
-        self.focus(self.go);
+        self.enable(self.back, false);
+        self.enable(self.cancel, false);
     }
 
-    fn ticked(&self) -> Vec<bool> {
-        self.boxes[..self.shown.get()]
-            .iter()
-            // SAFETY: a message without data.
-            .map(|part| unsafe { SendMessageW(*part, BM_GETCHECK, None, None) }.0)
-            .map(|state| state == BST_CHECKED.0 as isize)
-            .collect()
+    /// Without its parts, a page cannot be used.
+    fn expect(&self, shown: windows::core::Result<()>) {
+        if shown.is_err() {
+            self.failed.set(true);
+            self.close();
+        }
+    }
+
+    /// Replaces the page that is shown.
+    fn open(&self, page: &Page, step: Step) -> windows::core::Result<()> {
+        self.step.set(step);
+        self.needs.set(page.needs);
+        self.outer.set(page.outer);
+        // The buttons stay. One of them keeps the keyboard, and it must be one that works.
+        self.enable(self.next, true);
+        self.focus(self.next);
+        for old in self.parts.take() {
+            // SAFETY: the part belongs to this window.
+            let _ = unsafe { DestroyWindow(old.handle) };
+        }
+        for (text, place, look) in page.heading() {
+            self.text(text, place, look, true)?;
+        }
+        let mut first = None;
+        for part in &page.parts {
+            match part {
+                Part::Text(place, text) => {
+                    self.text(text, *place, Look::Text, page.outer)?;
+                }
+                Part::Tick(place, choice, label) => {
+                    let id = FIRST_TICK + *choice as i32;
+                    let style = WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32);
+                    let how = (*place, Look::Text, page.outer);
+                    let more = WINDOW_EX_STYLE(0);
+                    let tick = self.add(w!("BUTTON"), label, (style, more), id, how)?;
+                    let state = WPARAM(usize::from(self.choices.get().has(*choice)));
+                    // SAFETY: a message with a number only.
+                    unsafe { SendMessageW(tick, BM_SETCHECK, Some(state), None) };
+                    first = first.or(page.needs.map(|_| tick));
+                }
+                Part::Field(place, text) => {
+                    let style = WS_TABSTOP | WINDOW_STYLE((ES_READONLY | ES_AUTOHSCROLL) as u32);
+                    let how = (*place, Look::Text, false);
+                    self.add(w!("EDIT"), text, (style, WS_EX_CLIENTEDGE), NOTHING, how)?;
+                }
+                Part::Scroll(place, text) => {
+                    let kind = WINDOW_STYLE((ES_READONLY | ES_MULTILINE) as u32);
+                    let style = WS_TABSTOP | WS_VSCROLL | kind;
+                    let how = (*place, Look::Text, true);
+                    self.add(w!("EDIT"), text, (style, WS_EX_CLIENTEDGE), NOTHING, how)?;
+                }
+            }
+        }
+        // The keyboard goes through the page first, and then through the buttons.
+        for button in [self.back, self.next, self.cancel] {
+            let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            // SAFETY: the buttons belong to this window.
+            let _ = unsafe { SetWindowPos(button, Some(HWND_BOTTOM), 0, 0, 0, 0, how) };
+        }
+        self.write(self.next, page.next);
+        self.layout();
+        self.allow_next();
+        if let Some(part) = first {
+            self.focus(part);
+        }
+        Ok(())
+    }
+
+    fn text(
+        &self,
+        text: &str,
+        place: Place,
+        look: Look,
+        white: bool,
+    ) -> windows::core::Result<HWND> {
+        /// An "&" is only an "&".
+        const NO_PREFIX: WINDOW_STYLE = WINDOW_STYLE(0x80);
+        let how = (NO_PREFIX, WINDOW_EX_STYLE(0));
+        self.add(w!("STATIC"), text, how, NOTHING, (place, look, white))
+    }
+
+    fn add(
+        &self,
+        class: PCWSTR,
+        label: &str,
+        (style, more): (WINDOW_STYLE, WINDOW_EX_STYLE),
+        id: i32,
+        (place, look, white): (Place, Look, bool),
+    ) -> windows::core::Result<HWND> {
+        let label = HSTRING::from(label);
+        let style = style | WS_VISIBLE;
+        let handle = control(self.handle, class, PCWSTR(label.as_ptr()), style, more, id)?;
+        self.parts.borrow_mut().push(Shown {
+            handle,
+            place,
+            look,
+            white,
+        });
+        Ok(handle)
+    }
+
+    /// Reads the boxes of this page.
+    fn remember(&self) {
+        let mut choices = self.choices.get();
+        for (i, ticked) in choices.0.iter_mut().enumerate() {
+            // SAFETY: asks for a part of this window, and then for its state.
+            unsafe {
+                if let Ok(part) = GetDlgItem(Some(self.handle), FIRST_TICK + i as i32) {
+                    let state = SendMessageW(part, BM_GETCHECK, None, None);
+                    *ticked = state.0 == BST_CHECKED.0 as isize;
+                }
+            }
+        }
+        self.choices.set(choices);
+    }
+
+    fn allow_next(&self) {
+        if let (Step::Ask(_), Some(needed)) = (self.step.get(), self.needs.get()) {
+            self.remember();
+            self.enable(self.next, self.choices.get().has(needed));
+        }
     }
 
     fn write(&self, part: HWND, text: &str) {
@@ -472,13 +821,8 @@ impl Window {
         let _ = unsafe { SetWindowTextW(part, &HSTRING::from(text)) };
     }
 
-    fn show(&self, part: HWND, visible: bool) {
-        // SAFETY: the part belongs to this window.
-        let _ = unsafe { ShowWindow(part, if visible { SW_SHOW } else { SW_HIDE }) };
-    }
-
     fn enable(&self, part: HWND, enabled: bool) {
-        // SAFETY: as above.
+        // SAFETY: the part belongs to this window.
         let _ = unsafe { EnableWindow(part, enabled) };
     }
 
@@ -487,14 +831,18 @@ impl Window {
         let _ = unsafe { SetFocus(Some(part)) };
     }
 
-    fn scaled(&self, size: i32) -> i32 {
+    fn dpi(&self) -> i32 {
         // SAFETY: the window lives.
-        size * unsafe { GetDpiForWindow(self.handle) }.max(96) as i32 / 96
+        unsafe { GetDpiForWindow(self.handle) }.max(96) as i32
     }
 
-    fn place(&self, part: HWND, to: RECT) {
+    fn scaled(&self, units: i32) -> i32 {
+        pixels(units, self.dpi())
+    }
+
+    fn put(&self, part: HWND, to: RECT) {
         let (width, height) = (to.right - to.left, to.bottom - to.top);
-        let how = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+        let how = SWP_NOZORDER | SWP_NOACTIVATE;
         // SAFETY: the part belongs to this window.
         let _ = unsafe { SetWindowPos(part, None, to.left, to.top, width, height, how) };
     }
@@ -513,7 +861,7 @@ impl Window {
         // SAFETY: both structures live through the calls.
         unsafe {
             let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-            let dpi = GetDpiForWindow(self.handle);
+            let dpi = self.dpi() as u32;
             let _ = AdjustWindowRectExForDpi(&mut size, style, false, WS_EX_CONTROLPARENT, dpi);
             let monitor = MonitorFromWindow(self.handle, MONITOR_DEFAULTTOPRIMARY);
             let _ = GetMonitorInfoW(monitor, &mut screen);
@@ -523,100 +871,28 @@ impl Window {
             size.bottom - size.top,
             screen.rcWork,
         );
-        let corner = POINT {
-            x: room.left + (room.right - room.left - width) / 2,
-            y: room.top + (room.bottom - room.top - height) / 2,
-        };
-        self.place(
-            self.handle,
-            RECT {
-                left: corner.x,
-                top: corner.y,
-                right: corner.x + width,
-                bottom: corner.y + height,
-            },
-        );
+        let left = room.left + (room.right - room.left - width) / 2;
+        let top = room.top + (room.bottom - room.top - height) / 2;
+        #[rustfmt::skip]
+        self.put(self.handle, RECT { left, top, right: left + width, bottom: top + height });
     }
 
     /// Puts every part in its place.
     fn layout(&self) {
-        let button = WIDTH - EDGE - 108;
-        let foot = HEIGHT - FOOTER + 14;
-        // Alone, Cancel stands at the edge.
-        let alone = matches!(self.step.get(), Step::Waiting | Step::Work);
-        let cancel = if alone { button } else { button - 116 };
-        for (part, x, y, width, height) in [
-            (self.title, EDGE, 118, WIDTH - 2 * EDGE, 28),
-            (self.text, EDGE, 150, WIDTH - 2 * EDGE, 76),
-            (self.boxes[0], EDGE, 236, WIDTH - 2 * EDGE, 26),
-            (self.boxes[1], EDGE, 266, WIDTH - 2 * EDGE, 26),
-            (self.bar, EDGE, 240, WIDTH - 2 * EDGE, 6),
-            (self.go, button, foot, 108, 32),
-            (self.cancel, cancel, foot, 108, 32),
-        ] {
+        let fonts = self.fonts.borrow();
+        let Some(fonts) = &*fonts else { return };
+        let buttons = [(self.back, 180), (self.next, 236), (self.cancel, 304)]
+            .map(|(button, left)| (button, [left, 243, 56, 17], fonts.text));
+        let parts = self.parts.borrow();
+        let parts = parts
+            .iter()
+            .map(|part| (part.handle, part.place, fonts.of(part.look)));
+        for (part, [x, y, width, height], font) in parts.chain(buttons) {
             let [left, top, right, bottom] =
-                [x, y, x + width, y + height].map(|size| self.scaled(size));
+                [x, y, x + width, y + height].map(|units| self.scaled(units));
             #[rustfmt::skip]
-            self.place(part, RECT { left, top, right, bottom });
-        }
-    }
-
-    /// Fonts and the logo in the size that the screen asks for.
-    fn dress(&self) {
-        let font = |size: i32, weight: u32| {
-            // SAFETY: the name outlives the call.
-            unsafe {
-                CreateFontW(
-                    -self.scaled(size),
-                    0,
-                    0,
-                    0,
-                    weight as i32,
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET,
-                    Default::default(),
-                    Default::default(),
-                    FONT_QUALITY(5),
-                    0,
-                    w!("Segoe UI"),
-                )
-            }
-        };
-        let icon = |size: i32| {
-            let size = self.scaled(size);
-            // The first icon of this program. SAFETY: its number is no pointer.
-            let name = PCWSTR(std::ptr::without_provenance(1));
-            unsafe {
-                LoadImageW(
-                    Some(module()),
-                    name,
-                    IMAGE_ICON,
-                    size,
-                    size,
-                    LR_DEFAULTCOLOR,
-                )
-            }
-            .map_or_else(|_| HICON::default(), |found| HICON(found.0))
-        };
-        self.forget_fonts();
-        let fonts = Fonts {
-            name: font(22, FW_SEMIBOLD.0),
-            title: font(19, FW_SEMIBOLD.0),
-            text: font(14, FW_NORMAL.0),
-            logo: icon(60),
-        };
-        let texts = [
-            self.text,
-            self.boxes[0],
-            self.boxes[1],
-            self.go,
-            self.cancel,
-        ];
-        let texts = texts.map(|part| (part, fonts.text));
-        for (part, font) in texts.into_iter().chain([(self.title, fonts.title)]) {
-            // SAFETY: the font lives until the next layout.
+            self.put(part, RECT { left, top, right, bottom });
+            // SAFETY: the font lives until the next ones are made, which are set at once.
             unsafe {
                 SendMessageW(
                     part,
@@ -626,71 +902,183 @@ impl Window {
                 )
             };
         }
-        for kind in [ICON_BIG, ICON_SMALL] {
-            let icon = Some(LPARAM(fonts.logo.0 as isize));
-            // SAFETY: as above.
-            unsafe { SendMessageW(self.handle, WM_SETICON, Some(WPARAM(kind as usize)), icon) };
-        }
-        *self.fonts.borrow_mut() = Some(fonts);
+        // SAFETY: the window lives.
+        let _ = unsafe { InvalidateRect(Some(self.handle), None, true) };
+    }
+
+    fn make_fonts(&self) {
+        let old = self.fonts.replace(Some(fonts_for(self.dpi())));
+        self.layout();
+        drop_fonts(old);
     }
 
     fn forget_fonts(&self) {
-        if let Some(old) = self.fonts.take() {
-            // SAFETY: this window made them, and nothing draws at this moment.
-            unsafe {
-                for font in [old.name, old.title, old.text] {
-                    let _ = DeleteObject(font.into());
-                }
-                let _ = DestroyIcon(old.logo);
-            }
-        }
+        drop_fonts(self.fonts.take());
     }
 
     fn paint(&self) {
-        let fonts = self.fonts.borrow();
-        let Some(fonts) = &*fonts else { return };
-        let area = |top: i32, bottom: i32| RECT {
-            left: 0,
-            top: self.scaled(top),
-            right: self.scaled(WIDTH) + 1,
-            bottom: self.scaled(bottom) + 1,
-        };
+        let white = if self.outer.get() { LINE } else { BANNER };
         // SAFETY: draws between the two calls that Windows asks for, with objects that live.
         unsafe {
             let mut state = PAINTSTRUCT::default();
             let to = BeginPaint(self.handle, &mut state);
-            let dark = CreateSolidBrush(DARK);
-            FillRect(to, &area(0, HEADER), dark);
-            let _ = DeleteObject(dark.into());
+            let right = self.scaled(WIDTH) + 1;
+            let area = |top: i32, bottom: i32| RECT {
+                left: 0,
+                top: self.scaled(top),
+                right,
+                bottom: self.scaled(bottom),
+            };
+            FillRect(to, &area(0, white), GetSysColorBrush(COLOR_WINDOW));
             FillRect(
                 to,
-                &area(HEIGHT - FOOTER, HEIGHT),
+                &area(white, HEIGHT + 1),
                 GetSysColorBrush(COLOR_BTNFACE),
             );
-            let logo = self.scaled(60);
-            let (left, top) = (self.scaled(EDGE - 4), self.scaled((HEADER - 60) / 2));
-            let _ = DrawIconEx(to, left, top, fonts.logo, logo, logo, 0, None, DI_NORMAL);
-            SetBkMode(to, TRANSPARENT);
-            let before = SelectObject(to, fonts.name.into());
-            for (font, color, x, y, text) in [
-                (fonts.name, NAME, 100, 22, "Aegis"),
-                (fonts.text, ABOUT, 101, 52, self.job.about.as_str()),
-                (
-                    fonts.text,
-                    system(COLOR_BTNTEXT),
-                    EDGE,
-                    HEIGHT - FOOTER + 21,
-                    "Free software, MPL 2.0",
-                ),
-            ] {
-                SelectObject(to, font.into());
-                SetTextColor(to, color);
-                let _ = TextOutW(to, self.scaled(x), self.scaled(y), &HSTRING::from(text));
+            for line in [BANNER, LINE] {
+                if line == LINE || !self.outer.get() {
+                    let _ = DrawEdge(to, &mut area(line, line + 2), EDGE_ETCHED, BF_TOP);
+                }
             }
-            SelectObject(to, before);
+            if self.outer.get() {
+                self.logo(to, 24, 62, 78);
+            } else {
+                self.logo(to, 326, 6, 32);
+            }
             let _ = EndPaint(self.handle, &state);
         }
     }
+
+    /// The logo as in `src/theme.rs`, without any effects. GDI draws hard edges, so it is drawn
+    /// four times as large and made smaller.
+    ///
+    /// # Safety
+    /// `to` must be a device context that can be drawn on.
+    unsafe fn logo(&self, to: HDC, left: i32, top: i32, size: i32) {
+        const TIMES: i32 = 4;
+        let size = self.scaled(size);
+        let large = size * TIMES;
+        let at = |(x, y): (i32, i32)| POINT {
+            x: x * large / 160,
+            y: y * large / 160,
+        };
+        // SAFETY: every object is made here and deleted after it was put back.
+        unsafe {
+            let draw = CreateCompatibleDC(Some(to));
+            let picture = CreateCompatibleBitmap(to, large, large);
+            let before = SelectObject(draw, picture.into());
+            let all = RECT {
+                left: 0,
+                top: 0,
+                right: large,
+                bottom: large,
+            };
+            FillRect(draw, &all, GetSysColorBrush(COLOR_WINDOW));
+            let [base, accent, gem] = MARK;
+            let shield: &[(i32, i32)] = &[(80, 10), (140, 35)];
+            let round = [
+                (140, 100),
+                (115, 140),
+                (80, 155),
+                (45, 140),
+                (20, 100),
+                (20, 35),
+            ];
+            let core: &[(i32, i32)] = &[(80, 40), (115, 55), (80, 125), (45, 55)];
+            let stone: &[(i32, i32)] = &[(80, 55), (95, 75), (80, 95), (65, 75)];
+            for (corners, curve, fill, edge, width) in [
+                (shield, &round[..], base, accent, large / 24),
+                (core, &[][..], accent, accent, 1),
+                (stone, &[][..], gem, gem, 1),
+            ] {
+                let (brush, pen) = (CreateSolidBrush(fill), CreatePen(PS_SOLID, width, edge));
+                let (old_brush, old_pen) = (
+                    SelectObject(draw, brush.into()),
+                    SelectObject(draw, pen.into()),
+                );
+                let _ = BeginPath(draw);
+                let start = at(corners[0]);
+                let _ = MoveToEx(draw, start.x, start.y, None);
+                for corner in &corners[1..] {
+                    let corner = at(*corner);
+                    let _ = LineTo(draw, corner.x, corner.y);
+                }
+                if !curve.is_empty() {
+                    let curve: Vec<_> = curve.iter().map(|p| at(*p)).collect();
+                    let _ = PolyBezierTo(draw, &curve);
+                }
+                let _ = CloseFigure(draw);
+                let _ = EndPath(draw);
+                let _ = StrokeAndFillPath(draw);
+                SelectObject(draw, old_brush);
+                SelectObject(draw, old_pen);
+                let _ = DeleteObject(brush.into());
+                let _ = DeleteObject(pen.into());
+            }
+            SetStretchBltMode(to, HALFTONE);
+            let (left, top) = (self.scaled(left), self.scaled(top));
+            let _ = StretchBlt(
+                to,
+                left,
+                top,
+                size,
+                size,
+                Some(draw),
+                0,
+                0,
+                large,
+                large,
+                SRCCOPY,
+            );
+            SelectObject(draw, before);
+            let _ = DeleteObject(picture.into());
+            let _ = DeleteDC(draw);
+        }
+    }
+}
+
+/// The font that Windows uses in its own messages, in the size that the screen asks for.
+fn fonts_for(dpi: i32) -> Fonts {
+    let mut metrics = NONCLIENTMETRICSW {
+        cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
+        ..Default::default()
+    };
+    let size = metrics.cbSize;
+    let into = Some((&raw mut metrics).cast());
+    // SAFETY: the structure has the size that is named, and outlives the call.
+    unsafe {
+        let ask = SPI_GETNONCLIENTMETRICS.0;
+        let _ = SystemParametersInfoForDpi(ask, size, into, 0, dpi as u32);
+        let text = metrics.lfMessageFont;
+        let (mut bold, mut large) = (text, text);
+        bold.lfWeight = FW_BOLD.0 as i32;
+        large.lfHeight = text.lfHeight * 4 / 3;
+        Fonts {
+            text: CreateFontIndirectW(&text),
+            bold: CreateFontIndirectW(&bold),
+            large: CreateFontIndirectW(&large),
+        }
+    }
+}
+
+/// Pixels for units of Windows Installer.
+fn pixels(units: i32, dpi: i32) -> i32 {
+    (units * dpi + 36) / 72
+}
+
+fn drop_fonts(fonts: Option<Fonts>) {
+    if let Some(old) = fonts {
+        for font in [old.text, old.bold, old.large] {
+            // SAFETY: the window made them, and no part uses them any more.
+            let _ = unsafe { DeleteObject(font.into()) };
+        }
+    }
+}
+
+/// Says whether it was `from` before.
+fn change(decided: &AtomicU8, from: u8, to: u8) -> bool {
+    let before = decided.compare_exchange(from, to, Ordering::SeqCst, Ordering::SeqCst);
+    before.is_ok()
 }
 
 fn system(color: SYS_COLOR_INDEX) -> COLORREF {

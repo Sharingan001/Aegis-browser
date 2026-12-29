@@ -245,7 +245,7 @@ installer, the About panel and the README say so.
 - **The installer** (`setup/`) works for one Windows account and needs no administrator rights. It
   brings Microsoft's C++ runtime, which a clean Windows does not have, and the two files of ANGLE that Aegis
   draws with (D-059). It lets sandboxed programs read Aegis' own files, or no page could load the runtime. It
-  waits until Aegis is closed. Its window offers an icon in the Start menu and one on the desktop. An update asks
+  waits until Aegis is closed. Its wizard has the pages of an MSI package and offers an icon in the Start menu and one on the desktop. An update asks
   nothing and brings back no icon that the user removed (D-073).
 - **Removing Aegis** deletes only the files the installer wrote. Your Cells, cookies and logs are
   deleted only if you say so twice. The uninstaller itself stays in Windows' temporary files.
@@ -259,7 +259,7 @@ installer, the About panel and the README say so.
 
 | Checked by | What |
 |---|---|
-| `setup/src/tests.rs` | The window, icons, updates, cancelling and removing, on small files in a place of their own |
+| `setup/src/tests.rs` | The wizard, icons, updates, cancelling and removing, on small files in a place of their own |
 | `setup/tests/install.rs` | Installing, refusing while Aegis runs, updating, removing, on the files of the release |
 | `updates_must_be_signed` | Other key, changed fingerprint, old version, changed installer, nothing asked without the user |
 | By hand, 2026-12-24, Windows 11, published files | 0.3.0 updated itself to 0.4.0. A setting, a Cell and the cookies of both profiles stayed. Removing left nothing but the uninstaller |

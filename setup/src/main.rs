@@ -36,7 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows::core::{HSTRING, Interface};
 
 use files::FILES;
-use window::{Job, News, Page, Report};
+use window::{Choice, Choices, Job, News, Page, Part, Report, Task};
 
 const VERSION: &str = env!("AEGIS_VERSION");
 static PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/files.zst"));
@@ -72,12 +72,7 @@ struct Setup {
     desktop: PathBuf,
 }
 
-/// Where the user wants an icon.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Icons {
-    start_menu: bool,
-    desktop: bool,
-}
+const LICENSE: &str = include_str!("../../LICENSE");
 
 fn folder(variable: &str) -> Result<PathBuf, String> {
     std::env::var_os(variable)
@@ -167,13 +162,19 @@ impl Setup {
 
     /// Without a question, a new installation gets both icons, and an update brings back
     /// nothing that the user removed.
-    fn usual_icons(&self) -> Icons {
+    fn usual_icons(&self) -> Choices {
         let first = !self.program.join("aegis.exe").exists();
         let there = |folder: &Path| first || LINKS.iter().any(|n| self.is_ours(&folder.join(n)));
-        Icons {
-            start_menu: there(&self.start_menu),
-            desktop: there(&self.desktop),
+        let mut icons = Choices::default();
+        for (folder, choice) in [
+            (&self.start_menu, Choice::StartMenu),
+            (&self.desktop, Choice::Desktop),
+        ] {
+            if there(folder) {
+                icons = icons.with(choice);
+            }
         }
+        icons
     }
 
     /// How many bytes the files need.
@@ -182,6 +183,7 @@ impl Setup {
     }
 
     fn unpack(&self, report: Report) -> Result<Vec<(&'static str, Vec<u8>)>, Failure> {
+        report(News::Doing(Task::Unpack));
         let mut packed = zstd::Decoder::new(self.packed)?;
         let all = number(&mut packed)?;
         let (mut contents, mut ready) = (Vec::new(), 0);
@@ -190,14 +192,16 @@ impl Setup {
             for part in data.chunks_mut(PART) {
                 packed.read_exact(part)?;
                 ready += part.len() as u64;
-                report(News::Percent((ready * 50 / all) as u32));
+                if !report(News::Percent((ready * 50 / all) as u32)) {
+                    return Err("The installation was cancelled. Nothing was changed.".into());
+                }
             }
             contents.push((name, data));
         }
         Ok(contents)
     }
 
-    fn install(&self, icons: Icons, report: Report) -> Outcome {
+    fn install(&self, icons: Choices, report: Report) -> Outcome {
         // Everything is unpacked before anything is changed.
         let contents = self.unpack(report)?;
         let size: usize = contents.iter().map(|(_, data)| data.len()).sum();
@@ -212,6 +216,7 @@ impl Setup {
         if !granted.status.success() {
             return Err("The page sandbox could not be given access to the program.".into());
         }
+        report(News::Doing(Task::Copy));
         let mut written = 0;
         for (name, data) in &contents {
             let mut file = File::create(self.program.join(format!("{name}.new")))?;
@@ -227,14 +232,16 @@ impl Setup {
                 self.program.join(name),
             )?;
         }
+        report(News::Doing(Task::Register));
         self.register(size)?;
         self.offer()?;
+        report(News::Doing(Task::Shortcuts));
         // Last, because everything else has to work without them.
         for (folder, wanted) in [
-            (&self.start_menu, icons.start_menu),
-            (&self.desktop, icons.desktop),
+            (&self.start_menu, Choice::StartMenu),
+            (&self.desktop, Choice::Desktop),
         ] {
-            if wanted {
+            if icons.has(wanted) {
                 self.make_shortcut(folder)?;
             } else {
                 self.remove_shortcuts(folder)?;
@@ -379,6 +386,7 @@ impl Setup {
 
     fn uninstall(&self, wipe: bool, report: Report) -> Outcome {
         self.wait_until_closed(report)?;
+        report(News::Doing(Task::Remove));
         self.remove_shortcuts(&self.start_menu)?;
         self.remove_shortcuts(&self.desktop)?;
         report(News::Percent(20));
@@ -414,6 +422,7 @@ impl Setup {
         tell_windows();
         report(News::Percent(60));
         if wipe {
+            report(News::Doing(Task::Data));
             fs::remove_dir_all(&self.data)
                 .map_err(|e| format!("Aegis is gone, but not all its data: {e}"))?;
         }
@@ -421,61 +430,142 @@ impl Setup {
         Ok(())
     }
 
-    /// The window that installs. An update asks nothing and opens Aegis at the end.
+    /// The wizard that installs. An update asks nothing and opens Aegis at the end.
     fn install_window(&self, update: bool) -> Job {
+        let setup = self.clone();
         let megabytes = self.size().unwrap_or(0).div_ceil(1_000_000);
         let place = self.program.display().to_string();
-        let before = self.installed().map_or_else(
-            || format!("It is installed for your Windows account only and needs {megabytes} MB."),
-            |old| format!("It replaces version {old}. Your Cells, bookmarks and settings stay."),
+        let greeting = self.installed().map_or_else(
+            || format!("The Setup Wizard will install Aegis {VERSION} on your computer."),
+            |old| format!("The Setup Wizard will replace Aegis {old} with version {VERSION}. Your Cells, bookmarks and settings stay."),
         );
-        let question = Page {
-            title: format!("Install Aegis {VERSION}"),
-            text: format!("{before}\nNobody outside the project has reviewed its security yet."),
-            boxes: vec![
-                ("Show Aegis in the Start menu", true),
-                ("Put an icon on the desktop", true),
-            ],
-            button: "Install",
-            sure: None,
+        let questions = move |number: usize, choices: Choices| {
+            let page = match number {
+                0 => {
+                    let text = format!(
+                        "{greeting} Click Next to continue or Cancel to exit the Setup Wizard."
+                    );
+                    let mut page = Page::outer("Welcome to the Aegis Setup Wizard", text, "&Next");
+                    page.parts = vec![Part::Text(
+                        [135, 160, 220, 66],
+                        "Nobody outside the project has reviewed the security of Aegis yet.\n\nAegis by Kavryn. Created by Ishan Munday.".into(),
+                    )];
+                    page
+                }
+                1 => {
+                    let mut page = Page::inner(
+                        "License Agreement",
+                        "Aegis is free software. Please read its license.",
+                        "&Next",
+                    );
+                    page.parts = vec![
+                        Part::Scroll([20, 56, 330, 144], flowing(LICENSE)),
+                        Part::Tick(
+                            [20, 208, 330, 16],
+                            Choice::Accept,
+                            "I &accept the terms in the License Agreement",
+                        ),
+                    ];
+                    page.needs = Some(Choice::Accept);
+                    page
+                }
+                2 => {
+                    let mut page = Page::inner(
+                        "Destination Folder and Shortcuts",
+                        "Choose the shortcuts that Setup creates.",
+                        "&Next",
+                    );
+                    page.parts = vec![
+                        Part::Text([20, 60, 330, 13], "Aegis is installed to:".into()),
+                        Part::Field([20, 75, 330, 17], place.clone()),
+                        Part::Text(
+                            [20, 97, 330, 13],
+                            format!(
+                                "Space required: {megabytes} MB. Aegis is installed for your Windows account only."
+                            ),
+                        ),
+                        Part::Text([20, 130, 330, 13], "Create shortcuts:".into()),
+                        Part::Tick([30, 146, 320, 14], Choice::StartMenu, "In the &Start menu"),
+                        Part::Tick([30, 163, 320, 14], Choice::Desktop, "On the &desktop"),
+                    ];
+                    page
+                }
+                3 => {
+                    let chosen =
+                        match (choices.has(Choice::StartMenu), choices.has(Choice::Desktop)) {
+                            (true, true) => "Start menu and desktop",
+                            (true, false) => "Start menu",
+                            (false, true) => "Desktop",
+                            (false, false) => "None",
+                        };
+                    let mut page = Page::inner("Ready to install Aegis", "", "&Install");
+                    page.parts = vec![
+                        Part::Text(
+                            [25, 62, 320, 40],
+                            "Click Install to begin the installation. Click Back to review or change any of your installation settings. Click Cancel to exit the wizard.".into(),
+                        ),
+                        Part::Text(
+                            [25, 112, 320, 76],
+                            format!("Destination folder:\n{place}\n\nShortcuts:\n{chosen}"),
+                        ),
+                    ];
+                    page
+                }
+                _ => return None,
+            };
+            Some(page)
         };
-        let (setup, program) = (self.clone(), self.program.clone());
+        let program = self.program.clone();
+        let mut choices = self.usual_icons().with(Choice::Launch);
+        if !update {
+            // The user sees both boxes and can untick them.
+            choices = choices.with(Choice::StartMenu).with(Choice::Desktop);
+        }
         Job {
             caption: "Aegis Setup".into(),
-            about: format!("Version {VERSION} by Kavryn"),
-            ask: (!update).then_some(question),
-            working: if update {
-                "Updating Aegis"
+            choices,
+            questions: Box::new(move |number, choices| {
+                if update {
+                    None
+                } else {
+                    questions(number, choices)
+                }
+            }),
+            sure: None,
+            cancel: if update {
+                "Are you sure you want to cancel the update of Aegis?"
             } else {
-                "Installing Aegis"
+                "Are you sure you want to cancel the installation of Aegis?"
             },
-            work: Arc::new(move |ticked, report| {
-                let icons = match *ticked {
-                    [start_menu, desktop] => Icons {
-                        start_menu,
-                        desktop,
-                    },
-                    _ => setup.usual_icons(),
-                };
-                setup.install(icons, report).map_err(|e| e.to_string())
+            working: if update {
+                [
+                    "Updating Aegis",
+                    "Please wait while the Setup Wizard updates Aegis.",
+                ]
+            } else {
+                [
+                    "Installing Aegis",
+                    "Please wait while the Setup Wizard installs Aegis.",
+                ]
+            },
+            work: Arc::new(move |choices, report| {
+                setup.install(choices, report).map_err(|e| e.to_string())
             }),
-            done: Box::new(move |ticked| {
-                let text = match *ticked {
-                    [true, true] => "You find it in the Start menu and on your desktop.".into(),
-                    [true, false] => "You find it in the Start menu.".into(),
-                    [false, true] => "You find it on your desktop.".into(),
-                    _ => format!("You find it in\n{place}"),
-                };
-                (!update).then(|| Page {
-                    title: "Aegis is ready".into(),
-                    text,
-                    boxes: vec![("Open Aegis now", true)],
-                    button: "Finish",
-                    sure: None,
-                })
+            done: Box::new(move |_| {
+                let mut page = Page::outer(
+                    "Completed the Aegis Setup Wizard",
+                    "Aegis was installed. Click the Finish button to exit the Setup Wizard.".into(),
+                    "&Finish",
+                );
+                page.parts = vec![Part::Tick(
+                    [135, 190, 220, 16],
+                    Choice::Launch,
+                    "&Launch Aegis",
+                )];
+                (!update).then_some(page)
             }),
-            finish: Box::new(move |ticked| {
-                if ticked.first() != Some(&false) {
+            finish: Box::new(move |choices| {
+                if choices.has(Choice::Launch) {
                     Command::new(program.join("aegis.exe"))
                         .spawn()
                         .map_err(|e| format!("Aegis is installed, but did not start: {e}"))?;
@@ -486,47 +576,74 @@ impl Setup {
     }
 
     fn uninstall_window(&self) -> Job {
-        let data = self.data.display().to_string();
-        let mut boxes = Vec::new();
-        let mut text = "Your downloaded files stay.".to_owned();
-        if self.data.exists() {
-            boxes.push(("Also delete everything Aegis saved", false));
-            text += &format!(
-                " So do your Cells, bookmarks, cookies and settings, unless you tick the box. They are in\n{data}"
-            );
-        }
-        let setup = self.clone();
+        let (setup, data) = (self.clone(), self.data.display().to_string());
+        let kept = self.data.exists();
         Job {
-            caption: "Remove Aegis".into(),
-            about: format!("Version {VERSION} by Kavryn"),
-            ask: Some(Page {
-                title: "Remove Aegis from this computer?".into(),
-                text,
-                boxes,
-                button: "Remove",
-                sure: Some("Delete all Cells, bookmarks, cookies, settings and audit logs of Aegis?\n\nThis cannot be undone.".into()),
+            caption: "Aegis Setup".into(),
+            choices: Choices::default(),
+            questions: Box::new(move |number, _| {
+                let mut page = Page::inner("Ready to remove Aegis", "", "&Remove");
+                page.parts = vec![Part::Text(
+                    [25, 62, 320, 28],
+                    "Click Remove to remove Aegis from your computer. Click Cancel to exit the wizard.".into(),
+                )];
+                if kept {
+                    page.parts.extend([
+                        Part::Text(
+                            [25, 100, 320, 54],
+                            format!("Your Cells, bookmarks, cookies and settings stay in this folder, unless you tick the box below:\n{data}"),
+                        ),
+                        Part::Tick([25, 160, 320, 16], Choice::Wipe, "&Delete them too"),
+                    ]);
+                }
+                (number == 0).then_some(page)
             }),
-            working: "Removing Aegis",
-            work: Arc::new(move |ticked, report| {
-                let wipe = ticked.first() == Some(&true);
+            sure: Some((
+                Choice::Wipe,
+                "Delete all Cells, bookmarks, cookies, settings and audit logs of Aegis?\n\nThis cannot be undone.".into(),
+            )),
+            cancel: "Are you sure you want to cancel? Aegis stays on your computer.",
+            working: ["Removing Aegis", "Please wait while the Setup Wizard removes Aegis."],
+            work: Arc::new(move |choices, report| {
+                let wipe = choices.has(Choice::Wipe);
                 setup.uninstall(wipe, report).map_err(|e| e.to_string())
             }),
-            done: Box::new(move |ticked| {
-                Some(Page {
-                    title: "Aegis was removed".into(),
-                    text: match *ticked {
-                        [true] => "Everything it saved is deleted.".into(),
-                        [false] => format!("What it saved is still in\n{data}"),
-                        _ => String::new(),
-                    },
-                    boxes: Vec::new(),
-                    button: "Close",
-                    sure: None,
-                })
+            done: Box::new(move |choices| {
+                let kept = if kept && !choices.has(Choice::Wipe) {
+                    " Your Cells, bookmarks, cookies and settings were kept."
+                } else {
+                    ""
+                };
+                Some(Page::outer(
+                    "Completed the Aegis Setup Wizard",
+                    format!("Aegis was removed.{kept} Click the Finish button to exit the Setup Wizard."),
+                    "&Finish",
+                ))
             }),
             finish: Box::new(|_| Ok(())),
         }
     }
+}
+
+/// The license for a window that breaks lines by itself: without the breaks and the lines of
+/// signs in the file. No word is left out.
+fn flowing(text: &str) -> String {
+    let lines = text.lines().map(|line| line.trim_matches(['*', ' ']));
+    let mut paragraphs = vec![String::new()];
+    for line in lines {
+        let drawn = line.chars().all(|c| "-=".contains(c));
+        match paragraphs.last_mut() {
+            Some(last) if !drawn => {
+                if !last.is_empty() {
+                    last.push(' ');
+                }
+                last.push_str(line);
+            }
+            Some(last) if !last.is_empty() => paragraphs.push(String::new()),
+            _ => (),
+        }
+    }
+    paragraphs.join("\r\n\r\n").trim_end().to_owned()
 }
 
 fn number(from: &mut impl Read) -> io::Result<u64> {

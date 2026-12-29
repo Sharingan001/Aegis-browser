@@ -11,10 +11,12 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Registry::{RRF_RT_ANY, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, FindWindowExW, FindWindowW, GetDlgItem, GetWindowTextW, IDCANCEL, IDOK,
-    IsWindowVisible, SendMessageW, WM_CLOSE,
+    BM_CLICK, FindWindowExW, FindWindowW, GW_ENABLEDPOPUP, GetDlgItem, GetWindow, GetWindowTextW,
+    IDCANCEL, IDNO, IDOK, IDYES, IsWindowVisible, MESSAGEBOX_RESULT, SendMessageW,
 };
 use windows::core::{PCWSTR, w};
+
+use super::window::BACK;
 
 use super::*;
 
@@ -164,22 +166,49 @@ impl Shown {
         unsafe { SendMessageW(part, BM_CLICK, Some(WPARAM(0)), Some(LPARAM(0))) };
     }
 
+    /// The button that goes on, without the sign for the keyboard.
+    fn next(&self) -> String {
+        self.label(IDOK.0).replace('&', "")
+    }
+
     fn wait_for(&self, button: &str) {
-        until(button, || (self.label(IDOK.0) == button).then_some(()));
+        until(button, || (self.next() == button).then_some(()));
+    }
+
+    fn tick(&self, choice: Choice) {
+        self.click(window::FIRST_TICK + choice as i32);
+    }
+
+    /// Clicks, and answers the question that this brings.
+    fn click_and_answer(&self, id: i32, answer: MESSAGEBOX_RESULT) {
+        // The question keeps the window busy, so the click must not wait for it here.
+        let window = self.0.0 as usize;
+        let clicked = thread::spawn(move || Shown(HWND(window as *mut _)).click(id));
+        until("question", || {
+            // SAFETY: only looks for the question of this window and answers it.
+            unsafe {
+                let question = GetWindow(self.0, GW_ENABLEDPOPUP).ok()?;
+                let button = GetDlgItem(Some(question), answer.0).ok()?;
+                SendMessageW(button, BM_CLICK, None, None);
+                Some(())
+            }
+        });
+        clicked.join().unwrap();
     }
 }
 
 const GO_ON: Report = &|_| true;
 const STOP: Report = &|news| !matches!(news, News::StillOpen);
-const BOTH: Icons = Icons {
-    start_menu: true,
-    desktop: true,
-};
+
+fn both() -> Choices {
+    let none = Choices::default();
+    none.with(Choice::StartMenu).with(Choice::Desktop)
+}
 
 #[test]
 fn an_update_brings_back_nothing_the_user_removed() {
     let mut place = Place::new();
-    assert_eq!(place.setup.usual_icons(), BOTH, "a new installation");
+    assert_eq!(place.setup.usual_icons(), both(), "a new installation");
     assert!(place.setup.installed().is_none());
     place
         .setup
@@ -209,10 +238,10 @@ fn icons_of_other_programs_stay() {
     let foreign = place.setup.desktop.join(LINKS[0]);
     let before = fs::read(&foreign).unwrap();
 
-    place.setup.install(BOTH, GO_ON).unwrap();
+    place.setup.install(both(), GO_ON).unwrap();
     let ours = place.setup.desktop.join(LINKS[1]);
     assert!(place.setup.is_ours(&ours) && !place.setup.is_ours(&foreign));
-    assert!(place.setup.usual_icons().desktop);
+    assert!(place.setup.usual_icons().has(Choice::Desktop));
     place.setup.uninstall(false, GO_ON).unwrap();
     assert!(!ours.exists() && !place.icons()[0]);
     assert_eq!(fs::read(&foreign).unwrap(), before);
@@ -221,7 +250,7 @@ fn icons_of_other_programs_stay() {
 #[test]
 fn everything_is_listed_and_goes_again() {
     let place = Place::new();
-    place.setup.install(BOTH, GO_ON).unwrap();
+    place.setup.install(both(), GO_ON).unwrap();
     let listed = [
         (ENTRY, "DisplayName"),
         (ENTRY, "EstimatedSize"),
@@ -260,10 +289,10 @@ fn hold(place: &Place) -> File {
 #[test]
 fn nothing_changes_while_aegis_is_open() {
     let mut place = Place::new();
-    place.setup.install(BOTH, GO_ON).unwrap();
+    place.setup.install(both(), GO_ON).unwrap();
     place.setup.packed = packed("2");
     let open = hold(&place);
-    assert!(place.setup.install(BOTH, STOP).is_err());
+    assert!(place.setup.install(both(), STOP).is_err());
     assert!(place.setup.uninstall(true, STOP).is_err());
     assert!(place.holds("1") && place.icons() == [true, true]);
     drop(open);
@@ -271,103 +300,165 @@ fn nothing_changes_while_aegis_is_open() {
     // An update waits in its window, and goes on by itself. These files cannot start.
     let open = hold(&place);
     let (shown, result) = place.window(|setup| setup.install_window(true));
-    until("offer to cancel", || shown.part(IDCANCEL.0));
-    assert!(place.holds("1"));
+    until("wait", || {
+        shown
+            .texts()
+            .contains("Close all Aegis windows")
+            .then_some(())
+    });
+    assert!(shown.part(IDOK.0).is_none() && place.holds("1"));
     drop(open);
-    shown.wait_for("Close");
+    shown.wait_for("Finish");
     assert!(place.holds("2"), "{}", shown.texts());
+    assert!(shown.texts().contains("did not start"), "{}", shown.texts());
     shown.click(IDOK.0);
     assert!(
         !result.recv().unwrap(),
         "a program that cannot start is told"
     );
 
-    // Or it is cancelled, and nothing has changed.
+    // Or it is cancelled, and nothing changes, also when Aegis closes during the question.
     place.setup.packed = packed("3");
     let open = hold(&place);
     let (shown, result) = place.window(|setup| setup.install_window(true));
-    until("offer to cancel", || shown.part(IDCANCEL.0));
-    shown.click(IDCANCEL.0);
-    assert!(result.recv().unwrap());
+    until("wait", || {
+        shown
+            .texts()
+            .contains("Close all Aegis windows")
+            .then_some(())
+    });
+    shown.click_and_answer(IDCANCEL.0, IDNO);
+    let window = shown.0.0 as usize;
+    let clicked = thread::spawn(move || Shown(HWND(window as *mut _)).click(IDCANCEL.0));
+    // SAFETY: only looks for the question of this window.
+    let question = || unsafe { GetWindow(shown.0, GW_ENABLEDPOPUP) }.ok();
+    let question = until("question", question);
     drop(open);
     thread::sleep(Duration::from_secs(1));
-    assert!(place.holds("2"));
+    assert!(place.holds("2"), "nothing begins while the user is asked");
+    // SAFETY: answers the question.
+    unsafe {
+        let yes = GetDlgItem(Some(question), IDYES.0).unwrap();
+        SendMessageW(yes, BM_CLICK, None, None);
+    }
+    clicked.join().unwrap();
+    assert!(result.recv().unwrap());
+    thread::sleep(Duration::from_millis(600));
+    assert!(place.holds("2") && place.icons() == [true, true]);
 }
 
 #[test]
-fn the_window_installs_what_is_ticked() {
+fn the_wizard_installs_what_is_ticked() {
     let place = Place::new();
     let (shown, result) = place.window(|setup| setup.install_window(false));
-    shown.wait_for("Install");
+    let says = |text: &str| assert!(shown.texts().contains(text), "{}", shown.texts());
+    says("Welcome to the Aegis Setup Wizard");
+    says("Nobody outside the project has reviewed the security");
+    assert!(shown.part(BACK).is_none());
+    shown.click(IDOK.0);
+
+    says("License Agreement");
+    assert!(shown.part(IDOK.0).is_none(), "the license comes first");
+    shown.tick(Choice::Accept);
+    shown.click(IDOK.0);
+
+    says("Destination Folder");
+    shown.tick(Choice::Desktop);
+    shown.click(IDOK.0);
+    assert_eq!(shown.next(), "Install");
+    says("Start menu");
+    // Back and forth, nothing is forgotten.
+    shown.click(BACK);
+    shown.click(BACK);
+    assert!(
+        shown.part(IDOK.0).is_some(),
+        "the license is still accepted"
+    );
+    shown.click(IDOK.0);
+    shown.click(IDOK.0);
+    assert!(!shown.texts().contains("Start menu and desktop"));
     assert!(
         !place.setup.program.exists(),
-        "nothing happens before the user agrees"
+        "nothing happens before Install"
     );
-    assert!(shown.label(window::FIRST_BOX).contains("Start menu"));
-    assert!(shown.label(window::FIRST_BOX + 1).contains("desktop"));
-    shown.click(window::FIRST_BOX + 1);
     shown.click(IDOK.0);
+
     shown.wait_for("Finish");
+    says("Completed the Aegis Setup Wizard");
+    assert!(shown.part(BACK).is_none() && shown.part(IDCANCEL.0).is_none());
     assert!(place.holds("1"));
     assert_eq!(place.icons(), [true, false]);
-    // Not to open Aegis, because these files are none.
-    shown.click(window::FIRST_BOX);
+    // These files cannot be started.
+    shown.tick(Choice::Launch);
     shown.click(IDOK.0);
     assert!(result.recv().unwrap());
-
-    // Cancelled, and closed with the cross.
-    for message in [None, Some(WM_CLOSE)] {
-        let (shown, result) = place.window(|setup| setup.uninstall_window());
-        shown.wait_for("Remove");
-        match message {
-            None => shown.click(IDCANCEL.0),
-            // SAFETY: a message without data.
-            Some(message) => unsafe {
-                SendMessageW(shown.0, message, None, None);
-            },
-        }
-        assert!(result.recv().unwrap() && place.holds("1"));
-    }
 }
 
 #[test]
-fn the_window_deletes_data_only_after_a_second_yes() {
+fn nothing_happens_without_a_yes() {
     let place = Place::new();
-    place.setup.install(BOTH, GO_ON).unwrap();
+    place.setup.install(both(), GO_ON).unwrap();
     fs::create_dir_all(&place.setup.data).unwrap();
+    let there = || place.holds("1") && place.setup.data.exists();
     let (shown, result) = place.window(|setup| setup.uninstall_window());
     shown.wait_for("Remove");
-    shown.click(window::FIRST_BOX);
-    // The question keeps the window busy, so the click must not wait for it.
-    let window = shown.0.0 as usize;
-    let clicked = thread::spawn(move || Shown(HWND(window as *mut _)).click(IDOK.0));
-    let answer = |id: i32| {
-        until("question", || {
-            // SAFETY: only looks for the question of this window and answers it.
-            unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::{GW_ENABLEDPOPUP, GetWindow};
-                let asked = GetWindow(shown.0, GW_ENABLEDPOPUP).ok()?;
-                let button = GetDlgItem(Some(asked), id).ok()?;
-                SendMessageW(button, BM_CLICK, None, None);
-                Some(())
-            }
-        });
-    };
-    answer(7);
-    clicked.join().unwrap();
-    assert!(
-        place.holds("1") && place.setup.data.exists(),
-        "No changes nothing"
-    );
+    shown.click_and_answer(IDCANCEL.0, IDNO);
+    assert_eq!(shown.next(), "Remove", "the wizard is still there");
+    // Deleting the data needs a second yes.
+    shown.tick(Choice::Wipe);
+    shown.click_and_answer(IDOK.0, IDNO);
+    assert!(there() && shown.next() == "Remove");
+    shown.click_and_answer(IDCANCEL.0, IDYES);
+    assert!(result.recv().unwrap() && there());
 
-    let clicked = thread::spawn(move || Shown(HWND(window as *mut _)).click(IDOK.0));
-    answer(6);
-    clicked.join().unwrap();
-    shown.wait_for("Close");
+    let (shown, result) = place.window(|setup| setup.uninstall_window());
+    shown.wait_for("Remove");
+    shown.tick(Choice::Wipe);
+    shown.click_and_answer(IDOK.0, IDYES);
+    shown.wait_for("Finish");
     shown.click(IDOK.0);
     assert!(result.recv().unwrap());
     assert!(!place.setup.data.exists() && !place.setup.program.exists());
     assert_eq!(place.icons(), [false, false]);
+}
+
+/// With a long name of the user, and at every scaling that Windows offers, up to 250 %.
+#[test]
+fn every_text_fits() {
+    let mut place = Place::new();
+    place.setup.install(both(), GO_ON).unwrap();
+    fs::create_dir_all(&place.setup.data).unwrap();
+    let mut pages = Vec::new();
+    let installed = place.setup.install_window(false);
+    let removed = place.setup.uninstall_window();
+    place.setup.program = r"C:\Users\maximiliane.mustermann\AppData\Local\Programs\Aegis".into();
+    let new = place.setup.install_window(false);
+    for job in [&installed, &removed, &new] {
+        for choices in [job.choices, job.choices.with(Choice::Wipe)] {
+            pages.extend((0..).map_while(|number| (job.questions)(number, choices)));
+            pages.extend((job.done)(choices));
+        }
+    }
+    assert!(pages.len() > 20);
+    for page in &pages {
+        for dpi in [96, 120, 144, 168, 192, 216, 240] {
+            assert_eq!(page.cut_off(dpi), [""; 0], "at {dpi} dots per inch");
+        }
+    }
+}
+
+#[test]
+fn the_license_is_shown_whole() {
+    let words = |text: &str| -> Vec<String> {
+        text.split_whitespace()
+            .filter(|word| !word.chars().all(|c| "*-=".contains(c)))
+            .map(Into::into)
+            .collect()
+    };
+    let shown = flowing(LICENSE);
+    assert!(words(LICENSE).len() > 2000);
+    assert_eq!(words(&shown), words(LICENSE));
+    assert!(!shown.contains("**") && !shown.contains("---"));
 }
 
 /// For looking by hand: `cargo test --release --bins -- --ignored look`.
