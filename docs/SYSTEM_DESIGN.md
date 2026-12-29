@@ -63,7 +63,7 @@ The others, in the order of how much they help and how sure they are:
 | 7 | Revoked certificates are not noticed | Lists of revoked certificates, fetched like the block lists and checked in `vendor/servo-net`. Mozilla publishes compact ones. To check first: their terms, size, and how to read them without new cryptography | Planned |
 | 8 | Every text is English | All texts in one table, then translations by people who speak the language | Open: which languages |
 | 9 | No add-ons | They would run other people's code on every page | The owner decides |
-| 10 | Some sites look wrong or do not work | Case by case, with patches as before. Container queries (12 of 27 sites ask for them) are built, in 0.17.0 (D-068). Columns (7 of them) are built, in 0.18.0 (D-070). Rows of links that ran out of their table, as on Wikipedia, are repaired after it (D-071) | Goes on |
+| 10 | Some sites look wrong or do not work | Case by case, with patches as before. Container queries (12 of 27 sites ask for them) are built, in 0.17.0 (D-068). Columns (7 of them) are built, in 0.18.0 (D-070). Rows of links that ran out of their table, as on Wikipedia, are repaired in 0.19.0 (D-071) | Goes on |
 | 11 | Scrolling stutters | Pictures in step with the screen, with limits that are measured. See "Speed" | 0.16.0 |
 
 ## Speed

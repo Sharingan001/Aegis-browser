@@ -436,10 +436,10 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - **Columns** (D-070): a title across all columns must be directly in the box with the columns, columns in columns are not cut, and
   the lines between columns do not move when the box is scrolled.
 - In 0.18.0, some pages can be scrolled sideways although nothing is there, such as long ones of Wikipedia: a table at their end gets
-  too wide. Repaired after it (D-071).
+  too wide. Repaired in 0.19.0 (D-071).
 - **Pages that never end** (D-072): animated pictures stay in the memory as long as the page has them, and what the scripts of a page keep has no limit.
   Whoever scrolls back very fast can see blurred pictures for a moment. In 0.18.0, such pages fill the memory of the computer, and YouTube Shorts
-  stop after a few. When a page fails there, the whole browser can end. Repaired after it.
+  stop after a few. When a page fails there, the whole browser can end. Repaired in 0.19.0.
 - **Vertical text** (D-065): `text-orientation`, `text-combine-upright` and `sideways-rl` are missing.
 - **Scroll bars** lie on the edge of the page and can cover 12 pixels of it. Sites cannot change their size and shape, and the middle
   mouse button does not scroll (D-066).

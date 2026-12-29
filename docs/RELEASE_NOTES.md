@@ -1,6 +1,17 @@
 **A preview. Do not use it for real banking or hostile pages yet:** nobody outside the project
 has reviewed its security.
 
+**New in 0.19.0:**
+
+- **Long scrolling is smoother and needs much less memory.** After 42 seconds of Reddit, 0.18.0 took 9.1 GB in our test, and 0.19.0 takes 1.7 GB. Pictures that are far away leave the
+  memory, and videos that stand still give back what they took. Whoever scrolls back very fast can see a blurred picture for a moment.
+- **The page follows the wheel at once.** Each movement came one picture late before, and some were left out. On YouTube, 99 of 100 now come within 7 ms in our test.
+- **YouTube Shorts go on.** They stopped after a few with "You're offline".
+- **A page that fails no longer takes the whole browser with it.** Aegis now tells you that the page stopped working.
+- **Fewer short stops after the start,** from the second start on. For this, Aegis keeps small programs for your graphics card in its folder. They say nothing about the pages you visit.
+- **Long pages of Wikipedia** can no longer be moved sideways without reason.
+- Newer lists of ads and trackers.
+
 **New in 0.18.0:**
 
 - **Text and cards in columns,** as in a newspaper. 7 of 27 sites we looked at ask for this. Long lists on Wikipedia now stand side by side.

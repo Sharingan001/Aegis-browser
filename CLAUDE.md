@@ -10,7 +10,8 @@ The older Linux version that configured Firefox was removed, also from the Git h
 Where the spec describes Firefox or Gecko, D-025 wins.
 How the parts work together, and the plan for the known limits: docs/SYSTEM_DESIGN.md.
 Spec: docs/spec/INDEX.md lists one file per Part of the master blueprint. Read only the
-Parts the current phase needs. Full text: Aegis_Browser_MASTER_Blueprint_A-to-Z.md.
+Parts the current phase needs. The full text in one file is only in the Git history
+(`git show d32df79:Aegis_Browser_MASTER_Blueprint_A-to-Z.md`).
 
 ## Hard constraints
 1. No Chromium, Blink, Electron, CEF, or Chromium WebView.
