@@ -44,7 +44,7 @@ version was removed (D-029).
 | The engine hears of a failed page through the log of its process | By hand on 2026-12-29, with a fault put into a test build (D-072) |
 | Vertical text is laid out and drawn | `text_can_run_down`; needs our changed `servo-layout` and `servo-fonts` (D-065) |
 | Everything that can be scrolled has a bar, and the page hears nothing of it | `scroll_bars_work` (D-066) |
-| Scrolling goes on while the scripts of a page work, and a page can still keep the wheel | `busy_pages_go_on_scrolling`; needs our changed `servo-paint` (D-067). `tests/smooth.ps1` measures the real window, by hand: on 2026-12-29, 0.17.0, 0.18.0 and the last build before 0.19.0 (other lists, same code) kept every limit |
+| Scrolling goes on while the scripts of a page work, and a page can still keep the wheel | `busy_pages_go_on_scrolling`; needs our changed `servo-paint` (D-067). `tests/smooth.ps1` measures the real window, by hand: on 2026-12-29, 0.17.0, 0.18.0 and the last build before 0.19.0 (other lists, same code) kept every limit, and on 2026-12-30, after it was published, 0.20.0 |
 | Container queries: a box gets new styles when the box around it changes its size | `styles_can_ask_how_big_a_box_is` (D-068) |
 | Text runs in columns, is cut where Edge cuts it, and a box that was cut stays one element | `text_runs_in_columns`; needs our changed `servo-layout` and `stylo` (D-070) |
 | Styles that are kept for hidden elements are never old ones | `styles_of_hidden_boxes_follow_every_change` (D-069) |
@@ -73,7 +73,6 @@ version was removed (D-029).
 
 | Item | Why it matters | Phase |
 |---|---|---|
-| The speed limits (`tests/smooth.ps1`) with 0.20.0, and the memory of its last build | The owner published it before these were run, because the computer was in use. Its engine changes (D-074) do not touch scrolling, but nobody measured it | 7 |
 | The window on a computer that really has no graphics driver, and on one with Intel or AMD graphics alone | Everybody's Aegis draws with ANGLE since D-059. Only a computer with NVIDIA and Intel graphics was tried | 7 |
 | Smooth scrolling on other screens and on weaker graphics cards, and what it costs in battery | Measured on one computer only, with 165 pictures a second (D-067) | 7 |
 | Scroll bars by hand on everyday sites | Tested in the engine. Only the mix of YouTube was looked at (D-066) | 7 |
