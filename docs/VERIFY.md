@@ -117,5 +117,5 @@ version was removed (D-029).
 | Devices at home with an IPv6 address of the internet | The rule is a unit test. The author's computer has no such address (D-076) | 7 |
 | Many servers that speak only HTTP/1.1 | They get one connection for each request that runs, as before. Other browsers stop at six (D-076) | 7 |
 | A negative `duration` of a request in `performance` | Seen once, on irctc.co.in. No test page shows it (D-075) | 7 |
-| A real ad before a film on YouTube | YouTube sent the test browser only a placeholder for one. It is gone from the answer (D-078) | 7 |
+| Ads on YouTube while signed in, and on YouTube Music | Looked at by hand without signing in, on 2026-12-30: all ads were gone from the answers (D-078) | 7 |
 | A real film with Dolby Digital sound, and Dolby Atmos for Headphones in Windows | The tests make their own sound (D-078) | 7 |

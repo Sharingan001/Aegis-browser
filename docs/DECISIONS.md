@@ -2302,4 +2302,5 @@ Turning a picture of 4K into colors took 22 ms of one processor core and takes 5
 Our 73 patches have to be carried over then. That is a session of its own.
 
 **Tests:** `places_of_ads_are_hidden` (longer), `ads_are_taken_out_of_films`, `pages_load_before_they_are_reached`, `films_in_pieces_play` (asks for Dolby where it is there), and the unit tests `rules_with_words_become_steps`, `dolby_sound_comes_out_of_the_right_speaker`, `both_ways_to_color_agree`, `memory_of_pictures_is_used_again`.
-**Not tested:** a real ad of YouTube going away. YouTube sent the test browser only a placeholder for one; that is gone from the answer, and the film loads. Also not: a real film with Dolby sound, Dolby Atmos for Headphones, and the speed of a whole film in 4K.
+**By hand on YouTube, the same day:** going from film to film inside the page, YouTube sent the old version real ads in its answers (up to 11 places for one film). In the new one all of them were gone on each film, and the films played. Cards made to look like ads vanished from its lists, and the cards beside them stayed.
+**Not tested:** YouTube while signed in, and YouTube Music. Also not: a real film with Dolby sound, Dolby Atmos for Headphones, and the speed of a whole film in 4K.

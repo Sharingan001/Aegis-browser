@@ -1,6 +1,17 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.22.0:**
+
+- **Fewer ads that you can see.** The places of ads are hidden as soon as a page starts, and as long as you read it. Before, Aegis waited for the whole page and stopped after eight seconds. It also follows about 300 more rules,
+  such as "hide this box if it says Sponsored", and hides some messages that ask you to turn off the ad blocker.
+- **Ads inside YouTube's films are taken out** before the player sees them. YouTube can change how it sends them at any time, and then they can come back. If you allow ads on youtube.com, nothing is taken out.
+- **Pictures are there before you reach them,** about three screens in advance. On a YouTube channel, 24 of the next 24 were loaded in our test, and none before.
+- **Pictures far below wait until you come near,** if the site allows it. On Reddit, Aegis loaded all of them at once before.
+- **Dolby Digital and Dolby Digital Plus sound plays** if the maker of your computer has added the decoder of Dolby. This is not Dolby Atmos.
+- **Less work for the processor when films play:** a picture in 4K gets its colors about four times faster on processors since about 2013.
+- Newer lists of ads and trackers.
+
 **New in 0.21.0:**
 
 - **Sites cannot reach your router, your printer or programs on your computer** until you allow it. Aegis asks once for each site, and the settings list the sites you allowed. A link can still open such a
