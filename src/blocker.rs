@@ -17,6 +17,7 @@ use adblock::request::Request;
 use adblock::url_parser::{ResolvesDomain, set_domain_resolver};
 use adblock::{Engine, FilterSet};
 use content_security_policy::Destination;
+use serde_json::{Value, json};
 use url::Url;
 
 use crate::address::site_of;
@@ -42,6 +43,11 @@ const BUILT_IN: [(&str, &str); 2] = [
     ("easylist.txt", include_str!("lists/easylist.txt")),
     ("easyprivacy.txt", include_str!("lists/easyprivacy.txt")),
 ];
+/// Hides what pages show to people who block ads (D-078). By the same authors, but on another
+/// server, so new ones come only with a new Aegis.
+const WARNINGS: &str = include_str!("lists/antiadblockfilters.txt");
+/// A script for pages of YouTube.
+pub const NO_ADS_IN_FILMS: &str = include_str!("youtube.js");
 /// Where the authors publish them.
 pub const AUTHORS: &str = "https://easylist.to/easylist";
 /// How long the authors want them to be used before asking again.
@@ -120,6 +126,7 @@ static LISTS: LazyLock<Lists> = LazyLock::new(|| {
         oldest = oldest.min(version(&list).unwrap_or(0));
         lists.add_filter_list(list.into_owned(), ParseOptions::default());
     }
+    lists.add_filter_list(WARNINGS.into(), ParseOptions::default());
     let day = oldest / 10_000;
     Lists {
         engine: Engine::new_with_filter_set(lists),
@@ -173,8 +180,8 @@ pub fn blocks(url: &Url, kind: &str, page: Option<&Url>) -> bool {
 }
 
 /// What the lists hide on the page at `url`, as CSS selectors, given the classes and ids that
-/// the page uses. It says so itself, so they may only be looked up.
-// shortcut: rules that need more than CSS are left out, add them when a gap disturbs.
+/// the page uses. It says so itself, so they may only be looked up. Some are more than CSS, see
+/// [`needs_more`].
 pub fn hides(url: &Url, classes: &[String], ids: &[String]) -> HashSet<String> {
     let page = LISTS.engine.url_cosmetic_resources(url.as_str());
     let mut selectors = page.hide_selectors;
@@ -186,6 +193,86 @@ pub fn hides(url: &Url, classes: &[String], ids: &[String]) -> HashSet<String> {
         );
     }
     selectors
+}
+
+/// What a rule can ask for that CSS cannot, by the names that the lists use.
+const WORDS: [&str; 3] = [":has-text(", ":-abp-contains(", ":contains("];
+const OTHERS: [&str; 8] = [
+    ":-abp-has(",
+    ":-abp-properties(",
+    ":matches-attr(",
+    ":matches-css",
+    ":matches-path(",
+    ":min-text-length(",
+    ":upward(",
+    ":xpath(",
+];
+
+/// Whether this selector is more than CSS.
+pub fn needs_more(selector: &str) -> bool {
+    let mut special = WORDS.iter().chain(&OTHERS);
+    special.any(|name| selector.contains(name))
+}
+
+/// Splits such a selector into steps for the script in `engine.rs`: elements to find, what they
+/// have to be, a word in them, and steps that have to lead to something inside of them. `None`
+/// for the few that ask for more.
+pub fn steps(selector: &str) -> Option<Value> {
+    let mut steps = Vec::new();
+    let selector = selector.replace(":-abp-has(", ":has(");
+    let mut rest = selector.as_str();
+    while !rest.is_empty() {
+        let at = |name: &&str| rest.find(*name).map(|at| (at, name.len()));
+        let word = WORDS.iter().filter_map(at).min();
+        // Plain CSS can look inside, too, unless there is a word to look for.
+        let inside = at(&":has(").filter(|(at, length)| {
+            closing(&rest[at + length..]).is_some_and(|end| needs_more(&rest[at + length..][..end]))
+        });
+        let next = word.into_iter().chain(inside).min();
+        let css = &rest[..next.map_or(rest.len(), |(at, _)| at)];
+        if needs_more(css) || css.contains(',') {
+            return None;
+        }
+        match css.trim_start().bytes().next() {
+            None if steps.is_empty() => return None,
+            None => {}
+            Some(b'+' | b'~') => return None,
+            Some(first) => {
+                let finds = steps.is_empty() || first == b'>' || css.starts_with(' ');
+                steps.push(json!([if finds { "find" } else { "is" }, css.trim()]));
+            }
+        }
+        let Some((at, length)) = next else {
+            break;
+        };
+        let argument = &rest[at + length..];
+        let end = closing(argument)?;
+        steps.push(if Some((at, length)) == word {
+            json!(["text", &argument[..end]])
+        } else {
+            json!(["has", self::steps(&argument[..end])?])
+        });
+        rest = &argument[end + 1..];
+    }
+    Some(steps.into())
+}
+
+/// Where the bracket ends that is open at the start.
+fn closing(text: &str) -> Option<usize> {
+    let mut open = 1;
+    let mut bytes = text.bytes().enumerate();
+    while let Some((at, byte)) = bytes.next() {
+        match byte {
+            b'\\' => drop(bytes.next()),
+            b'(' => open += 1,
+            b')' => open -= 1,
+            _ => {}
+        }
+        if open == 0 {
+            return Some(at);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -210,6 +297,56 @@ mod tests {
         for (name, built_in) in BUILT_IN {
             assert!(version(built_in) > Some(202612000000), "{name}");
         }
+    }
+
+    #[test]
+    fn rules_with_words_become_steps() {
+        for (rule, expected) in [
+            (
+                ".side:has-text(/^Ad(vert)?/i)",
+                r#"[["find",".side"],["text","/^Ad(vert)?/i"]]"#,
+            ),
+            (
+                "article.a:has(> b:-abp-contains(Sponsored (by us)))",
+                r#"[["find","article.a"],["has",[["find","> b"],["text","Sponsored (by us)"]]]]"#,
+            ),
+            (
+                "p:has-text(Ad).big:has(img) > i",
+                r#"[["find","p"],["text","Ad"],["is",".big:has(img) > i"]]"#,
+            ),
+            (
+                "p:-abp-contains(Ad) > i",
+                r#"[["find","p"],["text","Ad"],["find","> i"]]"#,
+            ),
+        ] {
+            assert!(needs_more(rule));
+            assert_eq!(steps(rule).unwrap().to_string(), expected, "{rule}");
+        }
+        for unknown in [
+            "a:has-text(b",
+            "a:-abp-properties(min-height)",
+            "a:has-text(b) + i",
+            "a:has-text(b), i",
+            ":has-text(b)",
+        ] {
+            assert_eq!(steps(unknown), None, "{unknown}");
+        }
+        assert!(!needs_more("p:has(> img), .ad"));
+        // Nearly all rules of the lists of this kind are understood.
+        let rules = BUILT_IN[0]
+            .1
+            .lines()
+            .filter_map(|line| line.split_once("#?#"));
+        let known: Vec<bool> = rules
+            .filter(|(_, rule)| needs_more(rule))
+            .map(|(_, rule)| steps(rule).is_some())
+            .collect();
+        let good = known.iter().filter(|known| **known).count();
+        assert!(
+            good > 250 && good * 100 >= known.len() * 95,
+            "{good} of {}",
+            known.len()
+        );
     }
 
     #[test]

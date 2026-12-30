@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use arti_client::config::{CfgPath, TorClientConfigBuilder};
 use content_security_policy::Destination;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
+use serde_json::{Value, json};
 use servo::user_contents::UserStyleSheet;
 use servo::{
     AuthenticationRequest, ClipboardDelegate, ConsoleLogLevel, CookieSource,
@@ -184,42 +185,101 @@ const FIND: &str = r"((words, back) => {
     return [current + 1, found.length];
 })";
 
-/// The classes and ids that a page uses.
-const NAMES: &str = r"(() => {
+/// Asks a page for the classes and ids it uses, if it has more or fewer elements than the last
+/// time, and whether it threw the styles of [`HIDE`] away. Then hides what the rules describe by
+/// its words, which CSS cannot. `blocker::steps` makes them.
+const NAMES: &str = r"((known, rules) => {
+    const count = document.getElementsByTagName('*').length;
+    const hides = document.adoptedStyleSheets.some((s) =>
+        s.cssRules[0]?.selectorText === 'aegis-hidden');
     const classes = new Set(), ids = new Set();
-    for (const e of document.querySelectorAll('[class], [id]')) {
-        e.classList.forEach((name) => classes.add(name));
-        const id = e.getAttribute('id');
-        if (id) ids.add(id);
+    if (count !== known) {
+        for (const e of document.querySelectorAll('[class], [id]')) {
+            e.classList.forEach((name) => classes.add(name));
+            const id = e.getAttribute('id');
+            if (id) ids.add(id);
+        }
+        const steps = {
+            find: (e, css) => e.querySelectorAll(css[0] === '>' ? ':scope ' + css : css),
+            is: (e, css) => e.matches(css) ? [e] : [],
+            text: (e, wanted) => {
+                const pattern = /^\/(.*)\/([a-z]*)$/.exec(wanted);
+                const text = e.textContent;
+                return (pattern ? new RegExp(pattern[1], pattern[2]).test(text)
+                    : text.includes(wanted)) ? [e] : [];
+            },
+            has: (e, inside) => follow(e, inside).length ? [e] : [],
+        };
+        const follow = (start, rule) => rule.reduce(
+            (found, [step, what]) => found.flatMap((e) => [...steps[step](e, what)]), [start]);
+        for (const rule of rules) {
+            try {
+                for (const e of follow(document, rule)) {
+                    e.style.setProperty('display', 'none', 'important');
+                }
+            } catch {}
+        }
     }
-    return JSON.stringify([[...classes].slice(0, 20000), [...ids].slice(0, 20000)]);
-})()";
-
-/// Hides elements. The rules of the page about its own styles do not apply to this one.
-const HIDE: &str = r"((css) => {
-    const sheet = new CSSStyleSheet();
-    sheet.replaceSync(css);
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    return JSON.stringify(
+        [count, hides, [...classes].slice(0, 20000), [...ids].slice(0, 20000)]);
 })";
 
-/// When a page is asked for its names, after it has loaded. Some ads come late.
-const HIDE_AFTER: [Duration; 4] = [
-    Duration::ZERO,
+/// Hides elements. The rules of the page about its own styles do not apply to this one. Its
+/// first rule is only a mark, to find it again.
+const HIDE: &str = r"((css) => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('aegis-hidden{display:none}' + css);
+    const others = document.adoptedStyleSheets.filter((s) =>
+        s.cssRules[0]?.selectorText !== 'aegis-hidden');
+    document.adoptedStyleSheets = [...others, sheet];
+})";
+
+/// How long to wait before a page is asked again, from the moment it has a body. The last one
+/// repeats: a long page gets new ads as long as it is read (D-078). A page at rest is not asked.
+const ASK_AGAIN: [Duration; 5] = [
+    Duration::from_millis(300),
+    Duration::from_millis(700),
     Duration::from_secs(1),
-    Duration::from_secs(3),
-    Duration::from_secs(8),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
 ];
 
 /// A page on which the places of ads are hidden.
 struct Hiding {
     webview: WebView,
     url: Url,
-    since: Instant,
-    /// How many of `HIDE_AFTER` are done.
+    /// When it is asked for its names.
+    next: Instant,
+    /// How often it was.
     round: usize,
+    /// How many elements it had then.
+    count: usize,
+    /// Whether it drew something since the last question. A page at rest is not asked.
+    moves: bool,
     hidden: HashSet<String>,
-    /// CSS that waits to be sent.
+    /// All of `hidden` as CSS.
     css: String,
+    /// Whether the page does not have `css` yet.
+    waits: bool,
+    /// Those of `hidden` that need more than CSS.
+    rules: Vec<Value>,
+}
+
+impl Hiding {
+    fn hide(&mut self, selectors: HashSet<String>) {
+        for selector in selectors {
+            if self.hidden.contains(&selector) {
+                continue;
+            }
+            if blocker::needs_more(&selector) {
+                self.rules.extend(blocker::steps(&selector));
+            } else {
+                self.css += &format!("{selector}{{display:none!important}}\n");
+                self.waits = true;
+            }
+            self.hidden.insert(selector);
+        }
+    }
 }
 
 /// What a worker thread sends back. Events can hold tabs, which must stay on the
@@ -327,6 +387,8 @@ pub struct Engine {
     rules: Rc<Rules>,
     /// Not in `Rules`: it holds the engine, which holds the rules, and could then never close.
     stand_ins: Rc<UserContentManager>,
+    /// Keeps ads out of films, and whether it is among the `stand_ins` now.
+    films: (Rc<UserScript>, Cell<bool>),
     waker: Box<dyn EventLoopWaker>,
     user_agent: String,
     sender: Sender<Finished>,
@@ -773,15 +835,17 @@ impl Rules {
             if !there {
                 return false;
             }
-            if !h.css.is_empty() {
-                let css = serde_json::to_string(&mem::take(&mut h.css));
-                let css = css.expect("a string always serializes");
-                ask.push((h.webview.clone(), format!("{HIDE}({css})"), false));
-            }
-            let due = HIDE_AFTER.get(h.round);
-            if due.is_some_and(|after| h.since.elapsed() >= *after) {
+            let now = Instant::now();
+            if h.next <= now {
+                h.next = now + ASK_AGAIN[h.round.min(ASK_AGAIN.len() - 1)];
                 h.round += 1;
-                ask.push((h.webview.clone(), NAMES.into(), true));
+                h.moves = false;
+                let script = format!("{NAMES}({}, {})", h.count, json!(h.rules));
+                ask.push((h.webview.clone(), script, true));
+            }
+            if mem::take(&mut h.waits) {
+                let script = format!("{HIDE}({})", json!(h.css));
+                ask.push((h.webview.clone(), script, false));
             }
             true
         });
@@ -804,16 +868,16 @@ impl Rules {
         let Some(h) = hiding.iter_mut().find(|h| h.webview.id() == id) else {
             return;
         };
-        let Ok((classes, ids)) = serde_json::from_str::<(Vec<String>, Vec<String>)>(answer) else {
+        type Names = (usize, bool, Vec<String>, Vec<String>);
+        let Ok((count, hides, classes, ids)) = serde_json::from_str::<Names>(answer) else {
             return;
         };
-        for selector in blocker::hides(&h.url, &classes, &ids) {
-            if !h.hidden.contains(&selector) {
-                h.css += &format!("{selector}{{display:none!important}}\n");
-                h.hidden.insert(selector);
-            }
+        if h.count != count {
+            h.count = count;
+            h.hide(blocker::hides(&h.url, &classes, &ids));
         }
-        if !h.css.is_empty() {
+        h.waits |= !hides && !h.css.is_empty();
+        if h.waits {
             self.push(Event::Changed);
         }
     }
@@ -1094,7 +1158,12 @@ impl WebViewDelegate for Rules {
         })
     }
 
-    fn notify_new_frame_ready(&self, _: WebView) {
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        let mut hiding = self.hiding.borrow_mut();
+        if let Some(h) = hiding.iter_mut().find(|h| h.webview == webview) {
+            h.moves = true;
+        }
+        drop(hiding);
         self.push(Event::Redraw);
     }
 
@@ -1137,19 +1206,32 @@ impl WebViewDelegate for Rules {
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         self.progressed(&webview);
-        if status == LoadStatus::Complete {
+        if status == LoadStatus::HeadParsed {
             let mut hiding = self.hiding.borrow_mut();
             hiding.retain(|h| h.webview != webview);
             let url = webview.url().filter(Url::has_host);
             if let Some(url) = url.filter(|url| self.blocks_ads_on(Some(url))) {
-                hiding.push(Hiding {
+                let mut new = Hiding {
                     webview: webview.clone(),
-                    url,
-                    since: Instant::now(),
+                    next: Instant::now(),
                     round: 0,
+                    count: 0,
+                    moves: false,
                     hidden: HashSet::new(),
                     css: String::new(),
-                });
+                    waits: false,
+                    rules: Vec::new(),
+                    url,
+                };
+                // What the lists name for this site needs no question.
+                new.hide(blocker::hides(&new.url, &[], &[]));
+                hiding.push(new);
+            }
+        }
+        if status == LoadStatus::Complete {
+            let mut hiding = self.hiding.borrow_mut();
+            if let Some(h) = hiding.iter_mut().find(|h| h.webview == webview) {
+                h.next = Instant::now();
             }
             drop(hiding);
             self.looks.borrow_mut().push(webview);
@@ -1408,6 +1490,10 @@ impl Engine {
             servo,
             rules,
             stand_ins,
+            films: (
+                Rc::new(UserScript::new(blocker::NO_ADS_IN_FILMS.into(), None)),
+                Cell::new(false),
+            ),
             waker: config.waker,
             user_agent,
             sender,
@@ -1417,7 +1503,20 @@ impl Engine {
             lists: blocker::AUTHORS.into(),
         };
         engine.listen_for_answers();
+        engine.watch_films();
         Ok(engine)
+    }
+
+    /// Takes the ads out of YouTube's films from the next page on, unless the user allows them.
+    fn watch_films(&self) {
+        let youtube = Url::parse("https://www.youtube.com/").expect("a constant");
+        let wanted = self.rules.blocks_ads_on(Some(&youtube));
+        let (script, on) = &self.films;
+        match (wanted, on.replace(wanted)) {
+            (true, false) => self.stand_ins.add_script(script.clone()),
+            (false, true) => self.stand_ins.remove_script(script.clone()),
+            _ => {}
+        }
     }
 
     /// Has the engine report what sites answer, but only while the developer tools are on.
@@ -1508,7 +1607,7 @@ impl Engine {
     /// When `pump` has to be called next, even if nothing happens.
     pub fn next_work(&self) -> Option<Instant> {
         let hiding = self.rules.hiding.borrow();
-        let due = |h: &Hiding| Some(h.since + *HIDE_AFTER.get(h.round)?);
+        let due = |h: &Hiding| (h.round < ASK_AGAIN.len() || h.moves).then_some(h.next);
         hiding.iter().filter_map(due).min()
     }
 
@@ -1987,6 +2086,7 @@ impl Engine {
             p.save()
         });
         self.listen_for_answers();
+        self.watch_films();
         saved.map_err(|e| format!("Could not save the settings: {e}"))
     }
 

@@ -994,7 +994,7 @@ impl View<'_> {
         }
         rows.switch(
             "Block ads and trackers",
-            "Stops requests that EasyList and EasyPrivacy name. The lists are made by the EasyList authors. Some ads and trackers still get through.",
+            "Stops requests that EasyList and EasyPrivacy name, hides the places of ads, and takes ads out of films on YouTube. The lists are made by the EasyList authors. Some ads and trackers still get through.",
             &mut new.block_ads,
             usual.block_ads,
         );
