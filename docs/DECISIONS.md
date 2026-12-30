@@ -2247,3 +2247,59 @@ On the author's computer they are 15 of 24 GB. Fetching took 7 to 10 minutes and
 **Nothing is left out:** the same checks and tests run, and a release needs both jobs to pass. The key for signing is still only in a job of its own.
 
 **Not done:** splitting the live tests over several computers. They take 3 minutes, and each computer would have to fetch the store first.
+
+## D-078 - 2026-12-30 - Ads that got through, YouTube's ads, loading in advance, and Dolby Digital
+
+**Asked by the owner:** ads and trackers "not blocking properly", also those of YouTube; Dolby Atmos; lazy loading on YouTube and other pages; faster code; and a look at what is new in Servo.
+
+### Why ads were seen
+
+On ten real pages nearly every request to a server for ads or tracking was stopped already. What people saw was something else:
+
+| Found | Now |
+|---|---|
+| The places of ads were hidden only when the whole page was complete, which can take many seconds | From the moment the page has a body |
+| Nobody asked again after eight seconds, so long pages got new ones | Every two seconds while the page draws something. A page at rest is not woken |
+| A page that sets all its styles anew threw ours away | Noticed, and put back |
+| 301 rules of EasyList look for a word such as "Sponsored". CSS cannot, so they were left out | `blocker::steps` splits them for a script in the page. At least 95 of 100 are understood |
+| Messages such as "turn off your ad blocker" | A third list by the same authors, the Adblock Warning Removal List. It is on another server, so it is renewed only with a release. `weather.com` still shows its message |
+
+**YouTube** sends ads inside its answer about a film, from its own servers. No list can stop that. `src/youtube.js` runs in pages of YouTube before their own scripts and takes `adPlacements`, `adSlots`, `playerAds` and `adBreakHeartbeatParams` out of the answer, and ads out of the row of
+Shorts. It has only the rights of the page, and does nothing on other sites. It is off when the user turns the blocker off or allows ads on youtube.com, from the next page on.
+**Limit:** YouTube can change its answers at any time, and may slow down or refuse people who block ads.
+
+**Left out:** IndianList. Its file names the license of EasyList, but that license page says that other lists may have other conditions, and its project has no license file. Its author has to say yes first. Also left out: lists for cookie notices and sign-in boxes ("annoyances"), which hide more than ads.
+
+### Loading in advance
+
+- **Patch 73** (`vendor/servo-script`, `vendor/servo-script-bindings`) is Servo's own change 50809, made after 0.9.0: `loading=lazy` on pictures. Aegis did not know it and loaded all of them at once. It goes away with the next Servo.
+- **Patch 72** (`vendor/servo-script`): such pictures are fetched 2,500 pixels before they are reached, about three screens. The same distance counts for scripts that ask to be told in advance: no part of the page as root, a margin of at least 50 pixels below, and no more than 1% visible. YouTube asks for only 90 pixels.
+  Who asks what is *visible*, such as a film that starts by itself, hears the truth as before. `rootMargin` still says what the page asked for.
+
+| Pictures up to three screens below | Before | Now | Farther ones, before | Now |
+|---|---|---|---|---|
+| Videos of a channel on YouTube | 0 of 24 | 24 of 24 | | |
+| Search on YouTube | 2 of 23 | 21 of 21 | 0 | 0 |
+| Reddit | 6 of 6 | 6 of 6 | 17 of 17 | 0 of 18 |
+
+**Not "everything":** these pages never end, and all of it would fill the memory. **Cost:** who does not scroll has loaded up to three screens for nothing.
+
+### Dolby
+
+**Dolby Digital and Dolby Digital Plus work where the maker of the computer has paid for them.** Since Windows 11 24H2, Windows no longer brings a decoder. It comes from Dolby as a package of the store, and the sandbox did not know where. It is now the third entry of `FROM_STORE` in `src/decoder.rs`.
+Nothing by Dolby is shipped with Aegis. The test makes its own frames after the open standard ATSC A/52, with noise in one of six channels, and hears it from that speaker only.
+
+**Still no Dolby Atmos in Aegis itself.** It needs a contract with Dolby. A film with Atmos plays as 5.1 or 7.1, without its separate objects. Somebody who has turned on "Dolby Atmos for Headphones" in Windows (the app Dolby Access) hears surround sound of Aegis through it, because Windows does that.
+Netflix and other services with copy protection stay impossible.
+
+### Faster films
+
+Turning a picture of 4K into colors took 22 ms of one processor core and takes 5 ms now, with the same result to the byte (measured alone, not in a running film). Processors without AVX2 use the old way. The memory of a picture, 33 MB in 4K, is used again instead of asking Windows for it 60 times in a second, which took 6.6 ms each time. A whole film of YouTube in 1440p, eight seconds each, twice: the process of the page took 10.4 and 10.4 s of processor time before, 7.4 and 9.5 s now. That varies too much for a promise.
+
+### What is new in Servo
+
+0.9.0 is still the newest release. 564 changes came after it. Taken now: 50809. Worth having with the next release: rusqlite 0.44, which ends the open point about SQLite in D-076; the check that a page process does not claim to be another site (50681), which needs other changes first; closing sound and films when a tab closes (49504); `field-sizing`; the Cache interface.
+Our 73 patches have to be carried over then. That is a session of its own.
+
+**Tests:** `places_of_ads_are_hidden` (longer), `ads_are_taken_out_of_films`, `pages_load_before_they_are_reached`, `films_in_pieces_play` (asks for Dolby where it is there), and the unit tests `rules_with_words_become_steps`, `dolby_sound_comes_out_of_the_right_speaker`, `both_ways_to_color_agree`, `memory_of_pictures_is_used_again`.
+**Not tested:** a real ad of YouTube going away. YouTube sent the test browser only a placeholder for one; that is gone from the answer, and the film loads. Also not: a real film with Dolby sound, Dolby Atmos for Headphones, and the speed of a whole film in 4K.

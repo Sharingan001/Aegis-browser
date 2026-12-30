@@ -58,7 +58,8 @@ closes, except files you download.
   once for each site.
 - **Cookies stay with their site:** a site inside another site, such as a tracker, gets no cookies and
   no storage. Click "Encrypted to ..." to allow it for a site that needs it.
-- **Ads and trackers are blocked** before a request leaves, with the EasyList and EasyPrivacy lists. The
+- **Ads and trackers are blocked** before a request leaves, with the EasyList and EasyPrivacy lists. Ads
+  inside YouTube's films are taken out, as long as YouTube does not change how it sends them. The
   address bar shows how many. You can allow them on a site that needs them.
 - **Pages learn little about your computer:** the same number of processors, screen and fonts for everybody, and canvas
   pictures that differ for each site. Research (Tor) also hides your time zone and language.
@@ -119,7 +120,7 @@ closes, except files you download.
 - Outside Tor, sites see the same IP address in every Cell. The DNS server you choose (Quad9 at first)
   sees the names you look up, and your network can still see the sites you connect to.
 - **YouTube plays up to 4K, but not everything plays:** no films with copy protection (Netflix, Prime Video), no HDR,
-  and no Dolby Atmos. VP9 and AV1, which YouTube uses above 1080p, need decoders from the Microsoft Store that most
+  and no Dolby Atmos (Dolby Digital plays where the maker of the computer has paid for it). VP9 and AV1, which YouTube uses above 1080p, need decoders from the Microsoft Store that most
   Windows 11 computers already have. On a slower computer, sites offer smaller sizes.
 - Servo is young: some sites look wrong or do not work, and live chats often do not connect.
 - Screen readers can read Aegis's own interface, but not the pages. Every text is English.

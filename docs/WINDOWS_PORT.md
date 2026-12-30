@@ -348,7 +348,8 @@ could sign somebody in; experiments of the engine are off, and never on in Banki
 
 ## Version 0.10.0: fewer gaps, more sites
 
-- **The places of blocked ads are hidden** by the rules of the same lists, except where you allow ads (D-054).
+- **The places of blocked ads are hidden** by the rules of the same lists, except where you allow ads (D-054), from the start of the page and as long as it is read (D-078).
+- **Ads in YouTube's films are taken out** of its answers before the player sees them (D-078).
 - **Pages have `crypto.subtle`,** which many sign-ins need. It runs in the page's sandbox.
 - **Questions float** over the page, and lists of a page open at their field.
 - **The zoom of each site is kept,** a picture of the page can be saved, and the address bar has a right-click menu.
@@ -388,7 +389,7 @@ Windows ones; the roadmap in Part 13 numbers them differently.
   the project has reviewed it.
 - **Some ads and trackers get through.** The lists are as old as the installed version until you ask for new ones, and miss trackers
   behind a name of the site itself. Some sites refuse to work
-  with a blocker, or need one of the blocked parts.
+  with a blocker, or need one of the blocked parts. YouTube can bring its ads back at any time by changing its answers (D-078).
 - **Trackers have other ways than cookies.** The sites of a window share connections, and a
   sign-in that the browser itself asked for goes along with requests from other sites. In Banking, open
   only the bank.
@@ -442,7 +443,9 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - While other windows cover Aegis, films sometimes lose about half of their pictures. Windows lets a covered window draw only
   at every fourth picture of the screen (D-067).
 - Surround sound was tested with six channels up to the place of each speaker, but this project has no computer with more
-  than two speakers. Dolby Digital was not tested at all: there was no file.
+  than two speakers. Dolby Digital works only where the maker of the computer brought the decoder
+  of Dolby. It was tested with sound that the test makes itself, not with a real film (D-078).
+- Pages load pictures about three screens in advance (D-078). Who does not scroll has loaded them for nothing.
 - Tabs have no mute button.
 - Icons drawn inside a page do not move, and blink when a script changes their shape (D-060).
 - Texts in blocks that can be scrolled are cut without "…" (D-061).

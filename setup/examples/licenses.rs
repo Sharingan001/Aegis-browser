@@ -199,7 +199,7 @@ mozjs_sys. ANGLE by the ANGLE Project Authors, which draws (libEGL.dll and libGL
 is in mozangle. Only these are changed:
 {changed}.
 
-The ad blocker uses the lists EasyList and EasyPrivacy by the EasyList authors
+The ad blocker uses the lists EasyList, EasyPrivacy and Adblock Warning Removal List by the EasyList authors
 (https://easylist.to/), unchanged, under the Creative Commons Attribution-ShareAlike 3.0
 Unported license: https://creativecommons.org/licenses/by-sa/3.0/
 

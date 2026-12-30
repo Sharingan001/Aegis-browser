@@ -138,7 +138,7 @@ Everything left of the speaker stays in the sandbox of the page, because the pie
 |---|---|---|
 | 1. Reader of pieces | Takes parts that end anywhere. Finds the settings of the decoder, and each picture with its time, length and whether it stands alone. Checks every size, and refuses instead of guessing | Unit tests with good, cut and wrong pieces |
 | 2. Second kind of source in `src/media.rs` | Gives them to the decoder. Waits when the next one is not there yet. After a jump it starts at the last picture that stands alone. The clock, the sound and the drawing stay as they are | A film in pieces plays, jumps, waits and changes its size |
-| 3. The web feature | `MediaSource`, `SourceBuffer`, `SourceBufferList`: open, append, remove, `buffered`, end. Says yes only to what Windows has a decoder for: H.264, AV1, AAC and Dolby Digital in MP4, VP9 in both | A page on this computer plays a film with it |
+| 3. The web feature | `MediaSource`, `SourceBuffer`, `SourceBufferList`: open, append, remove, `buffered`, end. Says yes only to what Windows has a decoder for: H.264, AV1, AAC and, with the decoder of the computer's maker, Dolby Digital in MP4, VP9 in both | A page on this computer plays a film with it |
 | 4. Limits | At most 150 MB for pictures and 12 MB for sound in each element. A full buffer is reported as the standard says, so that the page removes what is over | A page that never stops appending |
 | 5. Real sites | YouTube: play, jump, quality, full screen, the next video. Then Twitch and news sites | By hand |
 
