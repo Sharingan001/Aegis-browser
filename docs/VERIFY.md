@@ -59,6 +59,8 @@ version was removed (D-029).
 | `LoadStatus::HeadParsed` comes for the page in the tab when it has a body; a user script can be added and taken away between pages, and runs before the scripts of the page | `places_of_ads_are_hidden`, `ads_are_taken_out_of_films` (D-078) |
 | `scrollMargin` of an observer counts only for lists inside the page, `rootMargin` for the page itself | `pages_load_before_they_are_reached`; needs our changed `servo-script` (D-078) |
 | The decoder of Dolby from the store of Windows opens in the sandbox by its file | `dolby_sound_comes_out_of_the_right_speaker`, `films_in_pieces_play`, where it is installed (D-078) |
+| The body of a request ends in an error when the page process is gone, and nobody asks its channel again | `stopped_uploads_end`; needs our changed `servo-net` (D-079) |
+| Cookies and the list of HTTPS sites are on the disk a few seconds after a change | `cookies_outlive_a_crash`; needs our changed `servo-net` (D-079) |
 
 ## Read in the source, not tested
 
@@ -118,4 +120,5 @@ version was removed (D-029).
 | Many servers that speak only HTTP/1.1 | They get one connection for each request that runs, as before. Other browsers stop at six (D-076) | 7 |
 | A negative `duration` of a request in `performance` | Seen once, on irctc.co.in. No test page shows it (D-075) | 7 |
 | Ads on YouTube while signed in, and on YouTube Music | Looked at by hand without signing in, on 2026-12-30: all ads were gone from the answers (D-078) | 7 |
+| Whether Gmail still asks to sign in on every visit | Only its user can see that (D-079) | 7 |
 | A real film with Dolby Digital sound, and Dolby Atmos for Headphones in Windows | The tests make their own sound (D-078) | 7 |

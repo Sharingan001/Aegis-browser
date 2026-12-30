@@ -2304,3 +2304,50 @@ Our 73 patches have to be carried over then. That is a session of its own.
 **Tests:** `places_of_ads_are_hidden` (longer), `ads_are_taken_out_of_films`, `pages_load_before_they_are_reached`, `films_in_pieces_play` (asks for Dolby where it is there), and the unit tests `rules_with_words_become_steps`, `dolby_sound_comes_out_of_the_right_speaker`, `both_ways_to_color_agree`, `memory_of_pictures_is_used_again`.
 **By hand on YouTube, the same day:** going from film to film inside the page, YouTube sent the old version real ads in its answers (up to 11 places for one film). In the new one all of them were gone on each film, and the films played. Cards made to look like ads vanished from its lists, and the cards beside them stayed.
 **Not tested:** YouTube while signed in, and YouTube Music. Also not: a real film with Dolby sound, Dolby Atmos for Headphones, and the speed of a whole film in 4K.
+
+## D-079 - 2026-12-30 - A browser that ran in circles, sign-ins that were lost, and films that wait less
+
+**Asked by the owner:** Aegis stutters, most of all when films change; the network is slow; Gmail asks to sign in on every visit.
+
+### The cause of the stutter and the slow network
+
+Measured in the owner's running browser: two threads of the network used 98 % and 74 % of a processor core each, while only 0.8 MB came in per second. Both stood in `http_fetch`, waiting for something a page wanted to send.
+
+**Patch 74** (`vendor/servo-net/http_loader.rs`). Servo collects what a page sends before it sends it on. If the process of the page ended in between, Servo asked the closed channel again, without a pause, until the browser was closed. YouTube sends something whenever it is left, so
+each closed tab could cost one core, and one of the at most six threads that load pages. Now the request ends with an error. What has come so far is not sent, because a server would take it for all of it.
+The same patch ends a fetch that was cancelled before the answer began, which waited for ever without work.
+
+### Sign-ins
+
+**Patch 78** (`vendor/servo-net/cookie_storage.rs`, `resource_thread.rs`). Servo writes cookies only when it ends in good order. After a crash, a page that hangs at the end (Aegis then stops after ten seconds), or when Windows shuts down, the cookies of the last time came back. Sites that
+change theirs often, such as Google, then ask to sign in again. Now they are written three seconds after a change, to a new file that takes the place of the old one when it is complete. Not with "forget on close", because a crash would leave them on the disk.
+**That this is why Gmail asked is likely, not proven:** the owner's cookies were not looked at.
+
+### Network
+
+| Change | Why |
+|---|---|
+| **Patch 75** (`connector.rs`): small pieces are sent at once | A request could wait for the answer to the last one |
+| Patch 75: a connection with open requests is asked every 15 s whether it lives | After the computer slept, requests waited on a dead one |
+| `relay.rs`: the next address of a server is tried after 250 ms (RFC 8305) | One address that did not answer used up all 15 s |
+| **Patch 76** (`prefetch.rs`): `src` is not fetched in advance if there is a `srcset` or `<picture>` | The page mostly takes another file, and both were fetched |
+
+### Films
+
+**Patch 77** (`media_frame_renderer.rs`, `htmlmediaelement.rs`) and `src/media.rs`:
+- Showing a picture waits for the window and copies the picture. The script of the page now does not have to wait for that.
+- Up to 8 pictures are ready in advance in Full HD instead of 3; in 4K still 3, for the memory.
+- At a change of quality, the old picture stays until the new one is on the page, and no picture is shown twice.
+- `ASK_AGAIN` (D-078) went through all 10,000 elements of YouTube every two seconds. The lists have nothing to look for there, so it no longer does. What is hidden stays the same.
+
+### Looked at and left
+
+- **Some films on YouTube start only after 5 seconds, and a few not at all.** It comes and goes, and 0.22.0 did it as often. In 6 slow starts that were looked at, YouTube's own player asked for the film 4.7 to 6.3 s after the click, and before that nothing was on its way.
+  So neither the network nor the processor is at fault. YouTube is known to do that to people with ad blockers. That this is the reason here is likely, not proven: films with the blocker off started without it, but too few were tried.
+- Loading three screens in advance (D-078) was suspected of slowing down film changes. Five runs with a quarter of the distance were not better.
+- **At a film change, YouTube's script still stops the page for a moment**, 0.3 to 1 s in our test, before and after. A part of it is Servo's garbage collection. Doing that in small steps would corrupt memory in Servo 0.9.0 (its own note, issue 7621). Doing it more rarely brought nothing that we could measure.
+- A cache on the disk would help most after a restart. It leaves traces, and Servo's has faults (it drops the newest files). That is a decision of its own.
+- `preconnect`, and an order of importance for requests: later.
+
+**Tests:** `stopped_uploads_end` (fails with the old code), `cookies_outlive_a_crash`, `an_address_that_does_not_answer_holds_up_nothing`, `another_quality_shows_no_picture_twice`, `large_pictures_wait_in_smaller_numbers`, `pictures_are_fetched_once` (patch 76), `hides_what_the_lists_name` (longer).
+**No test of their own:** patch 75, the second part of patch 74, and that script does not wait for the window (patch 77).
