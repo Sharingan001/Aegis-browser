@@ -114,6 +114,12 @@ fn until<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// What the window said when it closed.
+fn end_of(result: &mpsc::Receiver<bool>) -> bool {
+    let end = result.recv_timeout(Duration::from_secs(20));
+    end.expect("the window closes")
+}
+
 impl Shown {
     fn find(caption: &str) -> Self {
         let caption = HSTRING::from(caption);
@@ -186,14 +192,29 @@ impl Shown {
         // The question keeps the window busy, so the click must not wait for it here.
         let window = self.0.0 as usize;
         let clicked = thread::spawn(move || Shown(HWND(window as *mut _)).click(id));
-        until("question", || {
-            // SAFETY: only looks for the question of this window and answers it.
+        until("question", || self.question());
+        self.answer(answer, clicked);
+    }
+
+    /// The question that is on screen.
+    fn question(&self) -> Option<HWND> {
+        // SAFETY: only asks.
+        unsafe { GetWindow(self.0, GW_ENABLEDPOPUP) }.ok()
+    }
+
+    /// Answers the question that `clicked` brought. Windows can lose such a click when another
+    /// window comes to the front, so it is repeated.
+    fn answer(&self, answer: MESSAGEBOX_RESULT, clicked: thread::JoinHandle<()>) {
+        until("end of the question", || {
+            // SAFETY: a message without data to a button of the question.
             unsafe {
-                let question = GetWindow(self.0, GW_ENABLEDPOPUP).ok()?;
-                let button = GetDlgItem(Some(question), answer.0).ok()?;
-                SendMessageW(button, BM_CLICK, None, None);
-                Some(())
+                if let Some(question) = self.question()
+                    && let Ok(button) = GetDlgItem(Some(question), answer.0)
+                {
+                    SendMessageW(button, BM_CLICK, None, None);
+                }
             }
+            clicked.is_finished().then_some(())
         });
         clicked.join().unwrap();
     }
@@ -312,10 +333,7 @@ fn nothing_changes_while_aegis_is_open() {
     assert!(place.holds("2"), "{}", shown.texts());
     assert!(shown.texts().contains("did not start"), "{}", shown.texts());
     shown.click(IDOK.0);
-    assert!(
-        !result.recv().unwrap(),
-        "a program that cannot start is told"
-    );
+    assert!(!end_of(&result), "a program that cannot start is told");
 
     // Or it is cancelled, and nothing changes, also when Aegis closes during the question.
     place.setup.packed = packed("3");
@@ -327,19 +345,12 @@ fn nothing_changes_while_aegis_is_open() {
     shown.click_and_answer(IDCANCEL.0, IDNO);
     let window = shown.0.0 as usize;
     let clicked = thread::spawn(move || Shown(HWND(window as *mut _)).click(IDCANCEL.0));
-    // SAFETY: only looks for the question of this window.
-    let question = || unsafe { GetWindow(shown.0, GW_ENABLEDPOPUP) }.ok();
-    let question = until("question", question);
+    until("question", || shown.question());
     drop(open);
     thread::sleep(Duration::from_secs(1));
     assert!(place.holds("2"), "nothing begins while the user is asked");
-    // SAFETY: answers the question.
-    unsafe {
-        let yes = GetDlgItem(Some(question), IDYES.0).unwrap();
-        SendMessageW(yes, BM_CLICK, None, None);
-    }
-    clicked.join().unwrap();
-    assert!(result.recv().unwrap());
+    shown.answer(IDYES, clicked);
+    assert!(end_of(&result));
     thread::sleep(Duration::from_millis(600));
     assert!(place.holds("2") && place.icons() == [true, true]);
 }
@@ -456,13 +467,15 @@ fn aegis_closes_only_when_the_user_agrees() {
     // The files of this test cannot start, so nothing took the list.
     assert!(closed.is_empty(), "it was used: {closed:?}");
     shown.click(IDOK.0);
-    result.recv().unwrap();
+    end_of(&result);
     assert!(!open.iter_mut().any(StandIn::runs));
 
     // Agreed in the browser: without a click. They are told why, and are listed.
     place.setup.packed = packed("3");
+    let start = Instant::now();
+    let in_time: Report = &|_| start.elapsed() < Duration::from_secs(60);
     let mut open = cells.clone().map(|cell| start_stand_in(&place, &cell));
-    place.setup.install(both(), GO_ON).unwrap();
+    place.setup.install(both(), in_time).unwrap();
     assert!(place.holds("3"));
     closed = place.setup.closed();
     closed.sort();
@@ -472,7 +485,7 @@ fn aegis_closes_only_when_the_user_agrees() {
 
     // What hangs without a window is ended.
     let mut hangs = start_stand_in(&place, "hangs");
-    place.setup.install(both(), GO_ON).unwrap();
+    place.setup.install(both(), in_time).unwrap();
     assert!(!hangs.runs() && place.holds("3"));
 
     assert!(stays.runs(), "another program");
@@ -532,7 +545,7 @@ fn the_wizard_installs_what_is_ticked() {
     // These files cannot be started.
     shown.tick(Choice::Launch);
     shown.click(IDOK.0);
-    assert!(result.recv().unwrap());
+    assert!(end_of(&result));
 }
 
 /// Whoever has an Aegis hears that it is replaced, also when Windows forgot its version.
@@ -572,7 +585,7 @@ fn nothing_happens_without_a_yes() {
     shown.click_and_answer(IDOK.0, IDNO);
     assert!(there() && shown.next() == "Remove");
     shown.click_and_answer(IDCANCEL.0, IDYES);
-    assert!(result.recv().unwrap() && there());
+    assert!(end_of(&result) && there());
 
     let (shown, result) = place.window(|setup| setup.uninstall_window());
     shown.wait_for("Remove");
@@ -580,7 +593,7 @@ fn nothing_happens_without_a_yes() {
     shown.click_and_answer(IDOK.0, IDYES);
     shown.wait_for("Finish");
     shown.click(IDOK.0);
-    assert!(result.recv().unwrap());
+    assert!(end_of(&result));
     assert!(!place.setup.data.exists() && !place.setup.program.exists());
     assert_eq!(place.icons(), [false, false]);
 }

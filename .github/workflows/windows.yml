@@ -66,17 +66,20 @@ jobs:
           cargo test --release --locked -p surfman --lib 2>&1 | Tee-Object log.txt
       # GitHub's machines have no graphics driver, so this also shows that Aegis does without (D-059).
       - name: Rules in the running engine
+        timeout-minutes: 20
         run: cargo test --release --locked --test live 2>&1 | Tee-Object log.txt
       - run: cargo clippy --release --locked --all-targets -- -D warnings 2>&1 | Tee-Object ../log.txt
         working-directory: setup
+      # Takes 20 seconds. It once waited until the whole job ended, and nothing said for what.
       - name: The installer and its window
+        timeout-minutes: 10
         run: cargo test --release --locked --bins 2>&1 | Tee-Object ../log.txt
         working-directory: setup
       # Shown on the run's page, which can be read without signing in.
       - name: What failed
         if: failure()
         run: |
-          $found = Select-String log.txt -Pattern '^error|error( [A-Z]+\d+)?:|FAILED|panicked|result:' -Context 1,4 | Select-Object -First 12 | Out-String -Width 400
+          $found = Select-String log.txt -Pattern '^error|error( [A-Z]+\d+)?:|FAILED|panicked|running for over|result:' -Context 1,4 | Select-Object -First 12 | Out-String -Width 400
           if ($found.Length -gt 3500) { $found = $found.Substring(0, 3500) }
           echo "::error::$($found -replace '%', '%25' -replace '\r?\n', '%0A')"
 

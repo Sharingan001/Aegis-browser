@@ -2220,6 +2220,9 @@ The repair is only in versions that Servo 0.9.0 and Arti 0.49 do not accept. It 
 
 `link_guard_follows_every_way_in` failed there once. While the engine still finishes with an address that was stopped, it ignores the next one, and nothing says when that is over. The test did not try again, as people do. On two slow processor cores it failed 7 of 8 times. Now it passes 8 of 8.
 
+In the next run on GitHub all tests of the browser passed, but those of the installer, which take 20 seconds, never ended. Which one hung is not known: 98 runs here on two slow cores did not show it. One possible cause is a click on a question, which Windows
+can lose when another window comes to the front. The tests now repeat such a click and wait 20 to 60 seconds at most, and the step on GitHub ends after ten minutes and names the test.
+
 **Tests:** `sites_do_not_reach_the_network`, `no_detour_leads_into_the_network` and `one_connection_carries_a_page` (`tests/live.rs`; the last sees 41 connections without patch 70), `names_do_not_move_into_the_network`, `flags_disguised_and_risky_files` and
 `no_modules_need_each_other_in_a_circle` (unit tests). Every page process of every live test asks Windows whether its protections are on.
 
