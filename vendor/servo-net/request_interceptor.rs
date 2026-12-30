@@ -6,9 +6,10 @@ use content_security_policy::Destination;
 use embedder_traits::{GenericEmbedderProxy, WebResourceRequest, WebResourceResponseMsg};
 use log::error;
 use net_traits::http_status::HttpStatus;
-use net_traits::request::{Request, RequestMode};
+use net_traits::request::{Origin, Request, RequestMode};
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{NetworkError, ResourceFetchTimingContainer};
+use servo_url::ServoUrl;
 
 use crate::embedder::NetToEmbedderMsg;
 use crate::http_loader::{is_redirect_status, location_url_for_response};
@@ -37,7 +38,13 @@ impl RequestInterceptor {
             url: request.current_url(),
             headers: request.headers.clone(),
             destination: request.destination,
-            referrer_url: request.referrer.to_url().cloned(),
+            // Aegis patch 69: which page asks, so that the browser can judge by it. Upstream says
+            // what the page lets others know, and its referrer policy can hide that. `None` for a
+            // page without an origin.
+            referrer_url: match &request.origin {
+                Origin::Origin(origin) => ServoUrl::parse(&origin.ascii_serialization()).ok(),
+                Origin::Client => None,
+            },
             is_for_main_frame,
             is_redirect: request.redirect_count > 0,
         };

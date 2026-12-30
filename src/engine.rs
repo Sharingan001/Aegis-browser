@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::mem;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -26,7 +27,7 @@ use servo::{
 };
 use url::Url;
 
-use crate::address::site_of;
+use crate::address::{site_of, sites_in};
 use crate::blocker;
 use crate::bookmarks;
 use crate::cell::{self, Cell as Compartment, Kind};
@@ -38,7 +39,7 @@ use crate::linkguard;
 use crate::links;
 use crate::preset::{Preset, Surface};
 use crate::profile::{Profile, stale_sites};
-use crate::relay::{self, Route};
+use crate::relay::{self, Exit, Place, Route};
 use crate::settings::Settings;
 use crate::system::now;
 use crate::update::{self, Update};
@@ -83,6 +84,9 @@ pub enum Event {
     HandedOff(Compartment, Outcome),
     /// Link Guard stopped a page, or found more signs on one that is open.
     Warning(Warning),
+    /// A site of the internet wanted to reach a host on this computer or in its network, and was
+    /// stopped. Its name is in [`Settings::near_allowed`] once the user allows it.
+    Near(WebView, String, String),
     /// A page wants to put a command on the clipboard. [`Engine::copy`] allows it.
     Command(WebView, String, Sign),
     /// Whether there is a newer release.
@@ -226,6 +230,8 @@ enum Finished {
     Arrived(Arrival),
     HandedOff(Compartment, String, Outcome),
     Network(relay::News),
+    /// Where the name of this host leads is known now, or cannot be found out.
+    Looked(String),
     /// Boxed, because it is much larger than the others.
     Answer(Box<net::Answer>),
     UpdateChecked(Result<Option<Update>, String>),
@@ -255,10 +261,26 @@ pub struct Config {
     /// Host names the engine resolves when it connects without the relay. Set by
     /// the tests only, to show that it never does.
     pub host_file: Option<PathBuf>,
+    /// An address of this computer that counts as the internet. Set by the tests only.
+    pub counts_as_internet: Option<IpAddr>,
+}
+
+/// A request that waits until it is known where the name of its host leads.
+struct Held {
+    host: String,
+    webview: Option<WebView>,
+    load: WebResourceLoad,
 }
 
 /// State the engine's callbacks need.
 struct Rules {
+    exit: Exit,
+    /// For answers that come from other threads.
+    sender: Sender<Finished>,
+    waker: Box<dyn EventLoopWaker>,
+    held: RefCell<Vec<Held>>,
+    /// Sites the user was asked about because they wanted to reach the network. Once is enough.
+    near_asked: RefCell<HashSet<String>>,
     cell: Compartment,
     preset: &'static Preset,
     profile: RefCell<Profile>,
@@ -853,8 +875,10 @@ impl Rules {
 impl ServoDelegate for Rules {
     fn load_web_resource(&self, load: WebResourceLoad) {
         self.diagnose(|d| d.request(None, load.request()));
-        if let Some(load) = self.permitted(load) {
-            self.wanted_part(None, load);
+        if let Some(load) = self.permitted(load)
+            && let Some(load) = self.wanted_part(None, load)
+        {
+            self.let_go(None, load);
         }
     }
 }
@@ -932,6 +956,106 @@ impl Rules {
                 .headers(headers)
                 .status_code(StatusCode::TEMPORARY_REDIRECT);
             load.intercept(response).finish();
+            return;
+        }
+        self.let_go(Some(webview), load);
+    }
+
+    /// The last rule: sites of the internet do not reach this computer or its network. Routers,
+    /// printers and programs trust whoever is that near. Until it is known where a name leads,
+    /// the request waits. The connection then uses the same answer, so this costs no time.
+    fn let_go(&self, webview: Option<WebView>, load: WebResourceLoad) {
+        let url = load.request().url.as_url();
+        let Some(host) = url.host_str().map(str::to_owned) else {
+            return;
+        };
+        if !matches!(url.scheme(), "http" | "https" | "ws" | "wss") {
+            return;
+        }
+        match self.exit.place(&host) {
+            Some(Place::Internet) => {}
+            Some(Place::Near) => self.judge_near(webview, load, &host),
+            None => {
+                let mut held = self.held.borrow_mut();
+                let asked = held.iter().any(|h| h.host == host);
+                held.push(Held {
+                    host: host.clone(),
+                    webview,
+                    load,
+                });
+                if asked {
+                    return;
+                }
+                let (sender, waker) = (self.sender.clone(), self.waker.clone_box());
+                self.exit.look(&host.clone(), move || {
+                    // Fails only while the browser is closing.
+                    let _ = sender.send(Finished::Looked(host));
+                    waker.wake();
+                });
+            }
+        }
+    }
+
+    /// Goes on with the requests that waited for this name.
+    fn looked_up(&self, host: &str) {
+        let held = self.held.take();
+        let (known, rest): (Vec<_>, _) = held.into_iter().partition(|h| h.host == host);
+        self.held.borrow_mut().extend(rest);
+        // Without an answer they go on too. The relay then opens no way into the network.
+        if self.exit.place(host) == Some(Place::Near) {
+            for held in known {
+                self.judge_near(held.webview, held.load, host);
+            }
+        }
+    }
+
+    /// Refuses a request into the network, unless it comes from there, the user goes there, or
+    /// the user allowed it.
+    fn judge_near(&self, webview: Option<WebView>, load: WebResourceLoad, host: &str) {
+        let request = load.request();
+        let page = request.referrer_url.as_ref().map(|r| r.as_url().clone());
+        let front = webview.as_ref().and_then(WebView::url);
+        let is_near = match page.as_ref().and_then(Url::host_str) {
+            Some(from) => self.exit.place(from) == Some(Place::Near),
+            // Such as the engine's page about an error, which looks for the icon of the site.
+            None => front.as_ref().and_then(Url::host_str) == Some(host),
+        };
+        // A link may lead there as in every browser, but a form could give orders.
+        let goes =
+            request.is_for_main_frame && matches!(request.method, Method::GET | Method::HEAD);
+        if is_near || goes {
+            return;
+        }
+        // A frame without an origin counts as the page it is in.
+        let site = page.or(front).as_ref().and_then(site_of);
+        let site = site.unwrap_or_default();
+        let allowed = self.profile.borrow().settings.near_allowed.contains(&site);
+        if allowed && !self.preset.uses_tor() {
+            return;
+        }
+        self.record_page("network-refused", &site, host);
+        let url = request.url.as_url().clone();
+        self.diagnose(|d| d.note_on(&url, "Refused by Aegis: it leads into your network"));
+        let is_page = request.is_for_main_frame;
+        let answer = WebResourceResponse::new(url);
+        if is_page {
+            // The engine then stays on the page it shows.
+            load.intercept(answer.status_code(StatusCode::NO_CONTENT))
+                .finish();
+        } else {
+            load.intercept(answer).cancel();
+        }
+        let Some(webview) = webview else { return };
+        if is_page {
+            let mut watches = self.watches.borrow_mut();
+            watches.entry(webview.id()).or_default().halted = true;
+        }
+        // Only names that the settings accept. Tor leads into no network, so nothing can be allowed.
+        if !self.preset.uses_tor()
+            && sites_in(&site) == Ok(vec![site.clone()])
+            && self.near_asked.borrow_mut().insert(site.clone())
+        {
+            self.push(Event::Near(webview, site, host.to_owned()));
         }
     }
 }
@@ -1163,9 +1287,9 @@ impl Engine {
             Route::Tor(tor.build().map_err(std::io::Error::other)?)
         } else {
             let resolver = config.profile.settings.dns_resolver.clone();
-            Route::EncryptedDns(resolver, config.dns_roots)
+            Route::EncryptedDns(resolver, config.dns_roots, config.counts_as_internet)
         };
-        let proxy = relay::start(route, move |news| {
+        let exit = relay::start(route, move |news| {
             let (waker, sender) = &told;
             if sender.send(Finished::Network(news)).is_ok()
                 && let Ok(waker) = waker.lock()
@@ -1175,7 +1299,7 @@ impl Engine {
         })?;
         let settings = &config.profile.settings;
         let https_only = preset.https_only() || settings.https_only;
-        let mut prefs = preferences(preset, settings, &proxy);
+        let mut prefs = preferences(preset, settings, &exit.pages);
         // Makes the pictures that pages read from a canvas differ in each window (D-055).
         prefs.dom_webgpu_wgpu_backend = cell::random_number().map_err(std::io::Error::other)?;
         let user_agent = prefs.user_agent.clone();
@@ -1228,7 +1352,13 @@ impl Engine {
             DRAWINGS.into(),
             Url::parse("about:aegis").expect("a constant"),
         )));
+        let proxy = exit.own.clone();
         let rules = Rules {
+            exit,
+            sender: sender.clone(),
+            waker: config.waker.clone_box(),
+            held: RefCell::default(),
+            near_asked: RefCell::default(),
             cell: config.cell,
             preset,
             profile: RefCell::new(config.profile),
@@ -1505,6 +1635,10 @@ impl Engine {
                 Finished::Answer(answer) => {
                     self.rules.diagnose(|d| d.answer(*answer));
                     Event::Changed
+                }
+                Finished::Looked(host) => {
+                    self.rules.looked_up(&host);
+                    continue;
                 }
                 Finished::Network(Ok(text)) => Event::Notice(text.into()),
                 Finished::Network(Err(text)) => {
@@ -2100,6 +2234,7 @@ impl Engine {
         self.rules.looks.take();
         self.rules.looking.take();
         self.rules.hiding.take();
+        self.rules.held.take();
         for progress in self.downloads.values() {
             progress.cancel();
         }

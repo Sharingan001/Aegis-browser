@@ -85,6 +85,7 @@ impl View<'_> {
             } => self.sign_in_panel(ui, request, user, password, signs),
             Panel::Dialog { origin, dialog } => self.dialog_panel(ui, origin, dialog),
             Panel::Permission { origin, request } => self.permission_panel(ui, origin, request),
+            Panel::Near { site, host, .. } => self.near_panel(ui, site, host),
             Panel::Select { .. } => {} // see `select_list`
         }
         *self.panel = Some(panel);
@@ -228,6 +229,14 @@ impl View<'_> {
                         s.cross_site_cookies.push(site.clone());
                     }
                 }));
+            }
+            if self.settings.near_allowed.contains(&site) {
+                let text =
+                    format!("Let {site} reach this computer and other devices in your network.");
+                if tick(ui, &mut true, text).changed() {
+                    let without = |s: &mut Settings| s.near_allowed.retain(|s| *s != site);
+                    actions.push(change(&self.settings, &without));
+                }
             }
         }
         ui.add_space(6.0);
@@ -811,6 +820,18 @@ impl View<'_> {
         };
         let accept = (cancel == "Cancel").then_some(("OK", Do::Accept));
         buttons(ui, actions, accept, cancel);
+    }
+
+    fn near_panel(&mut self, ui: &mut Ui, site: &str, host: &str) {
+        let actions = &mut *self.actions;
+        ui.heading(format!("{site} wants to reach your own network"));
+        ui.label(format!(
+            "It asked for {}, which is this computer or a device beside it, such as your router. Aegis stopped that.",
+            shorten(host, 80)
+        ));
+        ui.label("Few sites need this: those that work with a program or device you have. Allow it only if you know why.");
+        let allow = Some(("Allow this site and reload", Do::Accept));
+        buttons(ui, actions, allow, "Refuse");
     }
 
     fn permission_panel(&mut self, ui: &mut Ui, origin: &str, request: &PermissionRequest) {

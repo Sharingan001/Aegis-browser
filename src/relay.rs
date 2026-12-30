@@ -3,13 +3,14 @@
 //! every name up over encrypted DNS and connects, or passes the name to Tor.
 //! Encrypted pages stay so end to end: the relay sees host names, not what is
 //! sent. A relay has one route for its whole life. When that fails, the connection
-//! fails; there is no other way out.
+//! fails; there is no other way out. It also knows which names lead to this computer or its
+//! network, so that sites of the internet do not get there unasked.
 
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arti_client::{DataStream, IsolationToken, StreamPrefs, TorClient, TorClientConfig};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
@@ -22,17 +23,23 @@ use hyper_util::rt::{TokioExecutor, TokioTimer};
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Handle;
 use tokio::time::timeout;
 use tor_rtcompat::tokio::TokioRustlsRuntime;
 use url::{Host, Url};
 
-use crate::address::site_of;
+use crate::address::{private_v4, private_v6, site_of};
 
 /// Quad9, written as a number: looking up the DNS server's own name would need
 /// the unencrypted DNS this replaces.
 pub const DEFAULT_RESOLVER: &str = "https://9.9.9.9/dns-query";
 const A: u16 = 1;
 const AAAA: u16 = 28;
+/// How many seconds an answer is kept, whatever it says itself.
+const KEPT: (u64, u64) = (60, 600);
+/// A page can make up any number of names.
+const MAX_ANSWERS: usize = 2_000;
+const MAX_PLACES: usize = 50_000;
 
 /// The certificate authorities Mozilla trusts. Windows' own check is not used,
 /// because it asks for revocation lists by name over unencrypted DNS.
@@ -55,13 +62,56 @@ pub fn resolver(address: &str) -> io::Result<Url> {
 /// Which way a window's connections go.
 #[expect(clippy::large_enum_variant, reason = "a window has one")]
 pub enum Route {
-    /// The DNS server's address, and who may vouch for it.
-    EncryptedDns(String, RootCertStore),
+    /// The DNS server's address, and who may vouch for it. The tests name an address of this
+    /// computer that counts as the internet.
+    EncryptedDns(String, RootCertStore, Option<IpAddr>),
     Tor(TorClientConfig),
 }
 
 /// News for the user: progress, or what went wrong.
 pub type News = Result<&'static str, String>;
+
+/// Where a name or address leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Internet,
+    /// This computer, or the network it is in.
+    Near,
+}
+
+/// The way out of a window.
+pub struct Exit {
+    /// The proxy for pages, password included.
+    pub pages: String,
+    /// The proxy for what the user asked Aegis for, such as a download. It may lead anywhere.
+    pub own: String,
+    relay: Arc<Relay>,
+    runtime: Handle,
+}
+
+impl Exit {
+    /// Where a host leads. `None` if it is a name nobody has looked up, or that does not exist.
+    pub fn place(&self, host: &str) -> Option<Place> {
+        self.relay.place(host)
+    }
+
+    /// Looks a name up, then calls `then`. The answer is kept, so this costs a page no time.
+    pub fn look(&self, host: &str, then: impl FnOnce() + Send + 'static) {
+        let (relay, name) = (self.relay.clone(), plain(host));
+        self.runtime.spawn(async move {
+            if let Way::Dns(dns) = &relay.way {
+                let _ = dns.find(&name).await;
+            }
+            then();
+        });
+    }
+}
+
+/// A host as the relay remembers it.
+fn plain(host: &str) -> String {
+    let host = host.trim_matches(['[', ']']).trim_end_matches('.');
+    host.to_ascii_lowercase()
+}
 
 trait Connection: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Connection for T {}
@@ -74,15 +124,24 @@ enum Way {
 
 struct Relay {
     way: Way,
-    /// What a client must present. Other programs could otherwise browse with it.
-    authorization: String,
+    /// What a client must present: pages, and Aegis itself. Other programs could otherwise
+    /// browse with it.
+    logins: [String; 2],
     tell: Box<dyn Fn(News) + Send + Sync>,
 }
 
 struct Dns {
     resolver: Url,
     client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    counts_as_internet: Option<IpAddr>,
+    answers: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Answer>>>>,
+    /// Unlike the answers, these are kept as long as the window is open.
+    places: Mutex<HashMap<String, Place>>,
 }
+
+/// What a name led to, and until when that is good. Nothing at first.
+#[derive(Default)]
+struct Answer(Option<(Instant, Result<Vec<IpAddr>, io::ErrorKind>)>);
 
 struct Tor {
     client: Arc<TorClient<TokioRustlsRuntime>>,
@@ -90,30 +149,43 @@ struct Tor {
     sites: Mutex<HashMap<String, IsolationToken>>,
 }
 
-/// Starts the relay and returns its address, password included. The Tor route
-/// needs a default `rustls` provider.
-pub fn start(route: Route, tell: impl Fn(News) + Send + Sync + 'static) -> io::Result<String> {
+/// Starts the relay. The Tor route needs a default `rustls` provider.
+pub fn start(route: Route, tell: impl Fn(News) + Send + Sync + 'static) -> io::Result<Exit> {
     // Tor needs more than one thread: it blocks one while it writes to disk.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
     let way = match route {
-        Route::EncryptedDns(resolver, roots) => Way::Dns(Dns::new(&resolver, roots)?),
+        Route::EncryptedDns(resolver, roots, internet) => {
+            Way::Dns(Dns::new(&resolver, roots, internet)?)
+        }
         Route::Tor(config) => Way::Tor(Tor::new(config, runtime.handle().clone())?),
     };
-    let mut secret = [0; 32];
-    aws_lc_rs::rand::fill(&mut secret).map_err(|_| io::Error::other("no random numbers"))?;
-    let password: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+    let login = |name: &str| {
+        let mut secret = [0; 32];
+        aws_lc_rs::rand::fill(&mut secret).map_err(|_| io::Error::other("no random numbers"))?;
+        let password: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+        Ok::<_, io::Error>(format!("{name}:{password}"))
+    };
+    let logins = [login("aegis")?, login("own")?];
     let relay = Arc::new(Relay {
         way,
-        authorization: BASE64_STANDARD.encode(format!("aegis:{password}")),
+        logins: logins.each_ref().map(|l| BASE64_STANDARD.encode(l)),
         tell: Box::new(tell),
     });
+    let handle = runtime.handle().clone();
 
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
+    let [pages, own] = logins.map(|login| format!("http://{login}@127.0.0.1:{port}"));
+    let exit = Exit {
+        pages,
+        own,
+        relay: relay.clone(),
+        runtime: handle,
+    };
     std::thread::Builder::new()
         .name("aegis-relay".into())
         .spawn(move || {
@@ -132,11 +204,11 @@ pub fn start(route: Route, tell: impl Fn(News) + Send + Sync + 'static) -> io::R
                 }
             })
         })?;
-    Ok(format!("http://aegis:{password}@127.0.0.1:{port}"))
+    Ok(exit)
 }
 
 impl Dns {
-    fn new(resolver: &str, roots: RootCertStore) -> io::Result<Self> {
+    fn new(resolver: &str, roots: RootCertStore, internet: Option<IpAddr>) -> io::Result<Self> {
         let resolver = self::resolver(resolver)?;
         let tls = ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
@@ -160,41 +232,103 @@ impl Dns {
                 .http2_keep_alive_interval(Duration::from_secs(2))
                 .http2_keep_alive_timeout(Duration::from_secs(2))
                 .build(connector),
+            counts_as_internet: internet,
+            answers: Mutex::default(),
+            places: Mutex::default(),
         })
     }
 
-    // shortcut: no cache, so each new connection asks again; add one that honors
-    // the answers' lifetimes if pages feel slow.
-    async fn resolve(&self, host: &str) -> io::Result<Vec<IpAddr>> {
-        if let Ok(ip) = host.trim_matches(['[', ']']).parse() {
-            return Ok(vec![ip]);
-        }
-        let name = host.trim_end_matches('.').to_ascii_lowercase();
-        match name.rsplit('.').next() {
-            Some("localhost") => {
-                return Ok(vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]);
+    fn place_of(&self, ip: IpAddr) -> Place {
+        let near = match ip {
+            _ if self.counts_as_internet == Some(ip) => false,
+            IpAddr::V4(ip) => private_v4(ip),
+            IpAddr::V6(ip) => private_v6(ip),
+        };
+        if near { Place::Near } else { Place::Internet }
+    }
+
+    /// The addresses of a name, from memory while the last answer is good.
+    async fn find(&self, name: &str) -> io::Result<Vec<IpAddr>> {
+        let answer = {
+            let mut answers = self.answers.lock().expect("no holder can panic");
+            if answers.len() >= MAX_ANSWERS {
+                answers.retain(|_, answer| Arc::strong_count(answer) > 1);
             }
-            // The DNS server must not learn which onion service was wanted.
-            Some("onion") => return Ok(Vec::new()),
-            _ => {}
+            answers.entry(name.to_owned()).or_default().clone()
+        };
+        // Whoever wants the same name meanwhile waits here, and gets this answer too.
+        let mut answer = answer.lock().await;
+        if let Some((until, found)) = &answer.0
+            && Instant::now() < *until
+        {
+            return found.clone().map_err(io::Error::from);
         }
-        let (v4, v6) = tokio::join!(self.ask(&name, A), self.ask(&name, AAAA));
-        let mut addresses = Vec::new();
+        let (found, seconds) = match self.resolve(name).await {
+            Ok((found, seconds)) => (self.sort(name, found), seconds),
+            Err(e) => (Err(e.kind()), 2),
+        };
+        // A name that does not exist can soon do so.
+        let seconds = if matches!(&found, Ok(a) if a.is_empty()) {
+            10
+        } else {
+            seconds
+        };
+        answer.0 = Some((Instant::now() + Duration::from_secs(seconds), found.clone()));
+        found.map_err(io::Error::from)
+    }
+
+    /// Notes where a name leads, and returns the addresses to use.
+    fn sort(&self, name: &str, found: Vec<IpAddr>) -> Result<Vec<IpAddr>, io::ErrorKind> {
+        let (internet, near): (Vec<_>, Vec<_>) = found
+            .into_iter()
+            // What DNS servers answer for names that they block.
+            .filter(|ip| !ip.is_unspecified())
+            .partition(|ip| self.place_of(*ip) == Place::Internet);
+        let mut places = self.places.lock().expect("no holder can panic");
+        let before = places.get(name).copied();
+        let (place, found) = match (internet.is_empty(), near.is_empty()) {
+            (true, true) => return Ok(Vec::new()),
+            // Otherwise a site could let its own name lead to the router, and read what it says
+            // as if it were its own page (DNS rebinding).
+            (true, false) if before == Some(Place::Internet) => {
+                return Err(io::ErrorKind::PermissionDenied);
+            }
+            (true, false) => (Place::Near, near),
+            // Of both kinds only these, for the same reason.
+            (false, _) => (Place::Internet, internet),
+        };
+        // Names that are not noted never lead into the network, see `Relay::connect`.
+        if before.is_some() || places.len() < MAX_PLACES {
+            places.insert(name.to_owned(), place);
+        }
+        Ok(found)
+    }
+
+    /// Asks for a name. Also returns for how many seconds the answer is good.
+    async fn resolve(&self, name: &str) -> io::Result<(Vec<IpAddr>, u64)> {
+        // The DNS server must not learn which onion service was wanted.
+        if name.ends_with(".onion") || name == "onion" {
+            return Ok((Vec::new(), KEPT.1));
+        }
+        let (v4, v6) = tokio::join!(self.ask(name, A), self.ask(name, AAAA));
+        let (mut addresses, mut good) = (Vec::new(), KEPT.1);
         let mut failure = None;
         for answer in [v4, v6] {
             match answer {
-                Ok(found) => addresses.extend(found),
+                Ok((found, seconds)) => {
+                    addresses.extend(found);
+                    good = good.min(seconds.into()).max(KEPT.0);
+                }
                 Err(e) => failure = Some(e),
             }
         }
         match failure {
-            _ if !addresses.is_empty() => Ok(addresses),
-            Some(e) => Err(e),
-            None => Ok(addresses),
+            Some(e) if addresses.is_empty() => Err(e),
+            _ => Ok((addresses, good)),
         }
     }
 
-    async fn ask(&self, name: &str, kind: u16) -> io::Result<Vec<IpAddr>> {
+    async fn ask(&self, name: &str, kind: u16) -> io::Result<(Vec<IpAddr>, u32)> {
         let question = question(name, kind).ok_or(io::ErrorKind::InvalidInput)?;
         let once = || async {
             let request = Request::builder()
@@ -229,7 +363,7 @@ impl Dns {
 async fn serve(relay: Arc<Relay>, mut client: TcpStream) {
     let answer = match timeout(Duration::from_secs(10), read_head(&mut client)).await {
         Ok(Ok(head)) => match relay.target(&head) {
-            Ok((host, port)) => match relay.connect(&host, port).await {
+            Ok((host, port, own)) => match relay.connect(&host, port, own).await {
                 Ok(mut server) => {
                     let ok = b"HTTP/1.1 200 OK\r\n\r\n";
                     if client.write_all(ok).await.is_ok() {
@@ -262,39 +396,76 @@ async fn read_head(stream: &mut TcpStream) -> io::Result<String> {
 }
 
 impl Relay {
-    /// Where a request wants to go, if it is a tunnel request with the password.
-    fn target(&self, head: &str) -> Result<(String, u16), &'static str> {
+    fn place(&self, host: &str) -> Option<Place> {
+        let name = plain(host);
+        let Way::Dns(dns) = &self.way else {
+            // Tor finds the addresses of names far away, and never leads back.
+            return Some(match name.parse() {
+                Ok(IpAddr::V4(ip)) if private_v4(ip) => Place::Near,
+                Ok(IpAddr::V6(ip)) if private_v6(ip) => Place::Near,
+                Err(_) if is_localhost(&name) => Place::Near,
+                _ => Place::Internet,
+            });
+        };
+        if let Ok(ip) = name.parse() {
+            return Some(dns.place_of(ip));
+        }
+        if is_localhost(&name) {
+            return Some(Place::Near);
+        }
+        let places = dns.places.lock().expect("no holder can panic");
+        places.get(&name).copied()
+    }
+
+    /// Where a request wants to go, if it is a tunnel request with a password, and whether it
+    /// is one of Aegis itself.
+    fn target(&self, head: &str) -> Result<(String, u16, bool), &'static str> {
         let mut lines = head.split("\r\n");
         let first = lines.next().unwrap_or_default();
-        let allowed = lines
+        let given = lines
             .filter_map(|l| l.split_once(':'))
-            .any(|(name, value)| {
-                name.eq_ignore_ascii_case("proxy-authorization")
-                    && value.trim().strip_prefix("Basic ").is_some_and(|given| {
-                        aws_lc_rs::constant_time::verify_slices_are_equal(
-                            given.as_bytes(),
-                            self.authorization.as_bytes(),
-                        )
-                        .is_ok()
-                    })
-            });
-        if !allowed {
+            .find(|(name, _)| name.eq_ignore_ascii_case("proxy-authorization"))
+            .and_then(|(_, value)| value.trim().strip_prefix("Basic "))
+            .unwrap_or_default();
+        let [pages, own] = self.logins.each_ref().map(|login| {
+            aws_lc_rs::constant_time::verify_slices_are_equal(given.as_bytes(), login.as_bytes())
+                .is_ok()
+        });
+        if !pages && !own {
             return Err("407 Proxy Authentication Required");
         }
         first
             .strip_prefix("CONNECT ")
             .and_then(|rest| rest.strip_suffix(" HTTP/1.1"))
             .and_then(|target| target.rsplit_once(':'))
-            .and_then(|(host, port)| Some((host.to_owned(), port.parse().ok()?)))
+            .and_then(|(host, port)| Some((host.to_owned(), port.parse().ok()?, own)))
             .ok_or("400 Bad Request")
     }
 
-    async fn connect(&self, host: &str, port: u16) -> io::Result<Box<dyn Connection>> {
+    async fn connect(&self, host: &str, port: u16, own: bool) -> io::Result<Box<dyn Connection>> {
         match &self.way {
             Way::Dns(dns) => {
-                let found = dns.resolve(host).await.inspect_err(|_| {
-                    (self.tell)(Err("The encrypted DNS server did not answer, so the page could not load. Aegis does not use unencrypted DNS instead.".into()));
+                let name = plain(host);
+                let before = self.place(&name);
+                let found = match name.parse() {
+                    Ok(ip) => Ok(vec![ip]),
+                    Err(_) if is_localhost(&name) => {
+                        Ok(vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()])
+                    }
+                    Err(_) => dns.find(&name).await,
+                };
+                let found = found.inspect_err(|e| {
+                    (self.tell)(Err(if e.kind() == io::ErrorKind::PermissionDenied {
+                        format!("{name} led to the internet before, and now to your own network. Aegis did not connect.")
+                    } else {
+                        "The encrypted DNS server did not answer, so the page could not load. Aegis does not use unencrypted DNS instead.".into()
+                    }));
                 })?;
+                // Before a page may go anywhere, the engine asks where that leads, and refuses.
+                // What it did not ask about must not lead into the network.
+                if !own && before.is_none() && self.place(&name) != Some(Place::Internet) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
                 let addresses: Vec<SocketAddr> =
                     found.into_iter().map(|ip| (ip, port).into()).collect();
                 let stream = TcpStream::connect(&addresses[..]);
@@ -369,6 +540,11 @@ impl Tor {
         )
     }
 }
+
+fn is_localhost(name: &str) -> bool {
+    name == "localhost" || name.ends_with(".localhost")
+}
+
 /// A DNS query (RFC 1035). `None` when `name` cannot be a host name.
 fn question(name: &str, kind: u16) -> Option<Vec<u8>> {
     // Number 0, "recursion desired", one question.
@@ -386,9 +562,9 @@ fn question(name: &str, kind: u16) -> Option<Vec<u8>> {
     (name.len() <= 253).then_some(message)
 }
 
-/// The addresses in a DNS answer: none if the name does not exist, `None` if the
-/// answer is damaged or reports a failure.
-fn addresses(message: &[u8], kind: u16) -> Option<Vec<IpAddr>> {
+/// The addresses in a DNS answer, and for how many seconds they are good: no address if the
+/// name does not exist, `None` if the answer is damaged or reports a failure.
+fn addresses(message: &[u8], kind: u16) -> Option<(Vec<IpAddr>, u32)> {
     let number = |at: usize| {
         Some(u16::from_be_bytes(
             message.get(at..at + 2)?.try_into().ok()?,
@@ -410,10 +586,11 @@ fn addresses(message: &[u8], kind: u16) -> Option<Vec<IpAddr>> {
     for _ in 0..number(4)? {
         at = after_name(at)? + 4;
     }
-    let mut found = Vec::new();
+    let (mut found, mut good) = (Vec::new(), u32::MAX);
     for _ in 0..number(6)? {
         at = after_name(at)?;
         let (this, length) = (number(at)?, usize::from(number(at + 8)?));
+        good = good.min(u32::from(number(at + 4)?) << 16 | u32::from(number(at + 6)?));
         let data = message.get(at + 10..at + 10 + length)?;
         if this == kind {
             found.push(match kind {
@@ -423,7 +600,7 @@ fn addresses(message: &[u8], kind: u16) -> Option<Vec<IpAddr>> {
         }
         at += 10 + length;
     }
-    Some(found)
+    Some((found, good))
 }
 
 #[cfg(test)]
@@ -452,7 +629,8 @@ mod tests {
             answer.extend(b"\xc0\x0c\0\x01\0\x01\0\0\0\x3c\0\x04\x5d\xb8\xd8");
             answer.push(last);
         }
-        let found = addresses(&answer, A).unwrap();
+        let (found, good) = addresses(&answer, A).unwrap();
+        assert_eq!(good, 60);
         assert_eq!(
             found,
             [
@@ -480,7 +658,7 @@ mod tests {
         // No such name: a proper answer without addresses.
         let mut missing = question("a.test", A).unwrap();
         (missing[2], missing[3]) = (0x81, 3);
-        assert_eq!(addresses(&missing, A), Some(Vec::new()));
+        assert_eq!(addresses(&missing, A), Some((Vec::new(), u32::MAX)));
     }
 
     #[test]
@@ -488,12 +666,10 @@ mod tests {
         use std::io::{Read, Write};
         let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let target = site.local_addr().unwrap();
-        let address = start(
-            Route::EncryptedDns(DEFAULT_RESOLVER.into(), public_roots()),
-            |_| {},
-        )
-        .unwrap();
-        let (login, place) = address["http://".len()..].split_once('@').unwrap();
+        let route = Route::EncryptedDns(DEFAULT_RESOLVER.into(), public_roots(), None);
+        let exit = start(route, |_| {}).unwrap();
+        let (login, place) = exit.pages["http://".len()..].split_once('@').unwrap();
+        let (own, _) = exit.own["http://".len()..].split_once('@').unwrap();
         let ask = |first: &str, login: &str| {
             let mut stream = std::net::TcpStream::connect(place).unwrap();
             let login = BASE64_STANDARD.encode(login);
@@ -508,10 +684,49 @@ mod tests {
         };
         let tunnel = format!("CONNECT {target} HTTP/1.1");
         assert_eq!(ask(&tunnel, login), "200");
+        assert_eq!(ask(&tunnel, own), "200");
         assert_eq!(ask(&tunnel, "aegis:guess"), "407");
         assert_eq!(ask(&tunnel, ""), "407");
         assert_eq!(ask(&format!("GET http://{target}/ HTTP/1.1"), login), "400");
         assert_eq!(ask("CONNECT abc.onion:80 HTTP/1.1", login), "502");
+    }
+
+    #[test]
+    fn names_do_not_move_into_the_network() {
+        let dns = Dns::new(DEFAULT_RESOLVER, public_roots(), None).unwrap();
+        let sort = |name: &str, found: &[&str]| {
+            let found = found.iter().map(|ip| ip.parse().unwrap()).collect();
+            let found = dns.sort(name, found)?;
+            Ok::<Vec<String>, io::ErrorKind>(found.iter().map(ToString::to_string).collect())
+        };
+        let place = |name: &str| dns.places.lock().unwrap().get(name).copied();
+        assert_eq!(sort("a.test", &["93.184.216.1"]).unwrap(), ["93.184.216.1"]);
+        assert_eq!(place("a.test"), Some(Place::Internet));
+        let refused = Err(io::ErrorKind::PermissionDenied);
+        for near in [
+            "192.168.1.1",
+            "127.0.0.1",
+            "10.0.0.7",
+            "::1",
+            "fd00::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert_eq!(sort("a.test", &[near]), refused, "{near}");
+        }
+        // Of both kinds only the internet, in any order.
+        for both in [["10.0.0.7", "93.184.216.1"], ["93.184.216.1", "10.0.0.7"]] {
+            assert_eq!(sort("b.test", &both).unwrap(), ["93.184.216.1"]);
+        }
+        assert_eq!(place("b.test"), Some(Place::Internet));
+        // A device with a name of its own. When the name moves out, it is a site like any other.
+        assert_eq!(sort("nas.test", &["192.168.1.5"]).unwrap(), ["192.168.1.5"]);
+        assert_eq!(place("nas.test"), Some(Place::Near));
+        sort("nas.test", &["93.184.216.1"]).unwrap();
+        assert_eq!(place("nas.test"), Some(Place::Internet));
+        assert_eq!(sort("nas.test", &["192.168.1.5"]), refused);
+        // DNS servers answer this for names that they block.
+        assert_eq!(sort("ads.test", &["0.0.0.0", "::"]), Ok(Vec::new()));
+        assert_eq!(place("ads.test"), None);
     }
 
     #[test]
@@ -541,7 +756,11 @@ mod tests {
             "",
         ] {
             assert!(
-                start(Route::EncryptedDns(bad.into(), public_roots()), |_| {}).is_err(),
+                start(
+                    Route::EncryptedDns(bad.into(), public_roots(), None),
+                    |_| {}
+                )
+                .is_err(),
                 "{bad}"
             );
         }

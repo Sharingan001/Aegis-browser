@@ -91,6 +91,10 @@ const SCENARIOS: &[Scenario] = &[
     ("session_sweeper", session_sweeper),
     ("other_sites_get_no_cookies", other_sites_get_no_cookies),
     (
+        "sites_do_not_reach_the_network",
+        sites_do_not_reach_the_network,
+    ),
+    (
         "links_from_other_sites_carry_fewer_cookies",
         links_from_other_sites_carry_fewer_cookies,
     ),
@@ -434,7 +438,11 @@ fn read_request(stream: &mut impl Read) -> String {
 
 impl Server {
     fn start(answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Self {
-        Self::listen(move |mut stream: TcpStream, seen| {
+        Self::start_at("127.0.0.1", answer)
+    }
+
+    fn start_at(address: &str, answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Self {
+        Self::listen_at(address, move |mut stream: TcpStream, seen| {
             let request = read_request(&mut stream);
             let path = request.split(' ').nth(1).unwrap_or("").to_owned();
             seen.lock().unwrap().push(request);
@@ -469,13 +477,20 @@ impl Server {
     }
 
     fn listen(serve: impl Fn(TcpStream, &Mutex<Vec<String>>) + Send + Sync + 'static) -> Self {
+        Self::listen_at("127.0.0.1", serve)
+    }
+
+    fn listen_at(
+        address: &str,
+        serve: impl Fn(TcpStream, &Mutex<Vec<String>>) + Send + Sync + 'static,
+    ) -> Self {
         // Browsers refuse some ports that Windows hands out ("bad port" in the Fetch standard).
         const REFUSED: [u16; 19] = [
             1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667,
             6668, 6669, 6679, 6697, 10080,
         ];
         let (listener, port) = loop {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let listener = TcpListener::bind((address, 0)).unwrap();
             let port = listener.local_addr().unwrap().port();
             if !REFUSED.contains(&port) {
                 break (listener, port);
@@ -512,6 +527,8 @@ impl Server {
 
 /// Names that the lists of the ad blocker hold. Here they lead to this computer.
 const TRACKERS: [&str; 2] = ["static.hotjar.com", "bat.bing.com"];
+/// It counts as the internet in the tests. The names ending in `.far.test` lead there.
+const INTERNET: &str = "127.0.0.2";
 
 struct Dns {
     url: String,
@@ -595,7 +612,8 @@ async fn answer_dns(
         message[3] = 3; // no such name
     } else if wants_ipv4 {
         message[7] = 1;
-        message.extend(b"\xc0\x0c\0\x01\0\x01\0\0\0\x3c\0\x04\x7f\0\0\x01");
+        message.extend(b"\xc0\x0c\0\x01\0\x01\0\0\0\x3c\0\x04\x7f\0\0");
+        message.push(if name.ends_with(".far.test") { 2 } else { 1 });
     }
     asked.lock().unwrap().push(name);
     let mut response = http::Response::new(Full::from(message));
@@ -633,6 +651,8 @@ struct Browser {
     outcomes: Vec<Outcome>,
     warnings: Vec<Warning>,
     commands: Vec<String>,
+    /// Sites that wanted to reach the network, and where.
+    near: Vec<(String, String)>,
     opened: Vec<WebView>,
     updates: Vec<Result<Option<Update>, String>>,
     installers: Vec<Result<PathBuf, String>>,
@@ -685,6 +705,7 @@ impl Browser {
             waker: Box::new(Waker(sender)),
             context: context.clone(),
             host_file: Some(host_file),
+            counts_as_internet: Some(INTERNET.parse().unwrap()),
         })
         .unwrap();
         let tab = engine.open(Url::parse("about:blank").unwrap(), 1.0);
@@ -704,6 +725,7 @@ impl Browser {
             outcomes: Vec::new(),
             warnings: Vec::new(),
             commands: Vec::new(),
+            near: Vec::new(),
             opened: Vec::new(),
             updates: Vec::new(),
             installers: Vec::new(),
@@ -739,6 +761,7 @@ impl Browser {
                 Event::HandedOff(_, outcome) => self.outcomes.push(outcome),
                 Event::Warning(warning) => self.warnings.push(warning),
                 Event::Command(_, text, _) => self.commands.push(text),
+                Event::Near(_, site, host) => self.near.push((site, host)),
                 Event::Opened(webview) => self.opened.push(webview),
                 Event::UpdateChecked(result) => self.updates.push(result),
                 Event::UpdateReady(result) => self.installers.push(result),
@@ -5592,6 +5615,114 @@ fn link_guard_follows_every_way_in(dir: &Path) {
     assert_eq!(b.js("document.title"), text("start"));
     assert!(!server.requests().iter().any(|r| r.contains("/end")));
     assert!(there.asked_for("/lie").is_none());
+}
+
+/// Every way from a site of the internet to this computer or its network. The user is asked once.
+fn sites_do_not_reach_the_network(dir: &Path) {
+    let near = Server::start(|path| {
+        page(
+            "Access-Control-Allow-Origin: *\r\n",
+            &format!("<title>near {path}</title>"),
+        )
+    });
+    let port = near.port;
+    let far = Server::start_at(INTERNET, move |path| {
+        match path {
+        "/go" => format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/redirect\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),
+        "/worker.js" => b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nConnection: close\r\n\r\nonmessage = e => fetch(e.data).then(() => postMessage('reached'), () => postMessage('refused'))".to_vec(),
+        "/guest" => page("", &format!("<meta name=referrer content=no-referrer><script>
+            fetch('http://127.0.0.1:{port}/guest', {{mode: 'no-cors'}}).catch(() => 0).then(() => fetch('/told'));
+            </script>")),
+        // The page hides who it is as well as a page can.
+        _ => page("Access-Control-Allow-Origin: *\r\n", "<title>far</title><meta name=referrer content=no-referrer><script>
+            const image = url => new Promise(done => { const i = new Image(); i.onload = i.onerror = () => done(); i.src = url; });
+            const frame = (url, more) => new Promise(done => { const f = document.createElement('iframe'); Object.assign(f, more); if (url) f.src = url; f.onload = () => done(); document.documentElement.append(f); setTimeout(done, 3000); });
+            const work = url => new Promise(done => { const w = new Worker('/worker.js'); w.onmessage = e => done(e.data); w.postMessage(url); });
+            const socket = url => new Promise(done => { const s = new WebSocket(url); s.onopen = s.onerror = s.onclose = () => done(); });
+            </script><form method=post><input name=order value=restart></form>"),
+    }
+    });
+    let mut b = Browser::start("standard", dir);
+    let site = far.url("site.far.test", "/");
+    let visit = |b: &mut Browser| {
+        b.engine.navigate(&b.tab, site.clone());
+        b.wait_title("far");
+        b.wait("the page to be idle", |b| !b.engine.is_loading(&b.tab));
+    };
+    let tries = |b: &mut Browser| {
+        let script = "window.done = 0; (async () => {
+            for (const host of ['127.0.0.1', 'nas.test', 'localhost', '[::ffff:7f00:1]', '2130706433']) {
+                await fetch(`http://${host}:PORT/fetch`).catch(() => 0);
+                await fetch(`http://${host}:PORT/order`, {method: 'POST', mode: 'no-cors', body: 'x'}).catch(() => 0);
+            }
+            await fetch('/go').catch(() => 0);
+            await image('http://nas.test:PORT/image');
+            await frame('http://127.0.0.1:PORT/frame');
+            await frame('', {sandbox: 'allow-scripts', srcdoc: `<script>fetch('http://127.0.0.1:PORT/hidden', {mode: 'no-cors'})</` + `script>`});
+            await work('http://127.0.0.1:PORT/worker');
+            await socket('ws://127.0.0.1:PORT/socket');
+            window.done = 1;
+        })(); 0";
+        b.js(&script.replace("PORT", &port.to_string()));
+        b.wait("all tries", |b| b.js("window.done") == JSValue::Number(1.0));
+        b.settle();
+    };
+    visit(&mut b);
+    tries(&mut b);
+    assert_eq!(near.requests(), [] as [&str; 0]);
+    let asked = [("far.test".to_owned(), "127.0.0.1".to_owned())];
+    assert_eq!(b.near, asked, "asked once");
+    let refused = "network-refused far.test 127.0.0.1".to_owned();
+    assert!(b.log().contains(&refused), "{:?}", b.log());
+    // A form gives orders, so not even the user's click sends it there. The page stays.
+    b.js(&format!(
+        "document.forms[0].action = 'http://127.0.0.1:{port}/form'; document.forms[0].submit(); 0"
+    ));
+    b.settle();
+    assert_eq!(b.js("document.title"), text("far"));
+    assert_eq!(near.requests(), [] as [&str; 0]);
+
+    // The way back is open, and the network can use itself. A link leads there as well.
+    b.js(&format!("location.href = 'http://nas.test:{port}/link'; 0"));
+    b.wait_title("near /link");
+    b.wait("the page to be idle", |b| !b.engine.is_loading(&b.tab));
+    let reach = |b: &mut Browser, url: &str| {
+        b.js(&format!(
+            "window.came = 0; fetch('{url}').then(() => came = 1, () => came = 2); 0"
+        ));
+        b.wait("an answer", |b| b.js("came") != JSValue::Number(0.0));
+        b.js("came") == JSValue::Number(1.0)
+    };
+    assert!(reach(&mut b, &format!("http://127.0.0.1:{port}/own")));
+    assert!(reach(&mut b, far.url("site.far.test", "/data").as_str()));
+
+    // But not a site of the internet that is a guest in one of its pages.
+    let guest = far.url("guest.far.test", "/guest");
+    b.js(&format!(
+        "const f = document.createElement('iframe'); f.src = '{guest}'; document.body.append(f); 0"
+    ));
+    b.wait("the guest", |_| far.asked_for("/told").is_some());
+    assert!(near.asked_for("/guest").is_none());
+
+    // The user allowed the site.
+    let mut settings = b.engine.with_profile(|p| p.settings.clone());
+    settings.near_allowed = vec!["far.test".into()];
+    b.engine.set_settings(settings).unwrap();
+    visit(&mut b);
+    tries(&mut b);
+    for path in [
+        "/fetch",
+        "/redirect",
+        "/image",
+        "/frame",
+        "/worker",
+        "/socket",
+    ] {
+        assert!(near.asked_for(path).is_some(), "{path}");
+    }
+    assert_eq!(b.near.len(), 1, "allowed, so nothing to ask");
+    let changed = "setting-changed  Your network allowed on far.test";
+    assert!(b.log().iter().any(|l| l == changed), "{:?}", b.log());
 }
 
 /// A yes works in every kind of tab, also when the stopped page was its first.

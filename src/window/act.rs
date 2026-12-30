@@ -939,6 +939,10 @@ impl Browser {
             Some(Panel::Dialog { dialog, .. }) => dialog.dismiss(),
             Some(Panel::Permission { request, .. }) if accept => request.allow(),
             Some(Panel::Permission { request, .. }) => request.deny(),
+            Some(Panel::Near { site, view, .. }) if accept => {
+                self.change_settings(|s| s.near_allowed.push(site));
+                view.reload();
+            }
             Some(Panel::Select { select }) => select.submit(),
             Some(Panel::Color {
                 mut picker, color, ..

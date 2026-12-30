@@ -381,6 +381,12 @@ enum Panel {
         origin: String,
         request: PermissionRequest,
     },
+    /// A site of the internet wants to reach this computer or its network.
+    Near {
+        site: String,
+        host: String,
+        view: WebView,
+    },
     SignIn {
         request: AuthenticationRequest,
         user: String,
@@ -689,6 +695,7 @@ impl App {
             dns_roots: crate::relay::public_roots(),
             tor: Default::default(),
             host_file: None,
+            counts_as_internet: None,
         })?;
         let (settings, last) =
             engine.with_profile(|p| (p.settings.clone(), mem::take(&mut p.last_tabs)));
@@ -1239,6 +1246,7 @@ impl Browser {
                         request,
                     });
                 }
+                Event::Near(view, site, host) => self.ask(Panel::Near { site, host, view }),
                 Event::SignIn(_, request) => {
                     let signs = self.engine().check(request.url());
                     self.page_has_keys = false;

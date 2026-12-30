@@ -474,6 +474,7 @@ impl View<'_> {
         let allowed: Vec<_> = [
             (&self.settings.ads_allowed, "ads and trackers"),
             (&self.settings.cross_site_cookies, "cookies of other sites"),
+            (&self.settings.near_allowed, "a way into your network"),
         ]
         .into_iter()
         .filter(|(sites, _)| sites.contains(&site))

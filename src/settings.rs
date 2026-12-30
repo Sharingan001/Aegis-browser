@@ -171,6 +171,8 @@ pub struct Settings {
     pub block_ads: bool,
     /// Sites on which they are not stopped.
     pub ads_allowed: Vec<String>,
+    /// Sites that may reach this computer and its network.
+    pub near_allowed: Vec<String>,
     /// The encrypted DNS server. Its address must be a number.
     pub dns_resolver: String,
     /// Which of the window's colors marks this Cell.
@@ -267,6 +269,7 @@ impl Default for Settings {
             cross_site_cookies: Vec::new(),
             block_ads: true,
             ads_allowed: Vec::new(),
+            near_allowed: Vec::new(),
             dns_resolver: DEFAULT_RESOLVER.into(),
             cell_color: 0,
             check_updates: false,
@@ -355,7 +358,11 @@ impl Settings {
         if crate::address::parse_address(&self.home, None).is_none() {
             self.home.clear();
         }
-        for sites in [&mut self.cross_site_cookies, &mut self.ads_allowed] {
+        for sites in [
+            &mut self.cross_site_cookies,
+            &mut self.ads_allowed,
+            &mut self.near_allowed,
+        ] {
             sites.retain(|site| crate::address::sites_in(site) == Ok(vec![site.clone()]));
         }
         if self.startup == Startup::Home && self.home.is_empty() {
@@ -409,6 +416,7 @@ impl Settings {
                 &old.cross_site_cookies,
             ),
             ("Ads and trackers", &self.ads_allowed, &old.ads_allowed),
+            ("Your network", &self.near_allowed, &old.near_allowed),
         ] {
             for (from, other, word) in [(new, old, "allowed"), (old, new, "blocked")] {
                 for site in from.iter().filter(|site| !other.contains(site)) {

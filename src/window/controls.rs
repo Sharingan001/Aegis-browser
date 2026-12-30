@@ -456,6 +456,14 @@ fn panels<'a>(engine: &'a Engine, webview: &'a WebView) -> Vec<(&'static str, Pa
             }),
         ),
         (
+            "a way into the network",
+            Box::new(move || Panel::Near {
+                site: "example.com".into(),
+                host: "192.168.1.1".into(),
+                view: webview.clone(),
+            }),
+        ),
+        (
             "ledger",
             Box::new(|| {
                 let reason = Reason {

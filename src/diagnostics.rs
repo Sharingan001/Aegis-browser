@@ -160,6 +160,14 @@ impl Diagnostics {
             request.note = note;
         }
     }
+
+    /// The same for the newest request for this address.
+    pub fn note_on(&mut self, url: &Url, note: &'static str) {
+        let shown = redacted_url(url);
+        if let Some(request) = self.requests.iter_mut().rev().find(|r| r.url == shown) {
+            request.note = note;
+        }
+    }
 }
 
 /// The address without passwords, and without values that could sign somebody in.

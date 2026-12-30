@@ -149,6 +149,14 @@ impl Preset {
                     "Requests for known ads and trackers are blocked, except where you allowed them"
                 },
             ),
+            (
+                true,
+                if settings.near_allowed.is_empty() || self.uses_tor() {
+                    "Sites cannot reach this computer or other devices in your network"
+                } else {
+                    "Sites cannot reach this computer or other devices in your network, except where you allowed it"
+                },
+            ),
             (!self.takes_pages(), "No other window can send a page here"),
             (
                 true,

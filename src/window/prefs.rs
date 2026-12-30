@@ -955,6 +955,14 @@ impl View<'_> {
             "Sites inside a page of another site get no cookies and no storage. If a sign-in or payment field on a site does not work, add that site here and reload it. Separated by spaces.",
             &mut new.cross_site_cookies,
         );
+        if !self.preset.uses_tor() {
+            self.site_list(
+                rows,
+                "Sites that may reach your network",
+                "Your router, printer and programs on this computer trust whoever is that near. Aegis asks once when a site of the internet wants to reach them. Separated by spaces.",
+                &mut new.near_allowed,
+            );
+        }
     }
 
     fn privacy(&mut self, rows: &mut Rows, new: &mut Settings, usual: &Settings) {
