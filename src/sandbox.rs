@@ -85,8 +85,8 @@ const PROTECTIONS: [u64; 2] = [
     1 << 16,
 ];
 
-/// Whether this computer has the decoders for VP9 and AV1 of the store of Windows.
-pub fn has_store_decoders() -> [bool; 2] {
+/// Whether this computer has the decoders of the store of Windows for VP9, AV1 and Dolby Digital.
+pub fn has_store_decoders() -> [bool; 3] {
     crate::decoder::files_from_store().map(|file| !file.is_empty())
 }
 
@@ -108,7 +108,7 @@ pub fn page_process(run_pages: fn(String)) -> Option<ExitCode> {
                 let [asks, sound] =
                     [asks, sound].map(|p| unsafe { File::from_raw_handle(p as HANDLE) });
                 let mut file = || arguments.next().unwrap_or_default();
-                let _ = crate::decoder::STORE.set([file(), file()]);
+                let _ = crate::decoder::STORE.set([file(), file(), file()]);
                 crate::media::install(asks, sound);
                 report_failures();
                 run_pages(token);
@@ -287,9 +287,9 @@ fn start(id: &str) -> io::Result<u32> {
     let program = std::env::current_exe()?;
     let ([page_asks, asks], [sound, page_sound]) = (pipe(0)?, pipe(1)?);
     let for_page = [page_asks.as_raw_handle(), page_sound.as_raw_handle()];
-    let [vp9, av1] = crate::decoder::files_from_store();
+    let [vp9, av1, dolby] = crate::decoder::files_from_store();
     let mut command = wide(format!(
-        "\"{}\" --sandboxed-pages {id} {} {} \"{vp9}\" \"{av1}\"",
+        "\"{}\" --sandboxed-pages {id} {} {} \"{vp9}\" \"{av1}\" \"{dolby}\"",
         program.display(),
         for_page[0] as usize,
         for_page[1] as usize

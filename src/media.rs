@@ -48,7 +48,8 @@ use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::core::{Error, GUID, HRESULT, HSTRING, Interface, PCWSTR, Ref, Result, implement, w};
 
 use crate::decoder::{
-    Data, Got, Picture, Pieces, channels_of, has_card, known_as, leave_card, limit_threads, open,
+    Colors, Data, Got, Picture, Pieces, channels_of, has_card, known_as, leave_card, limit_threads,
+    open,
 };
 use crate::sound::{ALL, Frame, LEAST, Limiter, SILENCE, Stretcher, fold, spread};
 use crate::speaker::{RATE, hurry};
@@ -725,9 +726,91 @@ fn is_twice_the_screen(width: u32, height: u32) -> bool {
     !screens.is_empty() && screens.iter().all(small)
 }
 
+/// Memory of pictures that nobody needs any more. A picture in 4K takes 33 MB, and Windows needs
+/// 6 ms to give so much anew, for each of 60 in a second (D-078).
+#[derive(Clone, Default)]
+struct Spare(Arc<Mutex<Vec<Vec<u8>>>>);
+
+/// So many pictures can be on their way back.
+const MOST_SPARE: usize = 2;
+
+impl Spare {
+    /// Has the last picture in it, or zeros.
+    fn take(&self, size: usize) -> Vec<u8> {
+        let mut spare = self.0.lock().unwrap();
+        // Others are from before the film changed its size.
+        spare.retain(|one| one.len() == size);
+        spare.pop().unwrap_or_else(|| vec![0; size])
+    }
+
+    fn give(&self, pixels: Vec<u8>) {
+        let mut spare = self.0.lock().unwrap();
+        if spare.len() < MOST_SPARE {
+            spare.push(pixels);
+        }
+    }
+}
+
+/// One row of a picture, with the rows for brightness and color that it is made of. The second
+/// row for brightness is there if four pixels become one.
+struct Row<'a> {
+    out: &'a mut [[u8; 4]],
+    lights: &'a [u8],
+    below: Option<&'a [u8]>,
+    tints: &'a [[u8; 2]],
+}
+
+impl Row<'_> {
+    /// Always pairs of pixels, which share their color: the compiler then does many at once.
+    #[inline(always)]
+    fn paint(self, colors: Colors) {
+        let color = |light: i32, add: [i32; 3]| {
+            let light = (light - colors.black) * colors.light + 32768;
+            let [b, g, r] = add.map(|add| ((light + add) >> 16).clamp(0, 255) as u8);
+            [b, g, r, 255]
+        };
+        let tint = |tint: [u8; 2]| {
+            let [u, v] = tint.map(|tint| i32::from(tint) - 128);
+            [
+                u * colors.blue,
+                -u * colors.green[0] - v * colors.green[1],
+                v * colors.red,
+            ]
+        };
+        let (lights, last) = self.lights.as_chunks::<2>();
+        if let Some(below) = self.below {
+            let pairs = lights.iter().zip(below.as_chunks::<2>().0).zip(self.tints);
+            for (out, (([a, b], [c, d]), tints)) in self.out.iter_mut().zip(pairs) {
+                let light = i32::from(*a) + i32::from(*b) + i32::from(*c) + i32::from(*d);
+                *out = color((light + 2) / 4, tint(*tints));
+            }
+            return;
+        }
+        let (out, end) = self.out.as_chunks_mut::<2>();
+        for ((out, [a, b]), tints) in out.iter_mut().zip(lights).zip(self.tints) {
+            let add = tint(*tints);
+            *out = [color(i32::from(*a), add), color(i32::from(*b), add)];
+        }
+        if let ([out], [light], Some(tints)) = (end, last, self.tints.get(lights.len())) {
+            *out = color(i32::from(*light), tint(*tints));
+        }
+    }
+
+    /// The same for processors since about 2013, which is four times faster.
+    #[target_feature(enable = "avx2")]
+    fn paint_wide(self, colors: Colors) {
+        self.paint(colors);
+    }
+}
+
 /// Cuts out the visible part of an NV12 picture, turns it upright and gives it its colors.
 /// Returns its size too.
-fn pixels_of(data: &[u8], picture: Picture, half: bool) -> Option<(u32, u32, Vec<u8>)> {
+fn pixels_of(
+    data: &[u8],
+    picture: Picture,
+    half: bool,
+    spare: &Spare,
+) -> Option<(u32, u32, Vec<u8>)> {
     let Picture { width, height, .. } = picture;
     let [stride, rows, top, mut wide, mut high] =
         [picture.stride, picture.rows, picture.top, width, height].map(|n| n as usize);
@@ -742,46 +825,31 @@ fn pixels_of(data: &[u8], picture: Picture, half: bool) -> Option<(u32, u32, Vec
     if half {
         (wide, high) = (wide / 2, high / 2);
     }
-    let mut out = vec![0; wide * high * 4];
-    let color = |light: i32, add: [i32; 3]| {
-        let light = (light - colors.black) * colors.light + 32768;
-        let [b, g, r] = add.map(|add| ((light + add) >> 16).clamp(0, 255) as u8);
-        [b, g, r, 255]
+    let mut out = spare.take(wide * high * 4);
+    let tints_of = |y: usize, wide: usize| {
+        let tints = tints.get(y * stride + left..)?;
+        Some(tints.get(..wide.next_multiple_of(2))?.as_chunks::<2>().0)
     };
-    let tint = |tint: [u8; 2]| {
-        let [u, v] = tint.map(|tint| i32::from(tint) - 128);
-        [
-            u * colors.blue,
-            -u * colors.green[0] - v * colors.green[1],
-            v * colors.red,
-        ]
-    };
+    let is_wide = is_x86_feature_detected!("avx2");
     let paint = |y: usize, out: &mut [u8]| {
-        let out = out.as_chunks_mut::<4>().0;
-        if half {
-            // Four pixels become one. They share their color already.
-            let row = |y: usize| {
-                lights[(top + y) * stride + left..][..wide * 2]
-                    .as_chunks::<2>()
-                    .0
-            };
-            let tints = tints.get((top / 2 + y) * stride + left..)?;
-            let tints = tints.get(..wide * 2)?.as_chunks::<2>().0;
-            let pairs = row(2 * y).iter().zip(row(2 * y + 1)).zip(tints);
-            for (out, (([a, b], [c, d]), tints)) in out.iter_mut().zip(pairs) {
-                let light = [a, b, c, d].map(|light| i32::from(*light));
-                *out = color((light.iter().sum::<i32>() + 2) / 4, tint(*tints));
-            }
-            return Some(());
-        }
-        let lights = &lights[(top + y) * stride + left..][..wide];
-        let tints = tints.get((top + y) / 2 * stride + left..)?;
-        let tints = tints.get(..wide.next_multiple_of(2))?.as_chunks::<2>().0;
-        for ((out, lights), tints) in out.chunks_mut(2).zip(lights.chunks(2)).zip(tints) {
-            let add = tint(*tints);
-            for (out, light) in out.iter_mut().zip(lights) {
-                *out = color(i32::from(*light), add);
-            }
+        let line = |y: usize, wide: usize| &lights[(top + y) * stride + left..][..wide];
+        let (row, tints) = if half {
+            ((2 * y, 2 * wide), top / 2 + y)
+        } else {
+            ((y, wide), (top + y) / 2)
+        };
+        let tints = tints_of(tints, row.1)?;
+        let row = Row {
+            out: out.as_chunks_mut().0,
+            lights: line(row.0, row.1),
+            below: half.then(|| line(row.0 + 1, row.1)),
+            tints,
+        };
+        if is_wide {
+            // SAFETY: the processor was asked.
+            unsafe { row.paint_wide(colors) }
+        } else {
+            row.paint(colors);
         }
         Some(())
     };
@@ -822,10 +890,21 @@ fn pixels_of(data: &[u8], picture: Picture, half: bool) -> Option<(u32, u32, Vec
             _ => pixels[x * wide + wide - 1 - y],
         })
     });
-    Some((width, height, turned.collect()))
+    let turned = turned.collect();
+    spare.give(out);
+    Some((width, height, turned))
 }
 
-struct Pixels(Arc<Vec<u8>>);
+struct Pixels(Arc<Vec<u8>>, Spare);
+
+impl Drop for Pixels {
+    fn drop(&mut self) {
+        // Otherwise somebody still looks at it.
+        if let Some(pixels) = Arc::get_mut(&mut self.0) {
+            self.1.give(std::mem::take(pixels));
+        }
+    }
+}
 
 impl MallocSizeOf for Pixels {
     fn size_of(&self, _: &mut MallocSizeOfOps) -> usize {
@@ -1068,6 +1147,7 @@ impl Shared {
         let mut frames: VecDeque<(f64, VideoFrame)> = VecDeque::new();
         let mut film_size = (0, 0);
         let mut half = false;
+        let spare = Spare::default();
         // The time after the last picture that was shown, or waits to be.
         let mut pictures_until: f64 = 0.0;
         let mut frames_ended = size.is_none();
@@ -1267,9 +1347,9 @@ impl Shared {
                     }
                 }
                 let (width, height, pixels) = data
-                    .read(|data, place| Ok(pixels_of(data, picture.at(place), half)))?
+                    .read(|data, place| Ok(pixels_of(data, picture.at(place), half, &spare)))?
                     .ok_or(Error::from(MF_E_INVALID_STREAM_DATA))?;
-                let pixels = Arc::new(Pixels(Arc::new(pixels)));
+                let pixels = Arc::new(Pixels(Arc::new(pixels), spare.clone()));
                 if let Some(frame) = VideoFrame::new(width as i32, height as i32, pixels) {
                     frames.push_back((time, frame));
                 }
@@ -1733,7 +1813,6 @@ mod tests {
     use std::sync::mpsc::{Receiver, channel};
 
     use super::*;
-    use crate::decoder::Colors;
 
     /// Made for this test: three seconds of a tone of 440 Hz, first red, then blue.
     const CLIP: &[u8] = include_bytes!("../tests/media/clip.mp4");
@@ -2149,11 +2228,12 @@ mod tests {
             film.set_ended(true);
             let mut pieces = Pieces::new(film.clone(), film.formats().unwrap());
             let mut times = Vec::new();
+            let spare = Spare::default();
             while let Got::Sample(sample) = pieces.next(Kind::Picture).unwrap() {
                 let time = sample.time();
                 let picture = pieces.look().unwrap();
                 let (width, height, pixels) = sample
-                    .read(|data, place| Ok(pixels_of(data, picture.at(place), false)))
+                    .read(|data, place| Ok(pixels_of(data, picture.at(place), false, &spare)))
                     .unwrap()
                     .unwrap();
                 assert_eq!((width, height), (320, 240), "{name}");
@@ -2226,6 +2306,7 @@ mod tests {
     #[ignore = "needs a film"]
     fn measure_a_film() {
         assert!(windows_can_play());
+        let spare = Spare::default();
         let path = std::env::var("AEGIS_FILM").unwrap();
         let container = if path.ends_with("webm") {
             aegis_pieces::Container::WebM
@@ -2256,6 +2337,7 @@ mod tests {
                         data,
                         picture,
                         is_twice_the_screen(picture.width, picture.height),
+                        &spare,
                     ))
                 })
                 .unwrap();
@@ -2370,7 +2452,8 @@ mod tests {
             colors: Colors::new(None, Some(1), 2),
         };
         let shown = |turn| {
-            let (_, _, pixels) = pixels_of(&data, Picture { turn, ..picture }, false).unwrap();
+            let (_, _, pixels) =
+                pixels_of(&data, Picture { turn, ..picture }, false, &Spare::default()).unwrap();
             assert!(pixels.iter().skip(3).step_by(4).all(|alpha| *alpha == 255));
             pixels.iter().step_by(4).copied().collect::<Vec<_>>()
         };
@@ -2384,8 +2467,13 @@ mod tests {
             top: 1,
             ..picture
         };
-        let (width, height, pixels) =
-            pixels_of(&data, Picture { turn: 90, ..wide }, false).unwrap();
+        let (width, height, pixels) = pixels_of(
+            &data,
+            Picture { turn: 90, ..wide },
+            false,
+            &Spare::default(),
+        )
+        .unwrap();
         assert_eq!((width, height), (1, 3));
         assert_eq!([pixels[0], pixels[4], pixels[8]], [3, 4, 9]);
         // Half the size: four pixels become one, and a color that two of them share stays.
@@ -2397,6 +2485,7 @@ mod tests {
                 ..picture
             },
             true,
+            &Spare::default(),
         )
         .unwrap();
         assert_eq!((width, height, pixels.len()), (2, 1, 8));
@@ -2411,8 +2500,58 @@ mod tests {
                 stride,
                 ..picture
             };
-            assert!(pixels_of(&data, wrong, false).is_none());
+            assert!(pixels_of(&data, wrong, false, &Spare::default()).is_none());
         }
+    }
+
+    /// The way for newer processors gives the same as the plain one, for even and odd widths.
+    #[test]
+    fn both_ways_to_color_agree() {
+        if !is_x86_feature_detected!("avx2") {
+            return println!("this processor has only one");
+        }
+        let bytes: Vec<u8> = (0..4096u32)
+            .map(|n| (((n * n) >> 5) ^ (n * 7)) as u8)
+            .collect();
+        let (rows, tints) = bytes.split_at(2048);
+        for (wide, half) in [
+            (1, false),
+            (2, false),
+            (333, false),
+            (640, false),
+            (320, true),
+        ] {
+            let from = if half { wide * 2 } else { wide };
+            let row = |out| Row {
+                out,
+                lights: &rows[..from],
+                below: half.then(|| &rows[1000..][..from]),
+                tints: &tints.as_chunks().0[..from.div_ceil(2)],
+            };
+            let (mut plain, mut fast) = (vec![[0; 4]; wide], vec![[1; 4]; wide]);
+            let colors = Colors::new(None, None, 1080);
+            row(&mut plain).paint(colors);
+            // SAFETY: the processor was asked.
+            unsafe { row(&mut fast).paint_wide(colors) };
+            assert!(plain == fast && plain[wide - 1][3] == 255, "{wide} {half}");
+        }
+    }
+
+    #[test]
+    fn memory_of_pictures_is_used_again() {
+        let spare = Spare::default();
+        let pixels = Pixels(Arc::new(spare.take(64)), spare.clone());
+        let shown = pixels.to_vec();
+        drop(pixels);
+        assert_eq!(spare.0.lock().unwrap().len(), 0, "somebody still has it");
+        drop(shown);
+        for _ in 0..5 {
+            let two = [spare.take(64), spare.take(64), spare.take(64)];
+            drop(two.map(|one| Pixels(Arc::new(one), spare.clone())));
+            assert_eq!(spare.0.lock().unwrap().len(), MOST_SPARE);
+        }
+        assert_eq!(spare.take(32).len(), 32);
+        assert_eq!(spare.0.lock().unwrap().len(), 0, "of another size");
     }
 
     #[test]
@@ -2437,7 +2576,7 @@ mod tests {
             };
             let [y, u, v] = red;
             let data = [y, y, white, white, y, y, white, white, u, v, 128, 128];
-            let (_, _, pixels) = pixels_of(&data, picture, false).unwrap();
+            let (_, _, pixels) = pixels_of(&data, picture, false, &Spare::default()).unwrap();
             for (at, wanted) in [(0, [0, 0, 255]), (8, [255; 3])] {
                 for (is, wanted) in pixels[at..at + 3].iter().zip(wanted) {
                     assert!(is.abs_diff(wanted) <= 2, "{matrix:?} {range:?}: {pixels:?}");

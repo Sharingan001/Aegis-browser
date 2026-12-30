@@ -176,26 +176,34 @@ pub fn known_as(codec: Codec) -> (GUID, GUID) {
     }
 }
 
-/// Decoders that come with the store of Windows, by Microsoft. A sandbox may read them, but
-/// Windows does not list them there. The last part is the name by which the file knows them.
-const FROM_STORE: [(GUID, &str, &str, &str); 2] = [
+/// Decoders that come with the store of Windows: two by Microsoft, and the one of Dolby that
+/// makers of computers pay for. Since 24H2 Windows has no other for its sound (D-078). A sandbox
+/// may read them, but Windows does not list them there. The last part is the name by which the
+/// file knows them.
+const FROM_STORE: [(&[GUID], &str, &str, &str); 3] = [
     (
-        MFVideoFormat_VP90,
+        &[MFVideoFormat_VP90],
         "Microsoft.VP9VideoExtensions_8wekyb3d8bbwe",
         "x64\\msvp9dec_store.dll",
         "WebmMfVp8DecLib.MSMfVp9Dec",
     ),
     (
-        MFVideoFormat_AV1,
+        &[MFVideoFormat_AV1],
         "Microsoft.AV1VideoExtension_8wekyb3d8bbwe",
         "x64\\av1decodermft_store.dll",
         "AV1DecMft",
+    ),
+    (
+        &[MFAudioFormat_Dolby_AC3, MFAudioFormat_Dolby_DDPlus],
+        "DolbyLaboratories.DolbyDigitalPlusDecoderOEM_rz1tebttyb220",
+        "MFT\\x64\\DolbyDDPDecMft.dll",
+        "CDDPlusDecTransform",
     ),
 ];
 
 /// Where the files of `FROM_STORE` are on this computer. Empty for those that are missing. Only
 /// works outside of the sandbox.
-pub fn files_from_store() -> [String; 2] {
+pub fn files_from_store() -> [String; 3] {
     FROM_STORE.map(|(_, family, file, _)| {
         let folder = folder_of(&HSTRING::from(family));
         folder.map_or(String::new(), |folder| format!("{folder}\\{file}"))
@@ -225,11 +233,13 @@ fn folder_of(family: &HSTRING) -> Option<String> {
 }
 
 /// What `files_from_store` said, for a process in the sandbox.
-pub static STORE: OnceLock<[String; 2]> = OnceLock::new();
+pub static STORE: OnceLock<[String; 3]> = OnceLock::new();
 
 /// The best decoder for this.
 pub fn open(kind: GUID, format: GUID) -> Result<IMFTransform> {
-    let place = FROM_STORE.iter().position(|(own, ..)| *own == format);
+    let place = FROM_STORE
+        .iter()
+        .position(|(own, ..)| own.contains(&format));
     if let (Some(place), Some(files)) = (place, STORE.get())
         && !files[place].is_empty()
     {
@@ -245,7 +255,7 @@ pub fn open(kind: GUID, format: GUID) -> Result<IMFTransform> {
 
 fn open_file(file: &str, name: &str) -> Result<IMFTransform> {
     type Get = unsafe extern "system" fn(Ref<HSTRING>, *mut Option<IActivationFactory>) -> HRESULT;
-    // SAFETY: the file is one of Microsoft's, from a folder where only Windows can write. Such
+    // SAFETY: the file is one of `FROM_STORE`, from a folder where only Windows can write. Such
     // files must have this function, and it has this form. It stays loaded.
     unsafe {
         let library = LoadLibraryExW(&HSTRING::from(file), None, LOAD_WITH_ALTERED_SEARCH_PATH)?;
@@ -988,9 +998,214 @@ mod tests {
             // SAFETY: once for this thread.
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             open_file(file, name).unwrap();
-            assert!(open_file(file, "Another.Name").is_err());
+            // The file of Dolby gives the only thing it has under every name.
+            if name != "CDDPlusDecTransform" {
+                assert!(open_file(file, "Another.Name").is_err());
+            }
         }
         assert!(open_file("C:\\no\\such.dll", "x").is_err());
+    }
+
+    /// Bits of a frame, the first one first.
+    #[derive(Default)]
+    struct Bits(Vec<bool>);
+
+    impl Bits {
+        fn add(&mut self, count: u32, value: u32) {
+            self.0
+                .extend((0..count).rev().map(|bit| value >> bit & 1 != 0));
+        }
+
+        fn zeros(&mut self, count: u32) {
+            self.add(count, 0);
+        }
+
+        fn bytes(&self, size: usize) -> Vec<u8> {
+            let mut bytes = vec![0; size];
+            for (n, _) in self.0.iter().enumerate().filter(|(_, bit)| **bit) {
+                bytes[n / 8] |= 0x80 >> (n % 8);
+            }
+            bytes
+        }
+    }
+
+    fn checksum(bytes: &[u8]) -> u16 {
+        bytes.iter().fold(0, |sum, byte| {
+            (0..8).fold(sum ^ u16::from(*byte) << 8, |sum, _| {
+                sum << 1 ^ if sum & 0x8000 != 0 { 0x8005 } else { 0 }
+            })
+        })
+    }
+
+    /// A frame of Dolby Digital, or Dolby Digital Plus, made after the open standard ATSC A/52:
+    /// 5.1 channels, all silent but the left one in the back, which has noise.
+    fn dolby(plus: bool) -> Vec<u8> {
+        const SIZE: usize = 1536;
+        // Left, center, right, back left, back right. A channel without bits for its sound is
+        // filled with noise where this is set.
+        const NOISE: u32 = 0b00010;
+        let mut bits = Bits::default();
+        bits.add(16, 0x0b77);
+        if plus {
+            bits.zeros(5);
+            bits.add(11, SIZE as u32 / 2 - 1);
+            // 48,000 samples in a second, and six blocks.
+            bits.add(4, 0b0011);
+            bits.add(3, 7);
+            bits.add(1, 1);
+            bits.add(5, 16);
+            bits.add(5, 27);
+            bits.zeros(4);
+            // About the frame: each block says how it is, and has its own noise.
+            bits.add(2, 0b10);
+            bits.zeros(4);
+            bits.add(1, 1);
+            bits.zeros(5);
+            // No coupling.
+            bits.zeros(1 + 5);
+            // New exponents in the first block only.
+            bits.add(10, 0b11_1111_1111);
+            bits.zeros(5 * 10);
+            bits.add(6, 0b100000);
+            bits.zeros(5 * 5);
+            bits.zeros(6 + 4);
+            bits.zeros(1);
+        } else {
+            bits.zeros(16);
+            // 48,000 samples and 384,000 bits in a second.
+            bits.add(8, 28);
+            bits.add(5, 8);
+            bits.zeros(3);
+            bits.add(3, 7);
+            bits.zeros(4);
+            bits.add(1, 1);
+            bits.add(5, 27);
+            bits.zeros(4);
+            bits.add(1, 1);
+            bits.zeros(3);
+        }
+        for block in 0..6 {
+            let first = block == 0;
+            if !plus {
+                bits.zeros(5);
+            }
+            bits.add(5, NOISE);
+            bits.zeros(1);
+            match (plus, first) {
+                (true, _) => bits.zeros(1),
+                (false, true) => {
+                    bits.add(2, 0b10);
+                    bits.add(10, 0b11_1111_1111);
+                    bits.add(1, 1);
+                }
+                (false, false) => bits.zeros(1 + 10 + 1),
+            }
+            if first {
+                bits.zeros(5 * 6);
+                for channel in 0..5 {
+                    // Quiet, but for the one with noise. The same everywhere.
+                    bits.add(4, if channel == 3 { 3 } else { 15 });
+                    (0..6).for_each(|_| bits.add(7, 62));
+                    bits.zeros(2);
+                }
+                bits.add(4, 15);
+                (0..2).for_each(|_| bits.add(7, 62));
+            }
+            if plus {
+                bits.zeros(1);
+            } else if first {
+                bits.add(1, 1);
+                bits.zeros(11);
+                bits.add(1, 1);
+                bits.zeros(6 + 5 * 7 + 7);
+                bits.zeros(2);
+            } else {
+                bits.zeros(4);
+            }
+        }
+        let mut bytes = bits.bytes(SIZE);
+        if !plus {
+            // The first sum stands before what it is about.
+            let part = SIZE * 5 / 8;
+            let single: Vec<u16> = (0..16)
+                .map(|bit| {
+                    let mut only = vec![0; part - 2];
+                    only[..2].copy_from_slice(&(1u16 << bit).to_be_bytes());
+                    checksum(&only)
+                })
+                .collect();
+            let rest = checksum(&bytes[2..part]);
+            let sum = (0..=u16::MAX).find(|sum| {
+                let own = (0..16).filter(|bit| sum >> bit & 1 != 0);
+                own.fold(rest, |all, bit| all ^ single[bit]) == 0
+            });
+            bytes[2..4].copy_from_slice(&sum.unwrap().to_be_bytes());
+            assert_eq!(checksum(&bytes[2..part]), 0);
+        }
+        let sum = checksum(&bytes[2..SIZE - 2]);
+        bytes[SIZE - 2..].copy_from_slice(&sum.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn dolby_sound_comes_out_of_the_right_speaker() {
+        // SAFETY: once for this thread.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }.unwrap();
+        for codec in [Codec::Ac3, Codec::Eac3] {
+            let format = Arc::new(Format {
+                codec,
+                config: Vec::new(),
+                width: 0,
+                height: 0,
+                rate: RATE,
+                channels: 6,
+            });
+            let Ok(mut decoder) = Decoder::new(format.clone()) else {
+                println!("{codec:?}: no decoder on this computer");
+                continue;
+            };
+            let data = Arc::new(dolby(codec == Codec::Eac3));
+            let length = SECOND * 1536 / i64::from(RATE);
+            let mut loud = [0f32; 8];
+            for n in 0..20 {
+                let sample = Sample {
+                    time: n * length,
+                    decode: n * length,
+                    length,
+                    key: true,
+                    format: format.clone(),
+                    data: data.clone(),
+                };
+                decoder.give(&sample).unwrap();
+                while let Some(data) = decoder.next(false).unwrap() {
+                    let channels = decoder.channels.0 as usize;
+                    data.read(|bytes, _| {
+                        let samples = bytes
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|b| f32::from_le_bytes(*b));
+                        let samples: Vec<f32> = samples.collect();
+                        for frame in samples.chunks_exact(channels) {
+                            let frame = crate::sound::spread(frame, decoder.channels.1);
+                            for (most, now) in loud.iter_mut().zip(frame) {
+                                *most = most.max(now.abs());
+                            }
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            }
+            println!("{codec:?}: {:?} {loud:?}", decoder.channels);
+            // Without speakers at the sides, the ones in the back are there.
+            let there = loud[4].max(loud[6]);
+            assert!(there > 0.01, "{codec:?} {loud:?}");
+            for (n, other) in loud.iter().enumerate().filter(|(n, _)| ![4, 6].contains(n)) {
+                assert!(*other < there / 100.0, "{codec:?} {n} {loud:?}");
+            }
+        }
     }
 
     #[test]

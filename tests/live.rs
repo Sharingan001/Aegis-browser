@@ -159,6 +159,11 @@ const SCENARIOS: &[Scenario] = &[
     ("sound_and_video_play", sound_and_video_play),
     ("films_in_pieces_play", films_in_pieces_play),
     ("places_of_ads_are_hidden", places_of_ads_are_hidden),
+    ("ads_are_taken_out_of_films", ads_are_taken_out_of_films),
+    (
+        "pages_load_before_they_are_reached",
+        pages_load_before_they_are_reached,
+    ),
     ("zoom_is_kept_for_a_site", |dir| {
         zoom_of_sites("standard", dir)
     }),
@@ -534,7 +539,14 @@ impl Server {
 // ---- An encrypted DNS server that knows the names ending in .test ----
 
 /// Names that the lists of the ad blocker hold. Here they lead to this computer.
-const TRACKERS: [&str; 2] = ["static.hotjar.com", "bat.bing.com"];
+const REAL: [&str; 6] = [
+    "static.hotjar.com",
+    "bat.bing.com",
+    "cleantechnica.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "notyoutube.com",
+];
 /// It counts as the internet in the tests. The names ending in `.far.test` lead there.
 const INTERNET: &str = "127.0.0.2";
 
@@ -616,7 +628,7 @@ async fn answer_dns(
     let name = labels.join(".");
     let wants_ipv4 = message[at + 2] == 1;
     message[2] = 0x81;
-    if !(name.ends_with(".test") || TRACKERS.contains(&name.as_str())) || name == "leak.test" {
+    if !(name.ends_with(".test") || REAL.contains(&name.as_str())) || name == "leak.test" {
         message[3] = 3; // no such name
     } else if wants_ipv4 {
         message[7] = 1;
@@ -686,6 +698,22 @@ struct Browser {
 const HOSTS: &str = "127.0.0.1 leak.test\n";
 /// If this file is there, pages trust the certificates in it and no others.
 const TRUSTED: &str = "trusted.pem";
+
+/// A certificate for these names that the pages of the next browser in `dir` trust.
+fn trusted_tls(dir: &Path, names: &[&str]) -> rustls::ServerConfig {
+    let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    let made = rcgen::generate_simple_self_signed(names).unwrap();
+    fs::write(dir.join(TRUSTED), made.cert.pem()).unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(made.signing_key.serialize_der().into());
+    rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![made.cert.der().clone()], key)
+    .unwrap()
+}
 
 impl Browser {
     fn start(preset: &str, dir: &Path) -> Self {
@@ -4471,13 +4499,17 @@ fn films_in_pieces_play(dir: &Path) {
 
     // Another kind of film, where Windows has a decoder for it. It comes with its store, so the
     // sandbox has to be told where it is.
-    let [vp9, av1] = aegis::sandbox::has_store_decoders();
+    let [vp9, av1, dolby] = aegis::sandbox::has_store_decoders();
     assert_eq!(
         b.js(
             "[VP9, 'video/mp4; codecs=\"av01.0.12M.08\"'].map(MediaSource.isTypeSupported).join()"
         ),
         text(&format!("{vp9},{av1}"))
     );
+    if dolby {
+        let kinds = "['ac-3', 'ec-3'].map(k => MediaSource.isTypeSupported(`audio/mp4; codecs=\"${k}\"`)).join()";
+        assert_eq!(b.js(kinds), text("true,true"));
+    }
     if vp9 {
         b.js("(async () => {
             picture.changeType(VP9);
@@ -4743,36 +4775,199 @@ fn ads_are_blocked(id: &str, dir: &Path) {
     b.wait("every part", |_| all_asked(&server));
 }
 
-/// The places that ads leave behind go too, also those that a script adds later.
+/// The places that ads leave behind go too, before the page is complete and as long as it is
+/// open, also where only a word tells them from the rest.
 fn places_of_ads_are_hidden(dir: &Path) {
-    let server = Server::start(|_| {
+    let (go, held) = channel::<()>();
+    let held = Mutex::new(held);
+    let server = Server::start(move |path| {
+        if path == "/slow.png" {
+            // The page is not complete before this.
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            return page("", "");
+        }
         // A page's rules about styles do not bind the user.
         page(
             "Content-Security-Policy: style-src 'none'\r\n",
             "<title>ready</title><div id=ad class=ad-slot>an ad</div><p id=words>words</p>
-            <script>setTimeout(() => {
+            <div id=box class=zox-side-widget>Advertisement</div>
+            <div id=news class=zox-side-widget>News, no Advertisement</div>
+            <img src=/slow.png><script>
+            const add = (id, name) => {
                 const late = document.createElement('div');
-                late.id = 'late';
-                late.className = 'ad-banners';
+                late.id = id;
+                late.className = name;
                 late.textContent = 'late ad';
                 document.body.append(late);
-            }, 500)</script>",
+            };
+            setTimeout(() => add('late', 'ad-banners'), 500);
+            // Some pages set all styles again, and ours are among them.
+            setTimeout(() => document.adoptedStyleSheets = [], 3000);
+            setTimeout(() => add('later', 'ad-wrapper'), 6500);
+            </script>",
         )
     });
-    let shown =
-        "[window.ad, window.words, window.late].map(e => e ? e.offsetHeight > 0 : '-').join()";
+    let shown = "[window.ad, window.words, window.late, window.later]
+        .map(e => e ? e.offsetHeight > 0 : '-').join()";
     let mut b = Browser::start("standard", dir);
     b.engine.navigate(&b.tab, server.url("top.test", "/"));
-    b.wait("the ads to go", |b| b.js(shown) == text("false,true,false"));
+    b.wait("the ads to go", |b| {
+        b.js(shown) == text("false,true,false,-")
+    });
+    assert_eq!(b.js("document.readyState"), text("interactive"));
+    go.send(()).unwrap();
+    b.wait("the last ad to go", |b| {
+        b.js(shown) == text("false,true,false,false")
+    });
+
+    let boxes = "[window.box, window.news].map(e => e ? e.offsetHeight > 0 : '-').join()";
+    assert_eq!(b.js(boxes), text("true,true"), "a rule for another site");
+    b.engine
+        .navigate(&b.tab, server.url("cleantechnica.com", "/"));
+    b.wait("the box to go", |b| b.js(boxes) == text("false,true"));
+    go.send(()).unwrap();
 
     // Not where the user allows ads.
     let mut settings = b.engine.with_profile(|p| p.settings.clone());
     settings.ads_allowed = vec!["other.test".into()];
     b.engine.set_settings(settings).unwrap();
     b.engine.navigate(&b.tab, server.url("other.test", "/"));
-    b.wait("the late ad", |b| b.js(shown) == text("true,true,true"));
+    go.send(()).unwrap();
+    b.wait("the late ad", |b| b.js(shown) == text("true,true,true,-"));
     b.settle();
-    assert_eq!(b.js(shown), text("true,true,true"));
+    assert_eq!(b.js(shown), text("true,true,true,-"));
+    b.close();
+}
+
+/// YouTube sends ads inside its answer about a film. The film stays, they go.
+fn ads_are_taken_out_of_films(dir: &Path) {
+    const FILM: &str = r#"{"videoDetails":{"title":"a film"},"adPlacements":[{"at":0}],
+        "adSlots":[1],"playerAds":[1],"adBreakHeartbeatParams":"x"}"#;
+    let answer = |path: &str| match path {
+        "/player" => page("", FILM),
+        "/next" => page(
+            "",
+            &format!(r#"[{{"page":"watch"}},{{"playerResponse":{FILM}}}]"#),
+        ),
+        "/shorts" => page(
+            "",
+            r#"{"entries":[{"command":{"reelWatchEndpoint":{"videoId":"a"}}},
+                {"command":{"reelWatchEndpoint":{"adClientParams":{"isAd":true}}}}]}"#,
+        ),
+        _ => page(
+            "",
+            &format!(
+                "<title>loading</title><script>var ytInitialPlayerResponse = null;</script>
+                <script>var ytInitialPlayerResponse = {FILM};
+                const parts = (film) => Object.keys(film).length + film.videoDetails.title;
+                (async () => {{
+                    const get = async (path) => await fetch(path);
+                    window.found = [
+                        parts(ytInitialPlayerResponse),
+                        parts(await (await get('/player')).json()),
+                        parts(JSON.parse(await (await get('/player')).text())),
+                        parts((await (await get('/next')).json())[1].playerResponse),
+                        (await (await get('/shorts')).json()).entries.length,
+                    ].join();
+                    document.title = 'ready';
+                }})();</script>"
+            ),
+        ),
+    };
+    // The engine knows that these names speak TLS only.
+    let hosts = [
+        "www.youtube.com",
+        "m.youtube.com",
+        "youtube.com.top.test",
+        "notyoutube.com",
+    ];
+    let config = Arc::new(trusted_tls(dir, &hosts));
+    let server = Server::listen(move |stream, seen| {
+        let connection = rustls::ServerConnection::new(config.clone()).unwrap();
+        let mut tls = rustls::StreamOwned::new(connection, stream);
+        let request = read_request(&mut tls);
+        if !request.is_empty() {
+            let _ = tls.write_all(&answer(request.split(' ').nth(1).unwrap_or_default()));
+            seen.lock().unwrap().push(request);
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+        }
+    });
+    let all = text("5a film,5a film,5a film,5a film,2");
+    let none = text("1a film,1a film,1a film,1a film,1");
+    let mut b = Browser::start("standard", dir);
+    let look = |b: &mut Browser, host: &str, expected: &JSValue| {
+        let url = format!("https://{host}:{}/watch", server.port);
+        b.engine.navigate(&b.tab, Url::parse(&url).unwrap());
+        b.wait(host, |b| {
+            b.tab.url().is_some_and(|u| u.host_str() == Some(host))
+                && b.js("document.title") == text("ready")
+        });
+        assert_eq!(&b.js("window.found"), expected, "{host}");
+    };
+    look(&mut b, "www.youtube.com", &none);
+    // Other sites keep their own data, whatever they call it.
+    look(&mut b, "youtube.com.top.test", &all);
+    look(&mut b, "notyoutube.com", &all);
+
+    // The user decides, from the next page on.
+    let allow = |b: &Browser, sites: &[&str]| {
+        let mut settings = b.engine.with_profile(|p| p.settings.clone());
+        settings.ads_allowed = sites.iter().map(|s| (*s).to_owned()).collect();
+        b.engine.set_settings(settings).unwrap();
+    };
+    allow(&b, &["youtube.com"]);
+    look(&mut b, "m.youtube.com", &all);
+    allow(&b, &[]);
+    look(&mut b, "www.youtube.com", &none);
+    b.close();
+}
+
+/// Pictures and lists are there before the user is, but not all of an endless page (patch 72).
+fn pages_load_before_they_are_reached(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>loading</title><style>body { margin: 0; height: 20000px }
+            body > * { position: absolute; width: 50px; height: 50px }</style>
+            <img loading=lazy src=/near style='top: 2500px'>
+            <img loading=lazy src=/far style='top: 8000px'>
+            <b id=near style='top: 2500px'></b><b id=far style='top: 8000px'></b><script>
+            const saw = window.saw = {};
+            const watch = (name, options) => new Promise((done) => {
+                const watcher = new IntersectionObserver((entries) => {
+                    saw[name] = entries.map((e) => +e.isIntersecting).join('');
+                    done(watcher.rootMargin);
+                }, options);
+                watcher.observe(near);
+                watcher.observe(far);
+            });
+            Promise.all([
+                watch('part', { rootMargin: '10%', threshold: 0.01 }),
+                watch('list', { rootMargin: '0px 0px 400px 0px' }),
+                watch('seen', {}),
+                watch('stuck', { rootMargin: '0px 0px 1px 0px' }),
+                watch('film', { rootMargin: '300px', threshold: 0.15 }),
+            ]).then((margins) => {
+                saw.margin = margins[0];
+                document.title = 'ready';
+            });</script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("top.test", "/"));
+    b.wait_title("ready");
+    assert_eq!(
+        b.js("JSON.stringify(saw)"),
+        text(
+            r#"{"part":"10","list":"10","seen":"00","stuck":"00","film":"00","margin":"10% 10% 10% 10%"}"#
+        )
+    );
+    b.wait("the picture", |_| server.asked_for("/near").is_some());
+    b.settle();
+    assert_eq!(server.asked_for("/far"), None);
+    b.js("scrollTo(0, 5000); 0");
+    b.wait("the next picture", |_| server.asked_for("/far").is_some());
     b.close();
 }
 
@@ -5692,23 +5887,10 @@ fn serve_http2(mut tls: rustls::ServerConfig) -> Http2 {
 
 /// Patch 70: forty files at once share a connection, if the server can do that.
 fn one_connection_carries_a_page(dir: &Path) {
-    let made = rcgen::generate_simple_self_signed(vec!["two.test".into(), "one.test".into()]);
-    let made = made.unwrap();
-    fs::write(dir.join(TRUSTED), made.cert.pem()).unwrap();
-    let tls = || {
-        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(made.signing_key.serialize_der().into());
-        rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![made.cert.der().clone()], key)
-        .unwrap()
-    };
-    let two = serve_http2(tls());
+    let tls = trusted_tls(dir, &["two.test", "one.test"]);
+    let two = serve_http2(tls.clone());
     // This one speaks HTTP/1.1, and hangs up after each answer.
-    let config = Arc::new(tls());
+    let config = Arc::new(tls);
     let one = Server::listen(move |stream, seen| {
         let connection = rustls::ServerConnection::new(config.clone()).unwrap();
         let mut tls = rustls::StreamOwned::new(connection, stream);
