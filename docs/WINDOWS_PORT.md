@@ -81,6 +81,11 @@ connections (`src/relay.rs`). Pages, frames, scripts, workers, downloads and Sit
   change it; the address must be a number, because looking up a name
   would need unencrypted DNS. Aegis refuses to start with any other kind.
 - Only Aegis can use the relay: it needs a password made at each start.
+- **Sites of the internet do not reach this computer or its network** (D-076), such as a router, a printer or a program that
+  listens here. Aegis stops the request and asks once for each site. The settings list the sites that you allowed.
+- A name that led to the internet does not lead into the network later, or the other way round (DNS rebinding). A device that
+  really moved needs a new window.
+- Answers are kept in memory for one to ten minutes, in this window only.
 - WebSockets to named sites are refused, because Servo connects them around the relay.
   Live chats and some live updates therefore do not work.
 - Certificates are checked against Mozilla's list, not Windows' own check, which looks
@@ -106,6 +111,8 @@ In every preset, page code runs in processes of its own (D-032).
 
 - A page process cannot open the user's files, use the network, start programs or open the
   browser's process. It asks the browser, which applies the rules above.
+- Windows makes faults of the engine harder to use there: libraries and memory lie somewhere else at each start, a damaged
+  heap ends the process, and no foreign library is loaded (D-076).
 - A page process that dies does not end the browser. When the browser ends, so do its pages.
 - Web pages cannot open or show `file:` addresses.
 
@@ -419,6 +426,8 @@ Windows ones; the roadmap in Part 13 numbers them differently.
   cases, its name when the encrypted connection starts.
 - Revoked certificates are not noticed. Certificates that a company or antivirus program
   installed in Windows are not accepted.
+- A link can still lead the tab itself to a device in your network, as in other browsers. A site that you allow can reach every
+  device there, not only one (D-076).
 - Names that only a home or office network knows (`printer.local`, `intranet`) do not work.
 - Servo is young. Some sites look wrong or do not work.
 - **Films** (D-058): YouTube plays up to 4K. Above 1080p it needs the VP9 or AV1 decoder that Windows gets from its store. Not

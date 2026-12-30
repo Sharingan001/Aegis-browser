@@ -35,6 +35,7 @@ flowchart TB
 | Internet to page | Everything, all of it hostile | The sandbox: no files, no network, no programs |
 | Page to browser process | Messages of the engine, never handles | `vendor/ipc-channel`, then the rules in `engine.rs` |
 | Page to network | Requests only | `engine.rs`: Link Guard, blocker, cookies, HTTPS. Then the relay, which is the only way out |
+| Internet to the user's own network | Nothing, unless the user allowed the site | `Rules::let_go` in `engine.rs`, with what `relay.rs` knows about names (D-076) |
 | Page to window | Events with plain data | `src/window` draws it and says who asks. A page never draws there |
 | Cell to Cell | One address, if both windows agree | `handoff.rs`, over a pipe that only this Windows account may use |
 | Disk | Files with addresses are locked to the Windows account | `store.rs`; the log is sealed in `audit.rs` |

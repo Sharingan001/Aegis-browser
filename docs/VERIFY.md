@@ -52,6 +52,9 @@ version was removed (D-029).
 | `requestIdleCallback` calls back in order, with at most 50 ms, and never what was cancelled | `pages_can_work_later`; needs our changed `servo-script` and `servo-script-bindings` (D-075) |
 | Servo's five preferences `js_mem_gc_*` that `src/engine.rs` sets reach SpiderMonkey and save memory | By hand on 2026-12-30, on YouTube, twice for each setting (D-075) |
 | An update closes the windows of the installed Aegis only, and opens the same Cells again | `setup/src/tests.rs`; by hand with a real Aegis in a test folder on 2026-12-30 (D-075) |
+| Every request of a page, a frame, a worker and a WebSocket to an address comes past `load_web_resource`, and `Request::origin` names the page that asks | `sites_do_not_reach_the_network`; needs our changed `servo-net` (D-076) |
+| hyper-util 0.1.22 finishes a connection that a request no longer needs in a task of its own, and patch 70 sees that | `one_connection_carries_a_page` (D-076) |
+| Windows turns on the protections that `src/sandbox.rs` asks for | Every page process of every live test asks Windows (D-076) |
 
 ## Read in the source, not tested
 
@@ -106,4 +109,6 @@ version was removed (D-029).
 | Choosing a picture for the start page through the dialog of Windows | Copying and reading the picture is tested, the dialog is not | 7 |
 | Updating a published 0.20.0 to the next version | It cannot close itself, so the wizard offers "Close Aegis". This was tried with small stand-in programs, not with 0.20.0 (D-075) | 7 |
 | Memory of films on other sites, live streams and longer films | Measured with YouTube, at most five minutes of one film (D-075) | 7 |
+| Sites that really need a way into the network, such as those for signing with a USB key | The rule is tested with pages of our own only (D-076) | 7 |
+| Many servers that speak only HTTP/1.1 | They get one connection for each request that runs, as before. Other browsers stop at six (D-076) | 7 |
 | A negative `duration` of a request in `performance` | Seen once, on irctc.co.in. No test page shows it (D-075) | 7 |

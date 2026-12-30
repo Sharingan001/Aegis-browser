@@ -2139,3 +2139,70 @@ The seventh, of LinkedIn itself, did not come for another reason, which was not 
 **Tests:** `an_answer_waits_for_the_next_beat`, `windows_know_why_they_close_and_are_listed`, `what_arrives_begins_again_when_it_changes_or_was_away` (unit tests), `a_long_film_does_not_fill_its_room` (`aegis-pieces`),
 `aegis_closes_only_when_the_user_agrees` and `only_cells_are_opened_again` (`setup/src/tests.rs`), `pages_can_work_later` and `small_surfaces_hold_everything` (`tests/live.rs`).
 By hand: `a_real_update_opens_the_same_windows` updates a real Aegis with two windows in folders of its own. Both were back after 2.8 seconds.
+
+## D-076 - 2026-12-30 - Sites do not reach the user's network, and seven more findings
+
+**Asked by the owner:** an analysis of the whole code, and then the repair of what it found.
+
+### The way into the user's network
+
+**What was wrong:** any site could talk to programs on this computer and to devices beside it, such as the router. Shown with a page of the internet that reached a test server on `127.0.0.1` with a picture and with `fetch`.
+Such devices often trust whoever is that near. Chrome asks the user since 2025.
+
+- **The rule** (`Rules::let_go` in `src/engine.rs`): from the internet into the network a request goes only if the user allowed the site. It covers pictures, frames, scripts, workers, WebSockets, redirects and forms.
+  The way back is open, and pages of the network may use the network. A link or a typed address may lead there, but not a form: it could give orders.
+- **Aegis asks once** for each site and session, and says which site wants to go where. The list of allowed sites is in the settings and does not go into other Cells. In Research (Tor) nothing can be allowed.
+- **Where a name leads** says only the DNS server, so a request waits until Aegis knows. The connection then uses the same answer. Measured: the request went on in the same millisecond as the answer came.
+- **A name keeps its place** as long as the window is open (DNS rebinding). If it led to the internet before, an answer with an address of the network is refused. The other way round as well: an old connection to the router could still be open under this name.
+  If an answer has both, only the addresses of the internet are used.
+- **What the engine did not ask about stays closed.** The relay lets no page into the network under a name that nobody has looked up. Downloads and Site X-ray, which the user starts, have a login of their own and may go there.
+- **Patch 69** (`vendor/servo-net`): the engine says which page asks. Before, it said what the page lets others know, and a page can hide that.
+
+**Alternatives:** asking for each device is more exact, but the user would see more questions that they cannot judge. A signal from the device itself (Private Network Access) was given up by its authors, because few devices send it.
+
+### Connections
+
+**What was wrong:** the engine's network library opens a connection for every request that finds none that is ready. BBC took 407 connections for 18 names. Each asked the DNS server again, which took 0.17 seconds in the middle.
+
+| Repair | Where |
+|---|---|
+| **Patch 70:** only the first four requests to a server open connections. The others wait until one is ready, and share it if the server speaks HTTP/2 | `vendor/servo-net/turns.rs` |
+| An answer of the DNS server is kept as long as it says, at least one and at most ten minutes. Only in memory, and only in this window | `src/relay.rs` |
+| Whoever asks for the same name meanwhile gets the same answer. If the server takes longer than 0.25 seconds, Aegis asks it a second time | the same |
+| The relay copies 32 KB at a time and sends small pieces at once. The same data takes a third of the work | the same |
+
+Measured on real sites with an empty cache on a fast line, one after another, old and new in turns. Times are medians of 5 rounds (BBC, GitHub) and of 9 to 10 (NDTV, Wikipedia).
+
+| Site | Connections before | Now | Page built before | Now |
+|---|---|---|---|---|
+| BBC | 407 | 33 | 0.79 s | 0.82 s |
+| GitHub | 104 to 131 | 7 | 1.43 s | 1.41 s |
+| NDTV | 170 to 186 | 46 | 1.88 s | 1.79 s |
+| Wikipedia | 185 | 16 | 1.41 s | 1.09 s |
+
+So a page needs about a tenth of the connections, and on NDTV a quarter. The time is about the same here, because this line is fast and single loads differ by more than half a second. Each connection that is not opened saves a TLS handshake on both sides.
+On a slow line that should count for more, but this was not measured.
+
+Tried first and not taken: a single connection. GitHub's 110 scripts then took 500 ms each instead of 110, because a connection is slow at first. A larger window for receiving helps as well, but limits fast lines.
+
+### Smaller repairs
+
+- **Windows protects the processes of pages more** (`src/sandbox.rs`): libraries and memory lie somewhere else at each start, a damaged heap ends the process, Windows reads no fonts of pages, no library comes from another computer, from a program with few rights or through old doors
+  of Windows, and other processes cannot train the processor's guesses. Not possible: "no code made while running" (the script engine makes some) and "only files signed by Microsoft". Left out: strict checks of handles, because a harmless mistake in a decoder of Windows would then end the page.
+- **More risky files carry a warning** when they are downloaded, such as `.reg`, `.url`, `.vhdx`, `.docm` and `.xlsm`.
+- **No module needs another in a circle.** Fourteen did. What they share is now in `address`, `system`, `ledger` and `decoder`. A test keeps it so.
+- **The two longest functions are tables now.** `View::panel` had 690 lines and `Browser::act` 432. Each choice has a method of its own.
+
+### Not repaired: a hole in SQLite
+
+RUSTSEC-2026-0459 is in the SQLite 3.51.1 that comes with Servo and Arti. It needs a database that somebody less trusted has written. Aegis opens only databases that Servo and Arti made in the folder of the Cell, and no site can write there.
+The repair is only in versions that Servo 0.9.0 and Arti 0.49 do not accept. It comes with the next Servo.
+
+### A test that failed on GitHub
+
+`link_guard_follows_every_way_in` failed there once. While the engine still finishes with an address that was stopped, it ignores the next one, and nothing says when that is over. The test did not try again, as people do. On two slow processor cores it failed 7 of 8 times. Now it passes 8 of 8.
+
+**Tests:** `sites_do_not_reach_the_network` and `one_connection_carries_a_page` (`tests/live.rs`; the second sees 41 connections without patch 70), `names_do_not_move_into_the_network`, `flags_disguised_and_risky_files` and
+`no_modules_need_each_other_in_a_circle` (unit tests). Every page process of every live test asks Windows whether its protections are on.
+
+**Limits:** a page can still lead the tab itself to a device with a link, as in other browsers. A site that is allowed may reach every device, not only one. Servers with HTTP/1.1 only still get one connection for each request that runs.

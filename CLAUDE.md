@@ -18,7 +18,7 @@ Parts the current phase needs. The full text in one file is only in the Git hist
 2. No custom browser engine, TLS, cryptography, or password vault.
 3. Order of preference: Servo preferences -> Servo's embedding API -> built-in Rust
    modules and Aegis UI -> engine patches (numbered, each with reason + test). They
-   are in `vendor/servo-net`, `vendor/servo-script`, `vendor/servo-script-bindings`, `vendor/servo-layout`, `vendor/servo-paint`, `vendor/servo-pixels`, `vendor/servo-constellation`, `vendor/stylo`, `vendor/servo-fonts` and `vendor/surfman` (D-035, D-043, D-046, D-051, D-052, D-053, D-055, D-056, D-058, D-059, D-060, D-061, D-062, D-063, D-064, D-065, D-066, D-067, D-068, D-069, D-070, D-071, D-072, D-074, D-075). Search for `Aegis patch`.
+   are in `vendor/servo-net`, `vendor/servo-script`, `vendor/servo-script-bindings`, `vendor/servo-layout`, `vendor/servo-paint`, `vendor/servo-pixels`, `vendor/servo-constellation`, `vendor/stylo`, `vendor/servo-fonts` and `vendor/surfman` (D-035, D-043, D-046, D-051, D-052, D-053, D-055, D-056, D-058, D-059, D-060, D-061, D-062, D-063, D-064, D-065, D-066, D-067, D-068, D-069, D-070, D-071, D-072, D-074, D-075, D-076). Search for `Aegis patch`.
 4. Web content is untrusted; never expose privileged APIs to it. Services consume
    structured events only.
 5. Fail closed. Never silently fall back (especially in Tor mode).
@@ -59,6 +59,7 @@ are checked against this version. Re-run every check before changing it.
 - The engine is built with its feature `subtlecrypto` (D-054). `cargo test --release --test live -- <name> <name>` runs only some live tests.
 - Checks: `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`,
   `cargo test --release`.
+- What several modules need goes below them: addresses in `src/address.rs`, time in `src/system.rs` (D-076). A test refuses modules that need each other in a circle.
 - A new control needs a scene in `src/window/controls.rs` if it is on a new page or panel (D-044).
 - Installer: `setup\make.ps1 -Browser <aegis.exe> -Target <short folder>` builds and tests it. `setup/` is a
   crate of its own: run fmt, clippy and `cargo test --release --bins` there too. The last one is safe where Aegis is installed;
@@ -69,7 +70,7 @@ are checked against this version. Re-run every check before changing it.
 - Release: replace both files in `src/lists/` with new ones (D-050), then raise the version in Cargo.toml (and `Cargo.lock`) on `main`. GitHub then builds, signs and
   publishes it (D-039). Never commit, print or read the private update key.
 - Tests use servers on this computer only, except `real_tor`, which runs only when named.
-- `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032), `vendor/adblock` (D-050), `vendor/servo-net` (D-035, D-043, D-046, D-053, D-056, D-060, D-072),
+- `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032), `vendor/adblock` (D-050), `vendor/servo-net` (D-035, D-043, D-046, D-053, D-056, D-060, D-072, D-076),
   `vendor/servo-script` (D-046, D-051, D-052, D-055, D-058, D-060, D-063, D-064, D-066 to D-069, D-071, D-072, D-074, D-075), `vendor/servo-script-bindings` (D-058, D-064, D-068, D-075),
   `vendor/servo-layout` (D-061 to D-072), `vendor/servo-paint` (D-067, D-072, D-075), `vendor/servo-pixels` (D-072), `vendor/servo-constellation` (D-074), `vendor/stylo` (D-061, D-063, D-064, D-068 to D-070), `vendor/surfman` (D-059) and `vendor/servo-fonts` (D-055, D-065) are changed copies. Check them when updating Servo or Arti. GitHub compiles them again only through `.github/changed-libraries.ps1` (D-045). Test the second with `cargo test -p ipc-channel --lib`, `surfman` with `cargo test -p surfman --lib`, and the layout and the painter with `cargo test --release -p servo-layout --lib` and `-p servo-paint --lib`.
 - `cargo run --release --example site -- <folder> on 12 <address>` opens a real site and prints its errors. For looking by hand.

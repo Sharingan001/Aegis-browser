@@ -54,6 +54,8 @@ closes, except files you download.
 
 - **Sandbox:** page code cannot open your files, use the network or start programs.
 - **Encrypted DNS:** outside Tor, site names are looked up over HTTPS only, with no fallback.
+- **Your network stays yours:** a site cannot reach your router, printer or programs on this computer until you allow it. Aegis asks
+  once for each site.
 - **Cookies stay with their site:** a site inside another site, such as a tracker, gets no cookies and
   no storage. Click "Encrypted to ..." to allow it for a site that needs it.
 - **Ads and trackers are blocked** before a request leaves, with the EasyList and EasyPrivacy lists. The
