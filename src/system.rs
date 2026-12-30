@@ -310,6 +310,17 @@ mod tests {
         }
     }
 
+    /// Asked for in `branding/aegis.manifest`. Windows before 2020 does not know it.
+    #[test]
+    fn the_newer_memory_manager_is_on() {
+        unsafe extern "system" {
+            fn GetProcessHeap() -> *const u32;
+        }
+        // SAFETY: Both kinds begin with more than this, and mark themselves at this place.
+        let mark = unsafe { GetProcessHeap().add(4).read() };
+        assert_eq!(mark, 0xddee_ddee);
+    }
+
     #[test]
     fn days_have_names_and_times_are_written() {
         let now = now();

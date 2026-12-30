@@ -10,6 +10,11 @@ fn main() {
     println!("cargo:rustc-link-arg=delayimp.lib");
     // A test program that does not use them is no problem.
     println!("cargo:rustc-link-arg=/IGNORE:4199");
+    // The tests get it as well, or they would test another memory manager than people use.
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("branding/aegis.manifest");
+    println!("cargo:rerun-if-changed=branding/aegis.manifest");
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
     winresource::WindowsResource::new()
         .set_icon("branding/icons/aegis.ico")
         .set("ProductName", "Aegis")
