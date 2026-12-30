@@ -65,6 +65,13 @@ const REST_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 })
 const WAITS_FOR: Duration = Duration::from_millis(500);
 /// It takes less time to wait for a download to get this far than to start another one.
 const NEAR: u64 = 1 << 20;
+/// So many pictures wait to be shown at most, and at least so many also of a film in 4K.
+const MOST_PICTURES: usize = 8;
+const LEAST_PICTURES: usize = 3;
+/// What they may take together, as much as the most of them in Full HD.
+const ROOM_FOR_PICTURES: usize = MOST_PICTURES * 1920 * 1088 * 4;
+/// Nor does it help to have more seconds than this in advance.
+const PICTURES_AHEAD: f64 = 0.3;
 const SOUND: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 const PICTURE: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
@@ -918,6 +925,21 @@ impl Buffer for Pixels {
     }
 }
 
+/// Whether to decode another picture in advance. More of them bridge a moment in which the computer
+/// is busy. A film that stands still needs only a few.
+fn wants_picture(waiting: &VecDeque<(f64, VideoFrame)>, runs: bool) -> bool {
+    let (Some((first, _)), Some((last, frame))) = (waiting.front(), waiting.back()) else {
+        return true;
+    };
+    let size = |frame: &VideoFrame| frame.get_width() as usize * frame.get_height() as usize * 4;
+    let all: usize = waiting.iter().map(|(_, frame)| size(frame)).sum();
+    waiting.len() < LEAST_PICTURES
+        || (runs
+            && waiting.len() < MOST_PICTURES
+            && all + size(frame) <= ROOM_FOR_PICTURES
+            && last - first < PICTURES_AHEAD)
+}
+
 // ---- One player ---------------------------------------------------------------------------
 
 struct State {
@@ -1080,6 +1102,9 @@ impl Shared {
         } else {
             Err(MF_E_TOPO_CODEC_NOT_FOUND.into())
         };
+        // Decoder and film are gone. Otherwise the graphics card is given back only while Windows
+        // ends the thread, and holds up others that begin or end.
+        leave_card();
         if let Err(e) = result
             && !self.state.lock().unwrap().stopped
         {
@@ -1150,6 +1175,8 @@ impl Shared {
         let spare = Spare::default();
         // The time after the last picture that was shown, or waits to be.
         let mut pictures_until: f64 = 0.0;
+        // The time of the last picture that was decoded.
+        let mut newest = f64::NEG_INFINITY;
         let mut frames_ended = size.is_none();
         // Where to start showing. After a jump the decoder begins a little earlier.
         let mut target = 0.0;
@@ -1179,6 +1206,7 @@ impl Shared {
                 (target, seeking) = (time, true);
                 (end, over) = (time, false);
                 pictures_until = time;
+                newest = f64::NEG_INFINITY;
                 source.go_to(time)?;
                 continue;
             }
@@ -1211,6 +1239,7 @@ impl Shared {
                 drop(state);
                 frames_ended = size.is_none();
                 (target, pictures_until) = (time, time);
+                newest = f64::NEG_INFINITY;
                 if time > 0.0 {
                     source.go_to(time)?;
                 }
@@ -1292,7 +1321,7 @@ impl Shared {
             }
 
             let wants_sound = !state.sound_ended && state.sound.len() < RATE as usize / 2;
-            let wants_frame = !frames_ended && frames.len() < 3;
+            let wants_frame = !frames_ended && wants_picture(&frames, runs);
             // What is not there yet: sound, a picture.
             let mut missing = [false; 2];
             if wants_sound && (!wants_frame || state.sound.len() < RATE as usize / 4) {
@@ -1324,6 +1353,11 @@ impl Shared {
                     }
                 };
                 let (time, length) = (data.time(), data.length());
+                // Another quality begins with pictures that were there already in the one before.
+                if self.film.get().is_some() && time <= newest {
+                    continue;
+                }
+                newest = time;
                 end = end.max(time + length);
                 pictures_until = time + length;
                 if time + length <= target && target > 0.0 {
@@ -2074,7 +2108,66 @@ mod tests {
         player.stop().unwrap();
     }
 
-    /// Only where Windows has these decoders, which it gets from its store.
+    #[test]
+    fn another_quality_shows_no_picture_twice() {
+        let (callback, events) = events();
+        let screen = Screen::default();
+        let renderer = Arc::new(Mutex::new(screen.clone()));
+        let player = FilePlayer::new(ClientContextId::build(1, 1), callback, Some(renderer));
+        let id = MediaStreamId::new();
+        let film = Film::new(id.id().as_u128());
+        player.set_stream(&id, true).unwrap();
+        let picture = film.add_buffer(aegis_pieces::Container::Mp4);
+        film.add(picture, PICTURES, &mut as_it_is()).unwrap();
+        film.set_ended(true);
+        player.play().unwrap();
+        wait(&events, |event| {
+            matches!(event, PlayerEvent::PositionChanged(at) if at > 1.4).then_some(())
+        });
+        // The second that is being shown and all later ones come once more, with a new start.
+        let parts = cut(PICTURES);
+        let again = [parts[0], parts[2], parts[3], parts[4]].concat();
+        film.add(picture, &again, &mut as_it_is()).unwrap();
+        film.set_ended(true);
+        wait(&events, |event| {
+            matches!(event, PlayerEvent::EndOfStream).then_some(())
+        });
+        let seen = film.seen();
+        assert!(seen.shown + seen.dropped <= 120, "{seen:?}");
+        let shown = screen.0.lock().unwrap().clone();
+        let mut seconds: Vec<_> = shown.iter().map(|pixel| second_of(pixel)).collect();
+        seconds.dedup();
+        assert_eq!(seconds, [0, 1, 2, 3]);
+
+        // The user may go back.
+        player.seek(0.5).unwrap();
+        wait(&events, |event| {
+            matches!(event, PlayerEvent::SeekDone(_)).then_some(())
+        });
+        assert_eq!(second_of(screen.0.lock().unwrap().last().unwrap()), 0);
+        player.stop().unwrap();
+    }
+
+    #[test]
+    fn large_pictures_wait_in_smaller_numbers() {
+        let waiting = |(width, height), rate: f64, runs| {
+            let mut waiting = VecDeque::new();
+            while wants_picture(&waiting, runs) {
+                let pixels = Pixels(Arc::default(), Spare::default());
+                let frame = VideoFrame::new(width, height, Arc::new(pixels)).unwrap();
+                waiting.push_back((waiting.len() as f64 / rate, frame));
+            }
+            waiting.len()
+        };
+        assert_eq!(waiting((640, 360), 60.0, true), 8);
+        assert_eq!(waiting((1920, 1080), 60.0, true), 8);
+        assert_eq!(waiting((1920, 1080), 24.0, true), 8);
+        assert_eq!(waiting((2560, 1440), 60.0, true), 4);
+        assert_eq!(waiting((3840, 2160), 60.0, true), 3);
+        assert_eq!(waiting((640, 360), 5.0, true), 3, "enough seconds");
+        assert_eq!(waiting((640, 360), 60.0, false), 3, "it stands still");
+    }
+
     /// Waits until the player has given back its decoder.
     fn wait_for_rest(player: &FilePlayer) {
         let started = Instant::now();
@@ -2194,6 +2287,7 @@ mod tests {
         assert_eq!(seconds, [1, 2, 3]);
     }
 
+    /// Only where Windows has these decoders, which it gets from its store.
     #[test]
     fn films_of_other_kinds_are_decoded() {
         for (name, format, container, data) in [

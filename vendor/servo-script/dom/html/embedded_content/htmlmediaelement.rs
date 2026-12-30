@@ -79,7 +79,9 @@ use crate::dom::element::{
 use crate::dom::event::Event;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::html::embedded_content::media_elements::media_frame_renderer::MediaFrameRenderer;
+use crate::dom::html::embedded_content::media_elements::media_frame_renderer::{
+    FrameSender, MediaFrameRenderer,
+};
 use crate::dom::html::htmlaudioelement::HTMLAudioElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlsourceelement::HTMLSourceElement;
@@ -2360,7 +2362,10 @@ impl HTMLMediaElement {
         let video_renderer: Option<Arc<Mutex<dyn VideoFrameRenderer>>> = match self.media_type_id()
         {
             HTMLMediaElementTypeId::HTMLAudioElement => None,
-            HTMLMediaElementTypeId::HTMLVideoElement => Some(self.video_renderer.clone()),
+            // Aegis patch 77: each player gets its own way to the renderer.
+            HTMLMediaElementTypeId::HTMLVideoElement => {
+                Some(Arc::new(Mutex::new(FrameSender::new(&self.video_renderer))))
+            },
         };
 
         let audio_renderer = self.audio_renderer.borrow().as_ref().cloned();
@@ -2930,8 +2935,11 @@ impl HTMLMediaElement {
             return;
         }
 
+        let drawn = self.owner_document().current_rendering_epoch();
         let (frame, is_shown) = {
-            let renderer = self.video_renderer.lock().unwrap();
+            let mut renderer = self.video_renderer.lock().unwrap();
+            // Aegis patch 77.
+            renderer.forget_old_frames(drawn);
             (renderer.current_frame(), renderer.is_shown())
         };
         if let Some(frame) = frame {

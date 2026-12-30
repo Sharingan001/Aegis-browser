@@ -9,6 +9,7 @@ use layout_api::MediaFrame;
 use media::{GLPlayerMsg, GLPlayerMsgForward, WindowGLContext};
 use paint_api::{CrossProcessPaintApi, ImageUpdate, SerializableImageData};
 use pixels::RasterImage;
+use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory};
 use servo_base::id::WebViewId;
 use servo_media::player::video::{VideoFrame, VideoFrameRenderer};
@@ -68,17 +69,24 @@ impl FrameHolder {
     }
 }
 
+/// Aegis patch 77: so many pictures of earlier sizes wait at most until the page shows the new one.
+const MOST_OLD: usize = 2;
+
 #[derive(MallocSizeOf)]
 pub(crate) struct MediaFrameRenderer {
     webview_id: WebViewId,
+    /// Aegis patch 77: counts the players. Only the last one may show something.
+    turn: usize,
     player_id: Option<usize>,
     #[conditional_malloc_size_of]
     glplayer_id: Arc<RwLock<Option<u64>>>,
     paint_api: CrossProcessPaintApi,
     player_context: WindowGLContext,
     current_frame: Option<MediaFrame>,
-    old_frame: Option<ImageKey>,
-    very_old_frame: Option<ImageKey>,
+    /// Aegis patch 77: pictures of earlier sizes, of which one can still be on the screen.
+    old_frames: Vec<ImageKey>,
+    /// Aegis patch 77: how often the page was drawn when it did not show the current one yet.
+    drawn_before: Option<Epoch>,
     current_frame_holder: Option<FrameHolder>,
     /// <https://html.spec.whatwg.org/multipage/#poster-frame>
     poster_frame: Option<MediaFrame>,
@@ -95,13 +103,14 @@ impl MediaFrameRenderer {
     ) -> Self {
         Self {
             webview_id,
+            turn: 0,
             player_id: None,
             glplayer_id: Arc::new(RwLock::new(None)),
             paint_api,
             player_context,
             current_frame: None,
-            old_frame: None,
-            very_old_frame: None,
+            old_frames: Vec::new(),
+            drawn_before: None,
             current_frame_holder: None,
             poster_frame: None,
             shown: None,
@@ -114,6 +123,20 @@ impl MediaFrameRenderer {
 
     pub(crate) fn is_shown(&self) -> bool {
         self.shown.is_some() && self.shown == self.current_frame.map(|frame| frame.image_key)
+    }
+
+    /// Aegis patch 77: deletes the pictures of earlier sizes once the page was drawn with the
+    /// current one. Upstream does it after two pictures, and the film was gone until then. Call it
+    /// on the script thread, with how often the page was drawn: layout may have taken the current
+    /// one already, but only drawing sends it to the screen.
+    pub(crate) fn forget_old_frames(&mut self, drawn: Epoch) {
+        if !self.is_shown() {
+            self.drawn_before = Some(drawn);
+        } else if !self.old_frames.is_empty() && *self.drawn_before.get_or_insert(drawn) != drawn {
+            let updates = self.old_frames.drain(..).map(ImageUpdate::DeleteImage);
+            self.paint_api
+                .update_images(self.webview_id.into(), updates.collect());
+        }
     }
 
     pub(crate) fn current_frame(&self) -> Option<MediaFrame> {
@@ -187,6 +210,7 @@ impl MediaFrameRenderer {
 
     pub(crate) fn reset(&mut self) {
         self.player_id = None;
+        self.turn += 1;
 
         if let Some(glplayer_id) = self.glplayer_id.write().unwrap().take() {
             self.player_context
@@ -201,13 +225,10 @@ impl MediaFrameRenderer {
             updates.push(ImageUpdate::DeleteImage(current_frame.image_key));
         }
 
-        if let Some(old_image_key) = self.old_frame.take() {
+        for old_image_key in self.old_frames.drain(..) {
             updates.push(ImageUpdate::DeleteImage(old_image_key));
         }
-
-        if let Some(very_old_image_key) = self.very_old_frame.take() {
-            updates.push(ImageUpdate::DeleteImage(very_old_image_key));
-        }
+        self.drawn_before = None;
 
         if !updates.is_empty() {
             self.paint_api
@@ -232,79 +253,48 @@ impl Drop for MediaFrameRenderer {
     }
 }
 
-impl VideoFrameRenderer for MediaFrameRenderer {
-    fn render(&mut self, frame: VideoFrame) {
-        if self.player_id.is_none() ||
-            (frame.is_gl_texture() && self.glplayer_id.read().unwrap().is_none())
-        {
-            return;
-        }
+impl MediaFrameRenderer {
+    /// Whether the player with this number may show such a picture now.
+    fn takes(&self, turn: usize, frame: &VideoFrame) -> bool {
+        self.turn == turn &&
+            self.player_id.is_some() &&
+            (!frame.is_gl_texture() || self.glplayer_id.read().unwrap().is_some())
+    }
 
-        // Aegis patch 21: the answer comes after the picture before this one was taken. Without
-        // waiting for it, a slow computer gets more pictures than it can draw, and keeps them
-        // all: 15 GB after some seconds in 4K.
-        let _ = self.paint_api.generate_image_key_blocking(self.webview_id);
-
-        let mut updates = smallvec::smallvec![];
-
-        if let Some(old_image_key) =
-            std::mem::replace(&mut self.very_old_frame, self.old_frame.take())
-        {
-            updates.push(ImageUpdate::DeleteImage(old_image_key));
-        }
-
+    /// Shows a picture. `pixels` are missing if it is a texture. `new_image_key` is only used for
+    /// another size than before.
+    fn show(
+        &mut self,
+        frame: VideoFrame,
+        pixels: Option<GenericSharedMemory>,
+        new_image_key: ImageKey,
+    ) {
+        let (width, height) = (frame.get_width(), frame.get_height());
         let descriptor = ImageDescriptor::new(
-            frame.get_width(),
-            frame.get_height(),
+            width,
+            height,
             ImageFormat::BGRA8,
             ImageDescriptorFlags::empty(),
         );
+        let mut updates = smallvec::smallvec![];
 
-        match &mut self.current_frame {
+        match self.current_frame {
             Some(current_frame)
-                if current_frame.width == frame.get_width() &&
-                    current_frame.height == frame.get_height() =>
+                if current_frame.width == width && current_frame.height == height =>
             {
-                if !frame.is_gl_texture() {
+                if let Some(pixels) = pixels {
                     updates.push(ImageUpdate::UpdateImage(
                         current_frame.image_key,
                         descriptor,
-                        SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(
-                            frame.get_data(),
-                        )),
+                        SerializableImageData::Raw(pixels),
                         None,
                     ));
                 }
-
-                self.current_frame_holder
-                    .get_or_insert_with(|| FrameHolder::new(frame.clone()))
-                    .set(frame);
-
-                if let Some(old_image_key) = self.old_frame.take() {
-                    updates.push(ImageUpdate::DeleteImage(old_image_key));
-                }
             },
-            Some(current_frame) => {
-                self.old_frame = Some(current_frame.image_key);
-
-                let Some(new_image_key) =
-                    self.paint_api.generate_image_key_blocking(self.webview_id)
-                else {
-                    return;
-                };
-
-                /* update current_frame */
-                current_frame.image_key = new_image_key;
-                current_frame.width = frame.get_width();
-                current_frame.height = frame.get_height();
-
-                // FIXME: This code is duplicated below this branch
-                let image_data = self
-                    .glplayer_id
-                    .read()
-                    .unwrap()
-                    .filter(|_| frame.is_gl_texture())
-                    .map(|glplayer_id| {
+            before => {
+                let image_data = match (pixels, *self.glplayer_id.read().unwrap()) {
+                    (Some(pixels), _) => SerializableImageData::Raw(pixels),
+                    (None, Some(glplayer_id)) => {
                         let texture_target = if frame.is_external_oes() {
                             ImageBufferKind::TextureExternal
                         } else {
@@ -317,17 +307,28 @@ impl VideoFrameRenderer for MediaFrameRenderer {
                             image_type: ExternalImageType::TextureHandle(texture_target),
                             normalized_uvs: false,
                         })
-                    })
-                    .unwrap_or_else(|| {
-                        SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(
-                            frame.get_data(),
-                        ))
-                    });
+                    },
+                    (None, None) => return,
+                };
 
-                self.current_frame_holder
-                    .get_or_insert_with(|| FrameHolder::new(frame.clone()))
-                    .set(frame);
-
+                if let Some(before) = before {
+                    // Aegis patch 77: what layout never took cannot be on the screen.
+                    if self.shown == Some(before.image_key) {
+                        self.old_frames.push(before.image_key);
+                    } else {
+                        updates.push(ImageUpdate::DeleteImage(before.image_key));
+                    }
+                    // A page in the background is not drawn, however often the size changes.
+                    if self.old_frames.len() > MOST_OLD {
+                        updates.push(ImageUpdate::DeleteImage(self.old_frames.remove(0)));
+                    }
+                }
+                self.drawn_before = None;
+                self.current_frame = Some(MediaFrame {
+                    image_key: new_image_key,
+                    width,
+                    height,
+                });
                 updates.push(ImageUpdate::AddImage(
                     new_image_key,
                     descriptor,
@@ -335,54 +336,70 @@ impl VideoFrameRenderer for MediaFrameRenderer {
                     false,
                 ));
             },
-            None => {
-                let Some(image_key) = self.paint_api.generate_image_key_blocking(self.webview_id)
-                else {
-                    return;
-                };
-
-                self.current_frame = Some(MediaFrame {
-                    image_key,
-                    width: frame.get_width(),
-                    height: frame.get_height(),
-                });
-
-                let image_data = self
-                    .glplayer_id
-                    .read()
-                    .unwrap()
-                    .filter(|_| frame.is_gl_texture())
-                    .map(|glplayer_id| {
-                        let texture_target = if frame.is_external_oes() {
-                            ImageBufferKind::TextureExternal
-                        } else {
-                            ImageBufferKind::Texture2D
-                        };
-
-                        SerializableImageData::External(ExternalImageData {
-                            id: ExternalImageId(glplayer_id),
-                            channel_index: 0,
-                            image_type: ExternalImageType::TextureHandle(texture_target),
-                            normalized_uvs: false,
-                        })
-                    })
-                    .unwrap_or_else(|| {
-                        SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(
-                            frame.get_data(),
-                        ))
-                    });
-
-                self.current_frame_holder = Some(FrameHolder::new(frame));
-
-                updates.push(ImageUpdate::AddImage(
-                    image_key, descriptor, image_data, false,
-                ));
-            },
         }
+
+        self.current_frame_holder
+            .get_or_insert_with(|| FrameHolder::new(frame.clone()))
+            .set(frame);
+
         self.paint_api
             .update_images(self.webview_id.into(), updates);
         if self.is_shown() {
             self.paint_api.generate_frame(vec![self.webview_id.into()]);
+        }
+    }
+}
+
+/// Aegis patch 77: what a player gets to show its pictures, one for each player. It waits for the
+/// window and copies the picture before it locks the renderer. Upstream did both with the lock, and
+/// script and layout stood still for so long.
+#[derive(MallocSizeOf)]
+pub(crate) struct FrameSender {
+    webview_id: WebViewId,
+    paint_api: CrossProcessPaintApi,
+    #[ignore_malloc_size_of = "Belongs to the element"]
+    renderer: Weak<Mutex<MediaFrameRenderer>>,
+    turn: usize,
+}
+
+impl FrameSender {
+    /// For a new player. The one before can show nothing from here on.
+    pub(crate) fn new(renderer: &Arc<Mutex<MediaFrameRenderer>>) -> Self {
+        let mut locked = renderer.lock().unwrap();
+        locked.turn += 1;
+        Self {
+            webview_id: locked.webview_id,
+            paint_api: locked.paint_api.clone(),
+            renderer: Arc::downgrade(renderer),
+            turn: locked.turn,
+        }
+    }
+}
+
+impl VideoFrameRenderer for FrameSender {
+    fn render(&mut self, frame: VideoFrame) {
+        let Some(renderer) = self.renderer.upgrade() else {
+            return;
+        };
+        if !renderer.lock().unwrap().takes(self.turn, &frame) {
+            return;
+        }
+
+        // Aegis patch 21: the answer comes after the picture before this one was taken. Without
+        // waiting for it, a slow computer gets more pictures than it can draw, and keeps them
+        // all: 15 GB after some seconds in 4K.
+        // The key is only a number, so nothing is left over if nobody uses it.
+        let Some(new_image_key) = self.paint_api.generate_image_key_blocking(self.webview_id)
+        else {
+            return;
+        };
+        let pixels =
+            (!frame.is_gl_texture()).then(|| GenericSharedMemory::from_arc_vec(frame.get_data()));
+
+        // The page may have taken another film in the meantime.
+        let mut renderer = renderer.lock().unwrap();
+        if renderer.takes(self.turn, &frame) {
+            renderer.show(frame, pixels, new_image_key);
         }
     }
 }
