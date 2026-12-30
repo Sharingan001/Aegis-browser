@@ -16,6 +16,11 @@ foreach ($library in Get-ChildItem vendor -Directory) {
     } else {
         "$($library.Name) is compiled again"
         # A build that stops halfway must not pass for the version before.
-        if (Test-Path $mark) { Remove-Item $mark }
+        if (Test-Path $mark) {
+            Remove-Item $mark
+            # Nothing uses the old files again, and they would be kept for ever (D-077).
+            cargo clean --release --locked --package $library.Name
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        }
     }
 }

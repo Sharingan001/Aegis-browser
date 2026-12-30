@@ -105,6 +105,12 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 tempfile = "3"
 tokio-rustls = { version = "0.26", default-features = false }
 
+# Its tests are in the library. Without this, an empty test program is linked each time.
+[[bin]]
+name = "aegis"
+path = "src/main.rs"
+test = false
+
 [[test]]
 name = "live"
 harness = false

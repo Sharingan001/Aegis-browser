@@ -20,16 +20,20 @@ jobs:
     runs-on: windows-2022
     # Only a run that has to compile the engine comes near this.
     timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.new }}
     env:
       # A short path: the engine's build files exceed Windows' limit otherwise.
       CARGO_TARGET_DIR: C:\t
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --check
-      - run: cargo fmt --check
-        working-directory: setup
+      # Another version of Rust can use nothing of what was built, so it starts anew (D-077).
       - run: |
-          "CACHE=servo-2022-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', '.github/changed-libraries.ps1') }}" >> $env:GITHUB_ENV
+          $rust = "servo-2022-$((rustc --version) -replace '[^\w.]+', '-')"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "RUST=$rust" >> $env:GITHUB_ENV
+          "CACHE=$rust-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', '.github/changed-libraries.ps1') }}" >> $env:GITHUB_ENV
       - uses: actions/cache/restore@v4
         id: cache
         with:
@@ -39,20 +43,13 @@ jobs:
           key: ${{ env.CACHE }}-success
           restore-keys: |
             ${{ env.CACHE }}-
-            servo-2022-
+            ${{ env.RUST }}-
+            servo-2022-3fc7154027
       - run: .github\changed-libraries.ps1
       - run: cargo build --release --locked --all-targets 2>&1 | Tee-Object log.txt
       - run: cargo clippy --release --locked --all-targets -- -D warnings 2>&1 | Tee-Object log.txt
         id: clippy
       - run: .github\changed-libraries.ps1 -Built
-      # Also after a failure, so that the next run continues where this one stopped.
-      - uses: actions/cache/save@v4
-        if: always() && steps.cache.outputs.cache-hit != 'true'
-        with:
-          path: |
-            ~/.cargo/registry
-            C:\t
-          key: ${{ env.CACHE }}-${{ steps.clippy.outcome }}
       # Servers come without the decoders, and the tests play a film (D-052).
       - run: Install-WindowsFeature Server-Media-Foundation
       - name: Unit tests
@@ -68,6 +65,50 @@ jobs:
       - name: Rules in the running engine
         timeout-minutes: 20
         run: cargo test --release --locked --test live 2>&1 | Tee-Object log.txt
+      # Only when Cargo.toml has a version that is not released yet. It takes the browser that was
+      # tested above, on the same computer.
+      - id: version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          $version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $released = git ls-remote --tags origin "refs/tags/v$version"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($released) { echo "$version is released" } else { "new=$version" >> $env:GITHUB_OUTPUT }
+      - run: setup\make.ps1 -Browser C:\t\release\aegis.exe -Target C:\s 2>&1 | Tee-Object log.txt
+        if: steps.version.outputs.new
+        timeout-minutes: 20
+      - uses: actions/upload-artifact@v4
+        if: steps.version.outputs.new
+        with:
+          name: installer
+          path: C:\s\release\aegis-setup.exe
+          if-no-files-found: error
+      # Shown on the run's page, which can be read without signing in.
+      - name: What failed
+        if: failure()
+        run: .github\what-failed.ps1
+      # Aegis itself is new in each run. Its old files filled this store until fetching it took
+      # ten minutes and failed. Also after a failure, so that the next run continues from here.
+      - run: cargo clean --release --locked --package aegis
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+      - uses: actions/cache/save@v4
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            C:\t
+          key: ${{ env.CACHE }}-${{ steps.clippy.outcome }}
+
+  # Needs nothing of the engine, so it runs beside it.
+  setup:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: C:\s
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+        working-directory: setup
       - run: cargo clippy --release --locked --all-targets -- -D warnings 2>&1 | Tee-Object ../log.txt
         working-directory: setup
       # Takes 20 seconds. It once waited until the whole job ended, and nothing said for what.
@@ -75,72 +116,14 @@ jobs:
         timeout-minutes: 10
         run: cargo test --release --locked --bins 2>&1 | Tee-Object ../log.txt
         working-directory: setup
-      # Shown on the run's page, which can be read without signing in.
       - name: What failed
         if: failure()
-        run: |
-          $found = Select-String log.txt -Pattern '^error|error( [A-Z]+\d+)?:|FAILED|panicked|running for over|result:' -Context 1,4 | Select-Object -First 12 | Out-String -Width 400
-          if ($found.Length -gt 3500) { $found = $found.Substring(0, 3500) }
-          echo "::error::$($found -replace '%', '%25' -replace '\r?\n', '%0A')"
-
-  # Only when Cargo.toml has a version that is not released yet. It uses the engine that the
-  # job above has built and tested.
-  installer:
-    needs: windows
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: windows-2022
-    timeout-minutes: 180
-    env:
-      CARGO_TARGET_DIR: C:\t
-    outputs:
-      version: ${{ steps.version.outputs.new }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: version
-        run: |
-          $version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          $released = git ls-remote --tags origin "refs/tags/v$version"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ($released) { echo "$version is released" } else { "new=$version" >> $env:GITHUB_OUTPUT }
-          "CACHE=servo-2022-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', '.github/changed-libraries.ps1') }}" >> $env:GITHUB_ENV
-      - uses: actions/cache/restore@v4
-        id: cache
-        if: steps.version.outputs.new
-        with:
-          path: |
-            ~/.cargo/registry
-            C:\t
-          key: ${{ env.CACHE }}-success
-          restore-keys: |
-            ${{ env.CACHE }}-
-            servo-2022-
-      - run: .github\changed-libraries.ps1
-        if: steps.version.outputs.new
-      - run: cargo build --release --locked
-        id: build
-        if: steps.version.outputs.new
-      - run: .github\changed-libraries.ps1 -Built
-        if: steps.version.outputs.new
-      - uses: actions/cache/save@v4
-        if: always() && steps.version.outputs.new && steps.cache.outputs.cache-hit != 'true'
-        with:
-          path: |
-            ~/.cargo/registry
-            C:\t
-          key: ${{ env.CACHE }}-${{ steps.build.outcome }}
-      - run: setup\make.ps1 -Browser C:\t\release\aegis.exe -Target C:\s
-        if: steps.version.outputs.new
-      - uses: actions/upload-artifact@v4
-        if: steps.version.outputs.new
-        with:
-          name: installer
-          path: C:\s\release\aegis-setup.exe
-          if-no-files-found: error
+        run: .github\what-failed.ps1
 
   # Apart from the build, so that no library's build code runs beside the signing key.
   publish:
-    needs: installer
-    if: needs.installer.outputs.version
+    needs: [windows, setup]
+    if: needs.windows.outputs.version
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -154,4 +137,4 @@ jobs:
         env:
           KEY: ${{ secrets.AEGIS_UPDATE_KEY }}
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.installer.outputs.version }}
+          VERSION: ${{ needs.windows.outputs.version }}

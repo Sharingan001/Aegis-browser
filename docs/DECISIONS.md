@@ -2228,3 +2228,22 @@ can lose when another window comes to the front. The tests now repeat such a cli
 
 **Limits:** a page can still lead the tab itself to a device with a link, as in other browsers. A site that is allowed may reach every device, not only one. Servers with HTTP/1.1 only still get one connection for each request that runs.
 The address that the provider gave to the router counts as the internet, and some routers answer there. If a fault of the engine lets a page take over its process, it can claim to be another site.
+
+## D-077 - 2026-12-30 - GitHub's run is shorter, with the same tests
+
+**Asked by the owner:** less time, without giving anything up.
+
+**What was slow:** a usual run took 37 to 50 minutes, a release 25 more, and the tests themselves 4. GitHub keeps what was built for the next run. Old files of Aegis itself were kept with it, although Aegis is compiled anew each time.
+On the author's computer they are 15 of 24 GB. Fetching took 7 to 10 minutes and saving 15 to 19. Once the fetch took so long that it failed, and the whole engine was compiled again.
+
+| Change | What it saves |
+|---|---|
+| Before saving, the files of Aegis go. So do those of a changed library before it is compiled again (`.github/changed-libraries.ps1`), and all of them when Rust has a new version | The store has 2.2 GB. Fetching it took 3 minutes, saving it 2 |
+| Saving comes last | The tests answer sooner |
+| The installer of a release is made in the same job, from the very browser that was tested | Fetching everything again and compiling Aegis a second time, about 16 minutes |
+| `setup/` has a job of its own beside it | 1 to 2 minutes |
+| `src/main.rs` has no tests, so no empty test program is linked for it | A part of the build |
+
+**Nothing is left out:** the same checks and tests run, and a release needs both jobs to pass. The key for signing is still only in a job of its own.
+
+**Not done:** splitting the live tests over several computers. They take 3 minutes, and each computer would have to fetch the store first.
