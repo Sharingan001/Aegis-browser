@@ -60,6 +60,8 @@ version was removed (D-029).
 | `scrollMargin` of an observer counts only for lists inside the page, `rootMargin` for the page itself | `pages_load_before_they_are_reached`; needs our changed `servo-script` (D-078) |
 | The decoder of Dolby from the store of Windows opens in the sandbox by its file | `dolby_sound_comes_out_of_the_right_speaker`, `films_in_pieces_play`, where it is installed (D-078) |
 | The body of a request ends in an error when the page process is gone, and nobody asks its channel again | `stopped_uploads_end`; needs our changed `servo-net` (D-079) |
+| Only the shortcut of searches for an `id` asks for the sorted elements with the same `id`, and it can do without | `same_ids_are_found`; needs our changed `servo-script` (D-080) |
+| Windows uses its newer memory manager when the manifest asks for it (Windows 10 of 2020 and later) | The unit test `the_newer_memory_manager_is_on` (D-080) |
 | Cookies and the list of HTTPS sites are on the disk a few seconds after a change | `cookies_outlive_a_crash`; needs our changed `servo-net` (D-079) |
 
 ## Read in the source, not tested

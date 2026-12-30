@@ -2351,3 +2351,28 @@ change theirs often, such as Google, then ask to sign in again. Now they are wri
 
 **Tests:** `stopped_uploads_end` (fails with the old code), `cookies_outlive_a_crash`, `an_address_that_does_not_answer_holds_up_nothing`, `another_quality_shows_no_picture_twice`, `large_pictures_wait_in_smaller_numbers`, `pictures_are_fetched_once` (patch 76), `hides_what_the_lists_name` (longer).
 **No test of their own:** patch 75, the second part of patch 74, and that script does not wait for the window (patch 77).
+
+## D-080 - 2026-12-30 - Less work for the same page
+
+**Asked by the owner:** Rust is fast, so the browser can be faster.
+
+Measured first: what the thread of the page does while a search on YouTube is scrolled, with exact lines. It was busy 94 % of the time. A quarter went into the tree of layers, 17 % into the list of what to draw, 14 % into the question
+which of some hundred elements can be seen, and 10 % into sorting elements that share an `id`. Rust was not the reason, but work that was done again and again.
+
+| Change | Before |
+|---|---|
+| **Patch 79** (`servo-script`): elements with the same `id` are sorted only when the whole page is searched for an `id` | Each search and each layout walked through the whole page as soon as one had come or gone. YouTube gives the same `id` to thousands. 300 searches in a page of 20,000 elements: 306 ms, now 8 ms |
+| **Patch 80** (`intersectionobserver.rs`): the boxes around an element are looked at once in each round | They were looked at again for each observed element |
+| **Patch 81** (`stacking_context.rs`): what is in a box with `position: relative` goes directly into the list where it belongs | It was moved up through the list of every box around it |
+| **Patch 82** (`servo-layout`) and `vendor/ipc-channel`: the memory for the last picture and the last message is used again. A thread keeps at most 2 MB for it | Both began with nothing, and were copied whenever they were full |
+| `branding/aegis.manifest`: Windows' newer memory manager ("segment heap"). It also protects its own data better | The old one. Large pages are built 7 to 14 % faster |
+
+**Result.** The same fixed work on a page of our own that is built like YouTube, processor time of the thread of the page, two runs each: 7.0 and 7.4 s before, 5.3 and 5.3 s now. Only drawing: 5.4 and 5.9 s before, 3.8 and 3.8 s now.
+On YouTube itself five runs took 9.2 s before and 8.5 s now on average, but single runs differ by more than that, because YouTube sends something else each time.
+
+**Looked at and left:**
+- Rust's strongest settings (`lto = "thin"`, `codegen-units = 1`): no gain above the noise, and 18 minutes for a build.
+- A grid lays out its parts on one thread, other layouts use three. That is in `taffy`, a library of others.
+- The tree of layers and the list of what to draw are still made anew for the whole page after each change. Doing that only for the part that changed would be the next large step, and it is a large change of the engine.
+
+**Tests:** `same_ids_are_found` (compares each search with a walk through the page, and fails if ids make searches slow), `visible_parts_are_noticed`, `layers_lie_in_order`, `the_newer_memory_manager_is_on`.
