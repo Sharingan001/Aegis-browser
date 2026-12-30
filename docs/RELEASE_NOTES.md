@@ -1,6 +1,15 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.22.1:**
+
+- **Aegis no longer slows down the longer you use it.** When a page was closed while it was still sending something, as YouTube often does, Aegis kept one processor core busy until you closed it. After a few such pages, films stuttered and pages loaded slowly.
+- **You stay signed in after a crash.** Cookies are saved a few seconds after they change. Before, Aegis saved them only when it closed in good order. With "forget on close" nothing is saved this way.
+- **Films have more pictures ready in advance,** and the page no longer waits while one is shown.
+- **Less waiting for the network:** if one address of a server does not answer, Aegis tries the next one after a quarter of a second, and notices connections that died while the computer slept.
+- **Some pictures are no longer loaded twice.**
+- **Known:** some films on YouTube start only after about five seconds. YouTube itself waits then, probably because of the ad blocker.
+
 **New in 0.22.0:**
 
 - **Fewer ads that you can see.** The places of ads are hidden as soon as a page starts, and as long as you read it. Before, Aegis waited for the whole page and stopped after eight seconds. It also follows about 300 more rules,
