@@ -695,6 +695,7 @@ impl App {
             dns_roots: crate::relay::public_roots(),
             tor: Default::default(),
             host_file: None,
+            certificates: None,
             counts_as_internet: None,
         })?;
         let (settings, last) =

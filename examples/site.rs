@@ -55,6 +55,7 @@ fn main() -> ExitCode {
         dns_roots: aegis::relay::public_roots(),
         tor: Default::default(),
         host_file: None,
+        certificates: None,
         counts_as_internet: None,
     })
     .unwrap();

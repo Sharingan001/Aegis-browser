@@ -261,6 +261,8 @@ pub struct Config {
     /// Host names the engine resolves when it connects without the relay. Set by
     /// the tests only, to show that it never does.
     pub host_file: Option<PathBuf>,
+    /// A file with the only certificates that count for pages. Set by the tests only.
+    pub certificates: Option<PathBuf>,
     /// An address of this computer that counts as the internet. Set by the tests only.
     pub counts_as_internet: Option<IpAddr>,
 }
@@ -1311,6 +1313,9 @@ impl Engine {
                     .keeps_data()
                     .then(|| config.profile.dir.join("engine")),
                 host_file: config.host_file,
+                certificate_path: config
+                    .certificates
+                    .map(|file| file.to_string_lossy().into_owned()),
                 multiprocess: true,
                 // Otherwise one failing page ends the whole browser.
                 hard_fail: false,

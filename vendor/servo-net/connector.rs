@@ -36,6 +36,7 @@ use tower::Service;
 
 use crate::async_runtime::spawn_task;
 use crate::hosts::replace_host;
+use crate::turns::Turns;
 
 pub const BUF_SIZE: usize = 32768;
 
@@ -105,11 +106,16 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Clone)]
 pub struct InstrumentedConnector<T> {
     inner: HyperRustlsHttpsConnector<T>,
+    /// Aegis patch 70.
+    turns: Turns,
 }
 
 impl<T> InstrumentedConnector<T> {
     fn new(inner: HyperRustlsHttpsConnector<T>) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            turns: Turns::default(),
+        }
     }
 }
 
@@ -290,9 +296,27 @@ where
     }
 
     fn call(&mut self, dst: Destination) -> Self::Future {
+        // Aegis patch 70: only the first few connections to a server are opened, until it is known
+        // whether one can carry everything. Without TLS it never can.
+        let host = (dst.scheme_str() == Some("https"))
+            .then(|| dst.authority().map(ToString::to_string))
+            .flatten();
+        let turns = self.turns.clone();
         let future = self.inner.call(dst);
         Box::pin(async move {
+            let turn = match host {
+                Some(host) => turns.wait(host).await?,
+                None => None,
+            };
             let stream = future.await.map_err(|error| -> BoxError { error })?;
+            if let Some(turn) = turn {
+                turn.done(match &stream {
+                    MaybeHttpsStream::Https(stream) => {
+                        stream.inner().get_ref().1.alpn_protocol() == Some(ALPN_H2.as_bytes())
+                    },
+                    MaybeHttpsStream::Http(_) => false,
+                });
+            }
             Ok(InstrumentedStream::from_maybe_https_stream(stream))
         })
     }

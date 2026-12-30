@@ -26,6 +26,7 @@ pub mod resource_thread;
 pub mod subresource_integrity;
 #[cfg(feature = "test-util")]
 pub mod test_util;
+mod turns;
 mod websocket_loader;
 
 /// Aegis patch 14: what became of a request, for the developer tools of the browser itself.

@@ -11,7 +11,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -164,6 +164,10 @@ const SCENARIOS: &[Scenario] = &[
     ("web_cryptography_works", web_cryptography_works),
     ("block_lists_are_renewed", block_lists_are_renewed),
     ("sites_do_not_share_the_cache", sites_do_not_share_the_cache),
+    (
+        "one_connection_carries_a_page",
+        one_connection_carries_a_page,
+    ),
     (
         "pages_learn_little_about_the_computer",
         pages_learn_little_about_the_computer,
@@ -672,6 +676,8 @@ struct Browser {
 /// this file only when it connects without the relay. So any request for the name
 /// that reaches a test server got around encrypted DNS.
 const HOSTS: &str = "127.0.0.1 leak.test\n";
+/// If this file is there, pages trust the certificates in it and no others.
+const TRUSTED: &str = "trusted.pem";
 
 impl Browser {
     fn start(preset: &str, dir: &Path) -> Self {
@@ -705,6 +711,7 @@ impl Browser {
             waker: Box::new(Waker(sender)),
             context: context.clone(),
             host_file: Some(host_file),
+            certificates: Some(dir.join(TRUSTED)).filter(|file| file.exists()),
             counts_as_internet: Some(INTERNET.parse().unwrap()),
         })
         .unwrap();
@@ -5615,6 +5622,131 @@ fn link_guard_follows_every_way_in(dir: &Path) {
     assert_eq!(b.js("document.title"), text("start"));
     assert!(!server.requests().iter().any(|r| r.contains("/end")));
     assert!(there.asked_for("/lie").is_none());
+}
+
+/// A server for pages that speaks HTTP/2, and counts its connections.
+struct Http2 {
+    port: u16,
+    connections: Arc<AtomicUsize>,
+    hang_up: Arc<tokio::sync::Notify>,
+}
+
+fn serve_http2(mut tls: rustls::ServerConfig) -> Http2 {
+    tls.alpn_protocols = vec![b"h2".to_vec()];
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let server = Http2 {
+        port: listener.local_addr().unwrap().port(),
+        connections: Arc::default(),
+        hang_up: Arc::default(),
+    };
+    let (connections, hang_up) = (server.connections.clone(), server.hang_up.clone());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    thread::spawn(move || {
+        runtime.block_on(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            let tls = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                connections.fetch_add(1, Ordering::Relaxed);
+                let (tls, hang_up) = (tls.clone(), hang_up.clone());
+                tokio::spawn(async move {
+                    // As if it were far away, so that everybody asks before the first one is through.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    let Ok(stream) = tls.accept(stream).await else {
+                        return;
+                    };
+                    let service = hyper::service::service_fn(|_| async {
+                        let page = Full::new(Bytes::from("<title>ready</title>"));
+                        let answer = http::Response::builder().header("content-type", "text/html");
+                        answer.header("cache-control", "no-store").body(page)
+                    });
+                    let connection = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                        .serve_connection(TokioIo::new(stream), service);
+                    let mut connection = std::pin::pin!(connection);
+                    tokio::select! {
+                        _ = connection.as_mut() => {}
+                        () = hang_up.notified() => {
+                            connection.as_mut().graceful_shutdown();
+                            let _ = connection.await;
+                        }
+                    }
+                });
+            }
+        });
+    });
+    server
+}
+
+/// Patch 70: forty files at once share a connection, if the server can do that.
+fn one_connection_carries_a_page(dir: &Path) {
+    let made = rcgen::generate_simple_self_signed(vec!["two.test".into(), "one.test".into()]);
+    let made = made.unwrap();
+    fs::write(dir.join(TRUSTED), made.cert.pem()).unwrap();
+    let tls = || {
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(made.signing_key.serialize_der().into());
+        rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key)
+        .unwrap()
+    };
+    let two = serve_http2(tls());
+    // This one speaks HTTP/1.1, and hangs up after each answer.
+    let config = Arc::new(tls());
+    let one = Server::listen(move |stream, seen| {
+        let connection = rustls::ServerConnection::new(config.clone()).unwrap();
+        let mut tls = rustls::StreamOwned::new(connection, stream);
+        let request = read_request(&mut tls);
+        if !request.is_empty() {
+            seen.lock().unwrap().push(request);
+            let _ = tls.write_all(&page("Cache-Control: no-store\r\n", "<title>ready</title>"));
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+        }
+    });
+    let connections = || two.connections.load(Ordering::Relaxed);
+    let mut b = Browser::start("standard", dir);
+    let ask = |b: &mut Browser, port: u16, name: &str| {
+        b.js(&format!(
+            "window.came = window.failed = 0;
+            for (let i = 0; i < 40; i++)
+                fetch(`https://{name}:{port}/${{i}}`, {{mode: 'no-cors'}}).then(() => came++, () => failed++); 0"
+        ));
+        b.wait("forty answers", |b| {
+            b.js("came + failed") == JSValue::Number(40.0)
+        });
+        b.js("came")
+    };
+    let all = JSValue::Number(40.0);
+
+    let address = format!("https://two.test:{}/", two.port);
+    b.engine.navigate(&b.tab, Url::parse(&address).unwrap());
+    b.wait_title("ready");
+    assert_eq!(ask(&mut b, two.port, "two.test"), all);
+    assert_eq!(connections(), 1);
+    // The server ends the connection. Of the next forty, the first four may open one.
+    two.hang_up.notify_waiters();
+    b.settle();
+    assert_eq!(ask(&mut b, two.port, "two.test"), all);
+    let now = connections();
+    assert!((2..=5).contains(&now), "{now}");
+    // A port where nobody answers. They do not fail one after the other.
+    let nobody = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = nobody.local_addr().unwrap().port();
+    drop(nobody);
+    assert_eq!(ask(&mut b, port, "two.test"), JSValue::Number(0.0));
+
+    // Nobody knows yet that this server speaks only HTTP/1.1.
+    assert_eq!(ask(&mut b, one.port, "one.test"), all);
+    assert_eq!(connections(), now);
 }
 
 /// Every way from a site of the internet to this computer or its network. The user is asked once.

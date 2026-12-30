@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,9 @@ use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use rustls::{ClientConfig, RootCertStore};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional_with_sizes,
+};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
 use tokio::time::timeout;
@@ -35,8 +38,12 @@ use crate::address::{private_v4, private_v6, site_of};
 pub const DEFAULT_RESOLVER: &str = "https://9.9.9.9/dns-query";
 const A: u16 = 1;
 const AAAA: u16 = 28;
+/// When to ask the DNS server a second time.
+const AGAIN: Duration = Duration::from_millis(250);
 /// How many seconds an answer is kept, whatever it says itself.
 const KEPT: (u64, u64) = (60, 600);
+/// What it copies at a time. With 8 KB, the usual size, the same data takes three times the work.
+const BUFFER: usize = 32 * 1024;
 /// A page can make up any number of names.
 const MAX_ANSWERS: usize = 2_000;
 const MAX_PLACES: usize = 50_000;
@@ -288,18 +295,21 @@ impl Dns {
         let before = places.get(name).copied();
         let (place, found) = match (internet.is_empty(), near.is_empty()) {
             (true, true) => return Ok(Vec::new()),
-            // Otherwise a site could let its own name lead to the router, and read what it says
-            // as if it were its own page (DNS rebinding).
-            (true, false) if before == Some(Place::Internet) => {
-                return Err(io::ErrorKind::PermissionDenied);
-            }
             (true, false) => (Place::Near, near),
-            // Of both kinds only these, for the same reason.
+            // Of both kinds only these, or a site could choose which one a page gets.
             (false, _) => (Place::Internet, internet),
         };
-        // Names that are not noted never lead into the network, see `Relay::connect`.
-        if before.is_some() || places.len() < MAX_PLACES {
-            places.insert(name.to_owned(), place);
+        match before {
+            // Otherwise a site could let its own name lead to the router, and read what it says
+            // as if it were its own page (DNS rebinding). The other way round is as bad: an old
+            // connection to the router can still be open under this name.
+            Some(before) if before != place => return Err(io::ErrorKind::PermissionDenied),
+            Some(_) => {}
+            // One that is not noted never leads into the network, see `Relay::connect`.
+            None if places.len() >= MAX_PLACES => {}
+            None => {
+                places.insert(name.to_owned(), place);
+            }
         }
         Ok(found)
     }
@@ -352,8 +362,22 @@ impl Dns {
                 .map_err(io::Error::other)?;
             addresses(&body.to_bytes(), kind).ok_or(io::ErrorKind::InvalidData.into())
         };
-        // The second try gets a new connection if the first one had died.
-        match timeout(Duration::from_secs(5), once()).await {
+        // One question in ten takes several times as long as the others, and everything on the
+        // page then waits for it. A second one mostly overtakes it.
+        let (first, second) = (once(), async {
+            tokio::time::sleep(AGAIN).await;
+            once().await
+        });
+        let either = async {
+            let (mut first, mut second) = (pin!(first), pin!(second));
+            tokio::select! {
+                Ok(found) = &mut first => Ok(found),
+                Ok(found) = &mut second => Ok(found),
+                else => Err(io::Error::other("no answer")),
+            }
+        };
+        // The last try gets a new connection if the first one had died.
+        match timeout(Duration::from_secs(5), either).await {
             Ok(Ok(found)) => Ok(found),
             _ => timeout(Duration::from_secs(5), once()).await?,
         }
@@ -361,6 +385,8 @@ impl Dns {
 }
 
 async fn serve(relay: Arc<Relay>, mut client: TcpStream) {
+    // Small pieces, such as a question or the end of an answer, must not wait for more.
+    let _ = client.set_nodelay(true);
     let answer = match timeout(Duration::from_secs(10), read_head(&mut client)).await {
         Ok(Ok(head)) => match relay.target(&head) {
             Ok((host, port, own)) => match relay.connect(&host, port, own).await {
@@ -368,7 +394,9 @@ async fn serve(relay: Arc<Relay>, mut client: TcpStream) {
                     let ok = b"HTTP/1.1 200 OK\r\n\r\n";
                     if client.write_all(ok).await.is_ok() {
                         // Either side may hang up at any time; that is not an error.
-                        let _ = copy_bidirectional(&mut client, &mut server).await;
+                        let _ =
+                            copy_bidirectional_with_sizes(&mut client, &mut server, BUFFER, BUFFER)
+                                .await;
                     }
                     return;
                 }
@@ -456,20 +484,23 @@ impl Relay {
                 };
                 let found = found.inspect_err(|e| {
                     (self.tell)(Err(if e.kind() == io::ErrorKind::PermissionDenied {
-                        format!("{name} led to the internet before, and now to your own network. Aegis did not connect.")
+                        format!("{name} led into your own network before and to the internet now, or the other way round. Aegis did not connect. If that is right, close this window and open it again.")
                     } else {
                         "The encrypted DNS server did not answer, so the page could not load. Aegis does not use unencrypted DNS instead.".into()
                     }));
                 })?;
                 // Before a page may go anywhere, the engine asks where that leads, and refuses.
                 // What it did not ask about must not lead into the network.
-                if !own && before.is_none() && self.place(&name) != Some(Place::Internet) {
+                let is_near = |ip: &IpAddr| dns.place_of(*ip) == Place::Near;
+                if !own && before.is_none() && found.iter().any(is_near) {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
                 let addresses: Vec<SocketAddr> =
                     found.into_iter().map(|ip| (ip, port).into()).collect();
                 let stream = TcpStream::connect(&addresses[..]);
-                Ok(Box::new(timeout(Duration::from_secs(15), stream).await??))
+                let stream = timeout(Duration::from_secs(15), stream).await??;
+                stream.set_nodelay(true)?;
+                Ok(Box::new(stream))
             }
             Way::Tor(tor) => {
                 let stream = timeout(Duration::from_secs(90), tor.connect(host, port)).await;
@@ -718,15 +749,24 @@ mod tests {
             assert_eq!(sort("b.test", &both).unwrap(), ["93.184.216.1"]);
         }
         assert_eq!(place("b.test"), Some(Place::Internet));
-        // A device with a name of its own. When the name moves out, it is a site like any other.
+        // A device with a name of its own does not become a site either.
         assert_eq!(sort("nas.test", &["192.168.1.5"]).unwrap(), ["192.168.1.5"]);
         assert_eq!(place("nas.test"), Some(Place::Near));
-        sort("nas.test", &["93.184.216.1"]).unwrap();
-        assert_eq!(place("nas.test"), Some(Place::Internet));
-        assert_eq!(sort("nas.test", &["192.168.1.5"]), refused);
+        for moved in [&["93.184.216.1"][..], &["192.168.1.5", "93.184.216.1"]] {
+            assert_eq!(sort("nas.test", moved), refused);
+        }
+        assert_eq!(place("nas.test"), Some(Place::Near));
         // DNS servers answer this for names that they block.
         assert_eq!(sort("ads.test", &["0.0.0.0", "::"]), Ok(Vec::new()));
         assert_eq!(place("ads.test"), None);
+        // A page that makes up names without end does not keep others from the internet.
+        let many = (0..MAX_PLACES).map(|n| (format!("{n}.test"), Place::Internet));
+        dns.places.lock().unwrap().extend(many);
+        assert_eq!(
+            sort("late.test", &["93.184.216.1"]).unwrap(),
+            ["93.184.216.1"]
+        );
+        assert_eq!(place("late.test"), None);
     }
 
     #[test]
