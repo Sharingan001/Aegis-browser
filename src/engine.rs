@@ -659,6 +659,12 @@ impl Rules {
         let site = site_of(url).unwrap_or_default();
         let mut watches = self.watches.borrow_mut();
         let watch = watches.entry(webview.id()).or_default();
+        // The engine says it again whenever a frame of the page has loaded, also while the next
+        // page is on its way. What is known about that one must stay until it is there.
+        let elsewhere = |next: &Url| next.host() != url.host();
+        if watch.site == site && watch.next.as_ref().is_some_and(elsewhere) {
+            return;
+        }
         let coming = watch.coming.take();
         // Going back asks for nothing, so what is counted then belongs to the page before.
         let blocked = watch.next.take().map(|_| mem::take(&mut watch.blocked));
@@ -906,11 +912,22 @@ impl Rules {
         let url = request.url.as_url().clone();
         let kind = blocker::kind(request.destination, is_websocket(request));
         // The pages it can belong to. It is stopped only if that is right for each.
+        // Something the page before still asks for is not counted for the next one.
+        let mut counts = true;
         let mut pages = match webview {
             Some(webview) => {
                 let watches = self.watches.borrow();
                 let next = watches.get(&webview.id()).and_then(|w| w.next.clone());
-                vec![next, webview.url()]
+                let mut pages = vec![next, webview.url()];
+                // Mostly the request says which one. A frame or a silent page does not.
+                let from = request.referrer_url.as_ref().and_then(|r| r.host());
+                let is_it =
+                    |p: &Option<Url>| from.is_some() && p.as_ref().and_then(Url::host) == from;
+                if pages.iter().any(is_it) {
+                    counts = pages[0].is_none() || is_it(&pages[0]);
+                    pages.retain(is_it);
+                }
+                pages
             }
             None => vec![request.referrer_url.as_ref().map(|r| r.as_url().clone())],
         };
@@ -924,7 +941,7 @@ impl Rules {
             return Some(load);
         }
         self.diagnose(|d| d.note("Blocked: ads or tracking"));
-        if let Some(webview) = webview {
+        if let Some(webview) = webview.filter(|_| counts) {
             let host = url.host_str().unwrap_or_default().to_owned();
             let mut watches = self.watches.borrow_mut();
             let blocked = &mut watches.entry(webview.id()).or_default().blocked;

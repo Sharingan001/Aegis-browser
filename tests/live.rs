@@ -156,6 +156,7 @@ const SCENARIOS: &[Scenario] = &[
     ("pages_can_work_later", pages_can_work_later),
     ("stopped_uploads_end", stopped_uploads_end),
     ("pictures_are_fetched_once", pictures_are_fetched_once),
+    ("next_page_has_its_own_rules", next_page_has_its_own_rules),
     ("same_ids_are_found", same_ids_are_found),
     ("visible_parts_are_noticed", visible_parts_are_noticed),
     ("layers_lie_in_order", layers_lie_in_order),
@@ -3454,6 +3455,73 @@ fn pictures_are_fetched_once(dir: &Path) {
     let all = ["/plain", "/yes1", "/yes2", "/after", "/no1", "/no2"].map(asked);
     assert!(all[..4].iter().all(|n| *n > 0), "{all:?}");
     assert_eq!(all[4..], [0, 0]);
+    b.close();
+}
+
+/// While the next page is on its way, a frame of the page before loads. That must not make Aegis
+/// judge the first requests of the next page by the rules of the page before.
+fn next_page_has_its_own_rules(dir: &Path) {
+    let (go, held) = channel::<()>();
+    let held = Mutex::new(held);
+    let port = Arc::new(Mutex::new(0));
+    let own = port.clone();
+    let server = Server::start(move |path| {
+        let port = *own.lock().unwrap();
+        if path == "/next" {
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        }
+        match path {
+            "/next" | "/last" => page(
+                "",
+                &format!(
+                    "<title>{path}</title><link rel=stylesheet
+                    href='http://static.hotjar.com:{port}{path}-style'>"
+                ),
+            ),
+            _ => page(
+                "",
+                &format!(
+                    "<title>before</title><iframe id=frame></iframe>
+                    <a id=link href='http://allowed.test:{port}/next'>www.other.example</a>"
+                ),
+            ),
+        }
+    });
+    *port.lock().unwrap() = server.port;
+    let mut b = Browser::start("standard", dir);
+    let mut settings = b.engine.with_profile(|p| p.settings.clone());
+    settings.ads_allowed = vec!["allowed.test".into()];
+    b.engine.set_settings(settings).unwrap();
+    b.engine.navigate(&b.tab, server.url("before.test", "/"));
+    b.wait_title("before");
+    b.settle();
+    b.js("link.click(); 0");
+    let (warning, _) = b.warning();
+    assert!(b.engine.proceed(&warning));
+    b.wait("the next page", |_| server.asked_for("/next").is_some());
+    for path in ["/one", "/two"] {
+        b.js(&format!("frame.src = '{path}'; 0"));
+        b.wait("the frame", |b| {
+            b.js("String(frame.contentDocument?.title)") == text("before")
+                && server.asked_for(path).is_some()
+        });
+    }
+    b.settle();
+    go.send(()).unwrap();
+    b.wait("the allowed part", |_| {
+        server.asked_for("/next-style").is_some()
+    });
+    // And what Link Guard noted about the link is still there.
+    b.wait_title("/next");
+    let rules: Vec<_> = b.engine.signs(&b.tab).iter().map(|s| s.rule).collect();
+    assert!(rules.contains(&"link.text-differs"), "{rules:?}");
+    // And the other way round.
+    b.engine
+        .navigate(&b.tab, server.url("before.test", "/last"));
+    b.wait_title("/last");
+    b.settle();
+    assert_eq!(server.asked_for("/last-style"), None);
+    assert_eq!(b.engine.blocked(&b.tab)["static.hotjar.com"], 1);
     b.close();
 }
 

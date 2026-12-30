@@ -2375,4 +2375,9 @@ On YouTube itself five runs took 9.2 s before and 8.5 s now on average, but sing
 - A grid lays out its parts on one thread, other layouts use three. That is in `taffy`, a library of others.
 - The tree of layers and the list of what to draw are still made anew for the whole page after each change. Doing that only for the part that changed would be the next large step, and it is a large change of the engine.
 
-**Tests:** `same_ids_are_found` (compares each search with a walk through the page, and fails if ids make searches slow), `visible_parts_are_noticed`, `layers_lie_in_order`, `the_newer_memory_manager_is_on`.
+**Found on the way: the next page was sometimes judged by the rules of the page before** (`src/engine.rs`). The test `ads_are_blocked_in_standard` failed in 1 to 2 of 100 runs under load. The code is older: that of 0.22.1 with the newer memory manager failed once in 110 runs, and as it was released not in 248. After the repair, 400 of 400 runs passed. The engine reports the
+address of a page again whenever a frame in it has loaded. While the next page was on its way, Aegis took that for its arrival, and forgot what it knew about it. Two effects: the first requests of the next page could be blocked although
+the user allowed ads there, and **what Link Guard had noted about the link was gone from the shown signs**. Coming from a tracker's own site, one request to it could also get through. Now a repeated address is no arrival,
+and a request is judged by the page that it names. That can only block more than before, never less. What the page before still asks for is not counted for the next one.
+
+**Tests:** `next_page_has_its_own_rules` (fails with the old code), `same_ids_are_found` (compares each search with a walk through the page, and fails if ids make searches slow), `visible_parts_are_noticed`, `layers_lie_in_order`, `the_newer_memory_manager_is_on`.
