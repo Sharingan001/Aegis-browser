@@ -1,6 +1,21 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.21.0:**
+
+- **Sites cannot reach your router, your printer or programs on your computer** until you allow it. Aegis asks once for each site, and the settings list the sites you allowed. A link can still open such a
+  device in the tab, as in other browsers.
+- **Less memory while films play.** YouTube in Full HD took about 640 MB for its page in our test, and takes about 500 MB now. A long film no longer takes more the longer it plays.
+  If you jump back more than 30 seconds, that part is loaded again.
+- **Updates close Aegis for you.** You agree once, all windows close, and the same windows come back with their tabs. This works from this version on: when you update to 0.21.0 itself, the Setup Wizard
+  may ask you to click "Close Aegis".
+- **Far fewer connections.** The front page of BBC needed 407 in our test, and needs 33 now. Aegis also remembers for up to ten minutes where a name leads.
+- **More risky downloads carry a warning,** such as Office files with macros, `.reg` and `.vhdx`.
+- **Windows protects the processes of pages more** against faults in the engine.
+- **Pages, panels and lists arrive softly** instead of jumping. "Animations" in the settings turns that off.
+- **Some sites that stopped with an error work now,** because Aegis knows `requestIdleCallback`.
+- Newer lists of ads and trackers.
+
 **New in 0.20.0:**
 
 - **Less memory when you go from site to site.** Aegis kept up to 20 pages that you had left alive in each tab. Now it keeps the last four of all tabs, so going back to them is still instant.
