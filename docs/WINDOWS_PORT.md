@@ -111,8 +111,8 @@ In every preset, page code runs in processes of its own (D-032).
 
 - A page process cannot open the user's files, use the network, start programs or open the
   browser's process. It asks the browser, which applies the rules above.
-- Windows makes faults of the engine harder to use there: libraries and memory lie somewhere else at each start, a damaged
-  heap ends the process, and no foreign library is loaded (D-076).
+- Windows makes faults of the engine harder to use there: libraries and memory lie where nobody can know it beforehand, a
+  damaged heap ends the process, and no library of another computer is loaded (D-076).
 - A page process that dies does not end the browser. When the browser ends, so do its pages.
 - Web pages cannot open or show `file:` addresses.
 
@@ -120,6 +120,7 @@ In every preset, page code runs in processes of its own (D-032).
 
 - It can ask the browser for what any page may use, including cookies of other sites in the
   same window, and text on the clipboard. Cells limit this to the sites of one Cell.
+- It can claim to be another site, also one that you allowed to reach your network.
 - It can read what Windows shows to every app: system files, installed programs, fonts.
 - It can make the browser stop responding or crash.
 - One process can hold several pages of the same site, and Windows itself can have bugs.
@@ -427,7 +428,7 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - Revoked certificates are not noticed. Certificates that a company or antivirus program
   installed in Windows are not accepted.
 - A link can still lead the tab itself to a device in your network, as in other browsers. A site that you allow can reach every
-  device there, not only one (D-076).
+  device there, not only one. The address that your provider gave to your router counts as the internet (D-076).
 - Names that only a home or office network knows (`printer.local`, `intranet`) do not work.
 - Servo is young. Some sites look wrong or do not work.
 - **Films** (D-058): YouTube plays up to 4K. Above 1080p it needs the VP9 or AV1 decoder that Windows gets from its store. Not

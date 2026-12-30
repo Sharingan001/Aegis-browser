@@ -95,6 +95,10 @@ const SCENARIOS: &[Scenario] = &[
         sites_do_not_reach_the_network,
     ),
     (
+        "no_detour_leads_into_the_network",
+        no_detour_leads_into_the_network,
+    ),
+    (
         "links_from_other_sites_carry_fewer_cookies",
         links_from_other_sites_carry_fewer_cookies,
     ),
@@ -619,7 +623,11 @@ async fn answer_dns(
         message.extend(b"\xc0\x0c\0\x01\0\x01\0\0\0\x3c\0\x04\x7f\0\0");
         message.push(if name.ends_with(".far.test") { 2 } else { 1 });
     }
+    let is_slow = name.ends_with(".slow.test");
     asked.lock().unwrap().push(name);
+    if is_slow {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
     let mut response = http::Response::new(Full::from(message));
     if broken.load(Ordering::Relaxed) {
         *response.status_mut() = http::StatusCode::INTERNAL_SERVER_ERROR;
@@ -5765,6 +5773,9 @@ fn sites_do_not_reach_the_network(dir: &Path) {
         "/guest" => page("", &format!("<meta name=referrer content=no-referrer><script>
             fetch('http://127.0.0.1:{port}/guest', {{mode: 'no-cors'}}).catch(() => 0).then(() => fetch('/told'));
             </script>")),
+        "/empty" => page("", "empty"),
+        "/leaves" => page("", &format!("<script>location.href = 'http://127.0.0.1:{port}/left'</script>")),
+        "/refreshes" => page("", &format!("<meta http-equiv=refresh content='0; url=http://127.0.0.1:{port}/refreshed'>")),
         // The page hides who it is as well as a page can.
         _ => page("Access-Control-Allow-Origin: *\r\n", "<title>far</title><meta name=referrer content=no-referrer><script>
             const image = url => new Promise(done => { const i = new Image(); i.onload = i.onerror = () => done(); i.src = url; });
@@ -5791,6 +5802,18 @@ fn sites_do_not_reach_the_network(dir: &Path) {
             await image('http://nas.test:PORT/image');
             await frame('http://127.0.0.1:PORT/frame');
             await frame('', {sandbox: 'allow-scripts', srcdoc: `<script>fetch('http://127.0.0.1:PORT/hidden', {mode: 'no-cors'})</` + `script>`});
+            // Frames that go there later: moved by the page, by themselves, by a link and by a form.
+            const near = 'http://127.0.0.1:PORT', wait = () => new Promise(done => setTimeout(done, 300));
+            await frame('/empty', {name: 'moved'});
+            const moved = document.querySelector('[name=moved]');
+            moved.contentWindow.location = near + '/moved'; await wait();
+            moved.src = near + '/source'; await wait();
+            const link = Object.assign(document.createElement('a'), {href: near + '/linked', target: 'moved'});
+            document.body.append(link); link.click(); await wait();
+            const form = Object.assign(document.createElement('form'), {action: near + '/formed', target: 'moved'});
+            document.body.append(form); form.submit(); await wait();
+            await frame('/leaves'); await wait();
+            await frame('/refreshes'); await wait();
             await work('http://127.0.0.1:PORT/worker');
             await socket('ws://127.0.0.1:PORT/socket');
             window.done = 1;
@@ -5855,6 +5878,67 @@ fn sites_do_not_reach_the_network(dir: &Path) {
     assert_eq!(b.near.len(), 1, "allowed, so nothing to ask");
     let changed = "setting-changed  Your network allowed on far.test";
     assert!(b.log().iter().any(|l| l == changed), "{:?}", b.log());
+}
+
+/// What an audit found: ways around the rule above that are not a plain request.
+fn no_detour_leads_into_the_network(dir: &Path) {
+    let near = Server::start(|path| page("", &format!("<title>near {path}</title>")));
+    let port = near.port;
+    let far = Server::start_at(INTERNET, move |path| {
+        match path {
+        "/file.pdf" => format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/reboot\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),
+        _ => page("", "<title>far</title>"),
+    }
+    });
+    let mut gaps = Vec::new();
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, far.url("site.far.test", "/"));
+    b.wait_title("far");
+    b.wait("the page to be idle", |b| !b.engine.is_loading(&b.tab));
+
+    // While nobody knows where a name leads, nothing goes there. The relay would say so.
+    b.dns.broken.store(true, Ordering::Relaxed);
+    b.js("window.late = 0; fetch('http://late.test/', {method: 'POST', mode: 'no-cors'}).catch(() => late = 1); 0");
+    b.wait("the refusal", |b| b.js("late") == JSValue::Number(1.0));
+    b.settle();
+    if b.log().iter().any(|l| l.starts_with("network-failed")) {
+        gaps.push("a name without an answer".to_owned());
+    }
+    b.dns.broken.store(false, Ordering::Relaxed);
+
+    // The user agreed to a file of the internet, not to an order for the router.
+    let file = far.url("site.far.test", "/file.pdf");
+    b.engine.download(file, dir.join("downloads"));
+    b.wait("the download", |b| !b.downloaded.is_empty());
+    match b.downloaded.remove(0) {
+        Err(e) if e.contains("your own network") => {}
+        other => gaps.push(format!("a download: {other:?}")),
+    }
+
+    // A worker without an origin goes on when the user leaves its page for a device.
+    b.js(&format!(
+        "const order = `setInterval(() => fetch('http://nas.test:{port}/order', {{method: 'POST', mode: 'no-cors', body: 'x'}}).catch(() => 0), 100)`;
+        window.worker = new Worker('data:text/javascript,' + encodeURIComponent(order)); 0"
+    ));
+    b.settle();
+    b.js(&format!(
+        "location.href = 'http://nas.test:{port}/device'; 0"
+    ));
+    b.wait_title("near /device");
+    b.settle();
+    let orders = near.requests().into_iter();
+    gaps.extend(orders.filter(|r| r.starts_with("POST")).take(1));
+
+    // A page can make up any number of names. Those above the limit are refused at once, while
+    // the first ones still wait for the DNS server.
+    b.js("window.first = -1; for (let n = 0; n < 600; n++)
+        fetch(`http://n${n}.slow.test/`).catch(() => { if (first < 0) first = n; }); 0");
+    b.wait("a refusal", |b| b.js("first") != JSValue::Number(-1.0));
+    let first = b.js("first");
+    if !matches!(first, JSValue::Number(n) if n > 200.0) {
+        gaps.push(format!("too many names: {first:?}"));
+    }
+    assert!(gaps.is_empty(), "{gaps:#?}");
 }
 
 /// A yes works in every kind of tab, also when the stopped page was its first.

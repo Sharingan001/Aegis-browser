@@ -230,8 +230,8 @@ enum Finished {
     Arrived(Arrival),
     HandedOff(Compartment, String, Outcome),
     Network(relay::News),
-    /// Where the name of this host leads is known now, or cannot be found out.
-    Looked(String),
+    /// Where the name of this host leads is known now, or cannot be found out (`false`).
+    Looked(String, bool),
     /// Boxed, because it is much larger than the others.
     Answer(Box<net::Answer>),
     UpdateChecked(Result<Option<Update>, String>),
@@ -267,12 +267,11 @@ pub struct Config {
     pub counts_as_internet: Option<IpAddr>,
 }
 
-/// A request that waits until it is known where the name of its host leads.
-struct Held {
-    host: String,
-    webview: Option<WebView>,
-    load: WebResourceLoad,
-}
+/// A request that waits, and the tab it is for.
+type Held = (Option<WebView>, WebResourceLoad);
+
+/// How many names may wait for the DNS server. A page can make up any number of them.
+const MAX_WAITING: usize = 256;
 
 /// State the engine's callbacks need.
 struct Rules {
@@ -280,7 +279,8 @@ struct Rules {
     /// For answers that come from other threads.
     sender: Sender<Finished>,
     waker: Box<dyn EventLoopWaker>,
-    held: RefCell<Vec<Held>>,
+    /// Requests that wait until it is known where the name of their host leads.
+    held: RefCell<HashMap<String, Vec<Held>>>,
     /// Sites the user was asked about because they wanted to reach the network. Once is enough.
     near_asked: RefCell<HashSet<String>>,
     cell: Compartment,
@@ -329,7 +329,6 @@ pub struct Engine {
     stand_ins: Rc<UserContentManager>,
     waker: Box<dyn EventLoopWaker>,
     user_agent: String,
-    proxy: String,
     sender: Sender<Finished>,
     receiver: Receiver<Finished>,
     downloads: HashMap<usize, Arc<Progress>>,
@@ -745,6 +744,12 @@ impl Rules {
     }
 }
 
+/// Whether a request only takes the tab somewhere. A link may lead into the network, as in every
+/// browser, but a form could give orders there.
+fn is_visit(request: &WebResourceRequest) -> bool {
+    request.is_for_main_frame && matches!(request.method, Method::GET | Method::HEAD)
+}
+
 /// Whether a request opens a WebSocket.
 fn is_websocket(request: &WebResourceRequest) -> bool {
     let upgrade = request.headers.get("upgrade");
@@ -979,19 +984,20 @@ impl Rules {
             Some(Place::Near) => self.judge_near(webview, load, &host),
             None => {
                 let mut held = self.held.borrow_mut();
-                let asked = held.iter().any(|h| h.host == host);
-                held.push(Held {
-                    host: host.clone(),
-                    webview,
-                    load,
-                });
-                if asked {
+                let full = held.len() >= MAX_WAITING && !held.contains_key(&host);
+                if full && !is_visit(load.request()) {
+                    drop(held);
+                    return self.refuse(load, "Refused by Aegis: too many names at once");
+                }
+                let waiting = held.entry(host.clone()).or_default();
+                waiting.push((webview, load));
+                if waiting.len() > 1 {
                     return;
                 }
                 let (sender, waker) = (self.sender.clone(), self.waker.clone_box());
-                self.exit.look(&host.clone(), move || {
+                self.exit.look(&host.clone(), move |found| {
                     // Fails only while the browser is closing.
-                    let _ = sender.send(Finished::Looked(host));
+                    let _ = sender.send(Finished::Looked(host, found));
                     waker.wake();
                 });
             }
@@ -999,16 +1005,29 @@ impl Rules {
     }
 
     /// Goes on with the requests that waited for this name.
-    fn looked_up(&self, host: &str) {
-        let held = self.held.take();
-        let (known, rest): (Vec<_>, _) = held.into_iter().partition(|h| h.host == host);
-        self.held.borrow_mut().extend(rest);
-        // Without an answer they go on too. The relay then opens no way into the network.
-        if self.exit.place(host) == Some(Place::Near) {
-            for held in known {
-                self.judge_near(held.webview, held.load, host);
+    fn looked_up(&self, host: &str, found: bool) {
+        let waited = self.held.borrow_mut().remove(host).unwrap_or_default();
+        let place = self.exit.place(host);
+        for (webview, load) in waited {
+            match place {
+                Some(Place::Near) => self.judge_near(webview, load, host),
+                // The next answer could lead into the network, and nobody would judge this
+                // request again. A visit goes on, so that the user sees what is wrong.
+                None if !found && !is_visit(load.request()) => {
+                    self.refuse(load, "Refused by Aegis: nobody knows where this name leads");
+                }
+                // Also a name that is not noted because there are too many. The relay lets
+                // none of those into the network.
+                _ => {}
             }
         }
+    }
+
+    /// Ends a request as if the server did not answer.
+    fn refuse(&self, load: WebResourceLoad, why: &'static str) {
+        let url = load.request().url.as_url().clone();
+        self.diagnose(|d| d.note_on(&url, why));
+        load.intercept(WebResourceResponse::new(url)).cancel();
     }
 
     /// Refuses a request into the network, unless it comes from there, the user goes there, or
@@ -1019,33 +1038,34 @@ impl Rules {
         let front = webview.as_ref().and_then(WebView::url);
         let is_near = match page.as_ref().and_then(Url::host_str) {
             Some(from) => self.exit.place(from) == Some(Place::Near),
-            // Such as the engine's page about an error, which looks for the icon of the site.
-            None => front.as_ref().and_then(Url::host_str) == Some(host),
+            // Nobody knows who asks. It can be a page that was left, so it gets no more than what
+            // the engine's page about an error needs: the icon of the site.
+            None => {
+                request.destination == Destination::Image
+                    && request.method == Method::GET
+                    && front.as_ref().and_then(Url::host_str) == Some(host)
+            }
         };
-        // A link may lead there as in every browser, but a form could give orders.
-        let goes =
-            request.is_for_main_frame && matches!(request.method, Method::GET | Method::HEAD);
-        if is_near || goes {
+        if is_near || is_visit(request) {
             return;
         }
-        // A frame without an origin counts as the page it is in.
-        let site = page.or(front).as_ref().and_then(site_of);
-        let site = site.unwrap_or_default();
+        // Empty without an origin. Then nothing is allowed, and there is nobody to ask about.
+        let site = page.as_ref().and_then(site_of).unwrap_or_default();
         let allowed = self.profile.borrow().settings.near_allowed.contains(&site);
         if allowed && !self.preset.uses_tor() {
             return;
         }
         self.record_page("network-refused", &site, host);
-        let url = request.url.as_url().clone();
-        self.diagnose(|d| d.note_on(&url, "Refused by Aegis: it leads into your network"));
+        let why = "Refused by Aegis: it leads into your network";
         let is_page = request.is_for_main_frame;
-        let answer = WebResourceResponse::new(url);
         if is_page {
+            let url = request.url.as_url().clone();
+            self.diagnose(|d| d.note_on(&url, why));
             // The engine then stays on the page it shows.
-            load.intercept(answer.status_code(StatusCode::NO_CONTENT))
-                .finish();
+            let answer = WebResourceResponse::new(url).status_code(StatusCode::NO_CONTENT);
+            load.intercept(answer).finish();
         } else {
-            load.intercept(answer).cancel();
+            self.refuse(load, why);
         }
         let Some(webview) = webview else { return };
         if is_page {
@@ -1357,7 +1377,6 @@ impl Engine {
             DRAWINGS.into(),
             Url::parse("about:aegis").expect("a constant"),
         )));
-        let proxy = exit.own.clone();
         let rules = Rules {
             exit,
             sender: sender.clone(),
@@ -1389,7 +1408,6 @@ impl Engine {
             servo,
             rules,
             stand_ins,
-            proxy,
             waker: config.waker,
             user_agent,
             sender,
@@ -1641,8 +1659,8 @@ impl Engine {
                     self.rules.diagnose(|d| d.answer(*answer));
                     Event::Changed
                 }
-                Finished::Looked(host) => {
-                    self.rules.looked_up(&host);
+                Finished::Looked(host, found) => {
+                    self.rules.looked_up(&host, found);
                     continue;
                 }
                 Finished::Network(Ok(text)) => Event::Notice(text.into()),
@@ -1731,7 +1749,7 @@ impl Engine {
             url,
             https_only: self.rules.https_only,
             user_agent: self.user_agent.clone(),
-            proxy: self.proxy.clone(),
+            exit: self.rules.exit.clone(),
             cookies,
         }
     }
@@ -2239,7 +2257,9 @@ impl Engine {
         self.rules.looks.take();
         self.rules.looking.take();
         self.rules.hiding.take();
-        self.rules.held.take();
+        for (_, load) in self.rules.held.take().into_values().flatten() {
+            self.rules.refuse(load, "Aegis closes");
+        }
         for progress in self.downloads.values() {
             progress.cancel();
         }

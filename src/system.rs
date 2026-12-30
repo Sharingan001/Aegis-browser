@@ -1,9 +1,10 @@
-//! Small questions to Windows: the time here, the user's way to write it, animations, and
-//! how much memory Aegis uses.
+//! Small questions to Windows: the time here, the user's way to write it, animations, the
+//! address of this computer, and how much memory Aegis uses.
 //!
 //! Declared here because the features of `windows-sys` that have them would rebuild the engine.
 
 use std::ffi::c_void;
+use std::net::IpAddr;
 use std::ptr::null;
 
 #[repr(C)]
@@ -45,6 +46,30 @@ struct Memory {
     peak_pagefile: usize,
 }
 
+/// `SOCKADDR_INET` of Windows: the kind of address, a port, then the address itself.
+#[repr(C, align(4))]
+#[derive(Default)]
+struct SocketAddress {
+    family: u16,
+    port: u16,
+    v4_or_flow: [u8; 4],
+    v6: [u8; 16],
+    scope: u32,
+}
+
+#[link(name = "iphlpapi")]
+unsafe extern "system" {
+    fn GetBestRoute2(
+        interface: *const u64,
+        index: u32,
+        from: *const SocketAddress,
+        to: *const SocketAddress,
+        sort: u32,
+        route: *mut [u64; 16],
+        ours: *mut SocketAddress,
+    ) -> u32;
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn SystemParametersInfoW(action: u32, number: u32, answer: *mut i32, save: u32) -> i32;
@@ -81,6 +106,27 @@ unsafe extern "system" {
     fn OpenProcess(access: u32, inherit: i32, id: u32) -> *mut c_void;
     fn CloseHandle(handle: *mut c_void) -> i32;
     fn K32GetProcessMemoryInfo(process: *mut c_void, answer: *mut Memory, size: u32) -> i32;
+}
+
+/// The address of this computer that Windows would use on the way to `ip`. Sends nothing.
+pub fn address_towards(ip: IpAddr) -> Option<IpAddr> {
+    const V4: u16 = 2;
+    const V6: u16 = 23;
+    let mut to = SocketAddress::default();
+    match ip {
+        IpAddr::V4(ip) => (to.family, to.v4_or_flow) = (V4, ip.octets()),
+        IpAddr::V6(ip) => (to.family, to.v6) = (V6, ip.octets()),
+    }
+    let (mut route, mut ours) = ([0; 16], SocketAddress::default());
+    // SAFETY: Windows reads `to` and writes the two answers. A `MIB_IPFORWARD_ROW2` has 104
+    // bytes, and `route` 128. What is null may be.
+    let failed = unsafe { GetBestRoute2(null(), 0, null(), &to, 0, &mut route, &mut ours) };
+    match ours.family {
+        _ if failed != 0 => None,
+        V4 => Some(ours.v4_or_flow.into()),
+        V6 => Some(ours.v6.into()),
+        _ => None,
+    }
 }
 
 /// Whether the user left "Animation effects" on in the settings of Windows.
@@ -252,6 +298,17 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn this_computer_knows_its_own_addresses() {
+        let own = |ip: &str| address_towards(ip.parse().unwrap());
+        assert_eq!(own("127.0.0.1"), Some("127.0.0.1".parse().unwrap()));
+        assert_eq!(own("::1"), Some("::1".parse().unwrap()));
+        // The way to its address in the network ends here. Without a network there is none.
+        if let Some(ours) = own("93.184.216.1") {
+            assert_eq!(address_towards(ours), Some(ours));
+        }
+    }
 
     #[test]
     fn days_have_names_and_times_are_written() {

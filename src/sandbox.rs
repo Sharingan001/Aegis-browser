@@ -66,7 +66,8 @@ unsafe extern "system" {
 /// Microsoft", because Aegis is not; and "no window system calls", because the decoders of
 /// Windows need them.
 const PROTECTIONS: [u64; 2] = [
-    // Every library lies somewhere else at each start, also one that did not ask for it.
+    // Every library that can be moved lies where nobody can know it beforehand, also one that did
+    // not ask for it. Windows chooses the place when the computer starts, not for each process.
     1 << 8
         // A damaged heap ends the process.
         | 1 << 12

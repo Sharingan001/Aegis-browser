@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
 use crate::address::is_onion;
+use crate::relay::{Exit, Place};
 
 const MAGIC: &[(&[u8], &str)] = &[
     (b"MZ", "windows-executable"),
@@ -258,7 +259,7 @@ pub struct Fetch {
     pub https_only: bool,
     pub user_agent: String,
     /// The relay, which is the only way out.
-    pub proxy: String,
+    pub exit: Exit,
     /// Sent to the first address only, never to where it redirects.
     pub cookies: Option<String>,
 }
@@ -269,7 +270,7 @@ impl Fetch {
         let tls = ureq::tls::TlsConfig::builder()
             .root_certs(ureq::tls::RootCerts::WebPki)
             .build();
-        let proxy = ureq::Proxy::new(&self.proxy).map_err(|e| e.to_string())?;
+        let proxy = ureq::Proxy::new(&self.exit.own).map_err(|e| e.to_string())?;
         let agent = ureq::Agent::config_builder()
             .proxy(Some(proxy))
             .max_redirects(0)
@@ -297,10 +298,16 @@ impl Fetch {
                 .and_then(|l| l.to_str().ok());
             match location {
                 Some(location) if response.status().is_redirection() => {
-                    self.url = self
-                        .url
-                        .join(location)
-                        .map_err(|e| format!("Bad redirect: {e}"))?;
+                    let next = self.url.join(location);
+                    let next = next.map_err(|e| format!("Bad redirect: {e}"))?;
+                    // The user wanted something of the internet, not to give a device an order.
+                    let place = |url: &Url| self.exit.find(url.host_str()?);
+                    if place(&self.url) != Some(Place::Near)
+                        && place(&next) != Some(Place::Internet)
+                    {
+                        return Err("Refused: the site sent this on into your own network, or to a name that nobody knows.".into());
+                    }
+                    self.url = next;
                 }
                 _ => return Ok((self.url, response)),
             }

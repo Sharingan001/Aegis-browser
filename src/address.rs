@@ -111,6 +111,8 @@ pub fn private_v6(ip: Ipv6Addr) -> bool {
         // Loopback, unspecified, and IPv4 written as IPv6.
         [0, 0, 0, 0, 0, 0 | 0xffff, high, low] => inner(high, low),
         [0x64, 0xff9b, 0, 0, 0, 0, high, low] => inner(high, low),
+        // The same, but for a network's own use.
+        [0x64, 0xff9b, 1, ..] => true,
         [0x2002, high, low, ..] => inner(high, low),
         [0x2001, 0xdb8, ..] => true,
         // Unique local, link local, site local and multicast.

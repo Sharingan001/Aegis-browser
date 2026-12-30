@@ -2187,11 +2187,29 @@ Tried first and not taken: a single connection. GitHub's 110 scripts then took 5
 
 ### Smaller repairs
 
-- **Windows protects the processes of pages more** (`src/sandbox.rs`): libraries and memory lie somewhere else at each start, a damaged heap ends the process, Windows reads no fonts of pages, no library comes from another computer, from a program with few rights or through old doors
+- **Windows protects the processes of pages more** (`src/sandbox.rs`): libraries and memory lie where nobody can know it beforehand (libraries change their place when the computer starts, not with each process), a damaged heap ends the process, Windows reads no fonts of pages, no library comes from another computer, from a program with few rights or through old doors
   of Windows, and other processes cannot train the processor's guesses. Not possible: "no code made while running" (the script engine makes some) and "only files signed by Microsoft". Left out: strict checks of handles, because a harmless mistake in a decoder of Windows would then end the page.
 - **More risky files carry a warning** when they are downloaded, such as `.reg`, `.url`, `.vhdx`, `.docm` and `.xlsm`.
 - **No module needs another in a circle.** Fourteen did. What they share is now in `address`, `system`, `ledger` and `decoder`. A test keeps it so.
 - **The two longest functions are tables now.** `View::panel` had 690 lines and `Browser::act` 432. Each choice has a method of its own.
+
+### What a second audit found in this work
+
+The owner added two plugins for audits, `finecomb` and the Rust CLI Skills. A session of its own read these changes with them. It found one serious gap, four medium and three small ones. Each gap was first shown in the running browser, except the last two of the table.
+
+| Gap | Repair |
+|---|---|
+| A frame that a script, a link or a refresh moved counted as the page in the tab, and a visit may lead into the network. Link Guard took such frames for the page as well, and the ad blocker did not look at them. That was so before D-076 | **Patch 71** (`vendor/servo-script`): a frame stays a frame |
+| A worker without an origin lives on when its page is left. It could send orders to a device as soon as the user opened that device | Without an origin only a picture of the open page's own host is let through. The engine's error page needs that for the icon |
+| When the DNS server failed, the waiting requests went on, and a later answer could lead into the network | They are refused. Only a visit goes on, so that the user sees what is wrong |
+| A download that the user agreed to could be sent on to a device | Refused |
+| A page with thousands of made-up names could keep the window busy | At most 256 names wait at once, and finding them no longer takes longer with each one |
+| With IPv6, devices at home have addresses of the internet | The own addresses, and those with the same first half, count as the network |
+| Half an answer of the DNS server was kept for up to ten minutes | Two seconds |
+
+The first test did not see the frames, because it only made new ones. `sites_do_not_reach_the_network` now also moves them, and `no_detour_leads_into_the_network` covers the rest.
+
+Speed, memory and design: nothing that would be noticed. Nothing was changed for that.
 
 ### Not repaired: a hole in SQLite
 
@@ -2202,7 +2220,8 @@ The repair is only in versions that Servo 0.9.0 and Arti 0.49 do not accept. It 
 
 `link_guard_follows_every_way_in` failed there once. While the engine still finishes with an address that was stopped, it ignores the next one, and nothing says when that is over. The test did not try again, as people do. On two slow processor cores it failed 7 of 8 times. Now it passes 8 of 8.
 
-**Tests:** `sites_do_not_reach_the_network` and `one_connection_carries_a_page` (`tests/live.rs`; the second sees 41 connections without patch 70), `names_do_not_move_into_the_network`, `flags_disguised_and_risky_files` and
+**Tests:** `sites_do_not_reach_the_network`, `no_detour_leads_into_the_network` and `one_connection_carries_a_page` (`tests/live.rs`; the last sees 41 connections without patch 70), `names_do_not_move_into_the_network`, `flags_disguised_and_risky_files` and
 `no_modules_need_each_other_in_a_circle` (unit tests). Every page process of every live test asks Windows whether its protections are on.
 
 **Limits:** a page can still lead the tab itself to a device with a link, as in other browsers. A site that is allowed may reach every device, not only one. Servers with HTTP/1.1 only still get one connection for each request that runs.
+The address that the provider gave to the router counts as the internet, and some routers answer there. If a fault of the engine lets a page take over its process, it can claim to be another site.

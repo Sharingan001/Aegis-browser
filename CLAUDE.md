@@ -71,7 +71,7 @@ are checked against this version. Re-run every check before changing it.
   publishes it (D-039). Never commit, print or read the private update key.
 - Tests use servers on this computer only, except `real_tor`, which runs only when named.
 - `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032), `vendor/adblock` (D-050), `vendor/servo-net` (D-035, D-043, D-046, D-053, D-056, D-060, D-072, D-076),
-  `vendor/servo-script` (D-046, D-051, D-052, D-055, D-058, D-060, D-063, D-064, D-066 to D-069, D-071, D-072, D-074, D-075), `vendor/servo-script-bindings` (D-058, D-064, D-068, D-075),
+  `vendor/servo-script` (D-046, D-051, D-052, D-055, D-058, D-060, D-063, D-064, D-066 to D-069, D-071, D-072, D-074, D-075, D-076), `vendor/servo-script-bindings` (D-058, D-064, D-068, D-075),
   `vendor/servo-layout` (D-061 to D-072), `vendor/servo-paint` (D-067, D-072, D-075), `vendor/servo-pixels` (D-072), `vendor/servo-constellation` (D-074), `vendor/stylo` (D-061, D-063, D-064, D-068 to D-070), `vendor/surfman` (D-059) and `vendor/servo-fonts` (D-055, D-065) are changed copies. Check them when updating Servo or Arti. GitHub compiles them again only through `.github/changed-libraries.ps1` (D-045). Test the second with `cargo test -p ipc-channel --lib`, `surfman` with `cargo test -p surfman --lib`, and the layout and the painter with `cargo test --release -p servo-layout --lib` and `-p servo-paint --lib`.
 - `cargo run --release --example site -- <folder> on 12 <address>` opens a real site and prints its errors. For looking by hand.
 - `main` is the main branch and must stay green in `.github/workflows/windows.yml`.

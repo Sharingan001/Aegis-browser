@@ -32,6 +32,7 @@ use tor_rtcompat::tokio::TokioRustlsRuntime;
 use url::{Host, Url};
 
 use crate::address::{private_v4, private_v6, site_of};
+use crate::system::address_towards;
 
 /// Quad9, written as a number: looking up the DNS server's own name would need
 /// the unencrypted DNS this replaces.
@@ -42,6 +43,8 @@ const AAAA: u16 = 28;
 const AGAIN: Duration = Duration::from_millis(250);
 /// How many seconds an answer is kept, whatever it says itself.
 const KEPT: (u64, u64) = (60, 600);
+/// The same after a failure.
+const FAILED: u64 = 2;
 /// What it copies at a time. With 8 KB, the usual size, the same data takes three times the work.
 const BUFFER: usize = 32 * 1024;
 /// A page can make up any number of names.
@@ -87,6 +90,7 @@ pub enum Place {
 }
 
 /// The way out of a window.
+#[derive(Clone)]
 pub struct Exit {
     /// The proxy for pages, password included.
     pub pages: String,
@@ -102,15 +106,28 @@ impl Exit {
         self.relay.place(host)
     }
 
-    /// Looks a name up, then calls `then`. The answer is kept, so this costs a page no time.
-    pub fn look(&self, host: &str, then: impl FnOnce() + Send + 'static) {
+    /// Looks a name up, then says whether it leads anywhere. The answer is kept, so this costs
+    /// a page no time.
+    pub fn look(&self, host: &str, then: impl FnOnce(bool) + Send + 'static) {
         let (relay, name) = (self.relay.clone(), plain(host));
         self.runtime.spawn(async move {
-            if let Way::Dns(dns) = &relay.way {
-                let _ = dns.find(&name).await;
-            }
-            then();
+            then(match &relay.way {
+                Way::Dns(dns) => dns.find(&name).await.is_ok_and(|found| !found.is_empty()),
+                Way::Tor(_) => true,
+            });
         });
+    }
+
+    /// Like [`Exit::place`], but looks the name up if need be. Not for the window's thread.
+    pub fn find(&self, host: &str) -> Option<Place> {
+        self.place(host).or_else(|| {
+            let (sender, answer) = std::sync::mpsc::channel();
+            self.look(host, move |_| {
+                let _ = sender.send(());
+            });
+            let _ = answer.recv();
+            self.place(host)
+        })
     }
 }
 
@@ -248,8 +265,10 @@ impl Dns {
     fn place_of(&self, ip: IpAddr) -> Place {
         let near = match ip {
             _ if self.counts_as_internet == Some(ip) => false,
-            IpAddr::V4(ip) => private_v4(ip),
-            IpAddr::V6(ip) => private_v6(ip),
+            IpAddr::V4(v4) if private_v4(v4) => true,
+            IpAddr::V6(v6) if private_v6(v6) => true,
+            // Mostly with IPv6, everything at home has an address of the internet.
+            _ => address_towards(ip).is_some_and(|ours| is_same_network(ours, ip)),
         };
         if near { Place::Near } else { Place::Internet }
     }
@@ -272,7 +291,7 @@ impl Dns {
         }
         let (found, seconds) = match self.resolve(name).await {
             Ok((found, seconds)) => (self.sort(name, found), seconds),
-            Err(e) => (Err(e.kind()), 2),
+            Err(e) => (Err(e.kind()), FAILED),
         };
         // A name that does not exist can soon do so.
         let seconds = if matches!(&found, Ok(a) if a.is_empty()) {
@@ -334,7 +353,9 @@ impl Dns {
         }
         match failure {
             Some(e) if addresses.is_empty() => Err(e),
-            _ => Ok((addresses, good)),
+            // Half an answer. The other half may be the one that works here.
+            Some(_) => Ok((addresses, FAILED)),
+            None => Ok((addresses, good)),
         }
     }
 
@@ -572,6 +593,16 @@ impl Tor {
     }
 }
 
+/// Whether `ip` belongs to this computer, or to the network of its address `ours`. A network with
+/// IPv6 has the first half of the address in common. IPv4 has no such rule, but few devices
+/// at home have an address of the internet there.
+fn is_same_network(ours: IpAddr, ip: IpAddr) -> bool {
+    match (ours, ip) {
+        (IpAddr::V6(ours), IpAddr::V6(ip)) => ours.segments()[..4] == ip.segments()[..4],
+        _ => ours == ip,
+    }
+}
+
 fn is_localhost(name: &str) -> bool {
     name == "localhost" || name.ends_with(".localhost")
 }
@@ -744,6 +775,12 @@ mod tests {
         ] {
             assert_eq!(sort("a.test", &[near]), refused, "{near}");
         }
+        // The own address, and with IPv6 the network around it.
+        let same = |a: &str, b: &str| is_same_network(a.parse().unwrap(), b.parse().unwrap());
+        assert!(same("93.184.216.1", "93.184.216.1") && !same("93.184.216.1", "93.184.216.2"));
+        assert!(
+            same("2a00:1:2:3::7", "2a00:1:2:3:ffff::1") && !same("2a00:1:2:3::7", "2a00:1:2:4::7")
+        );
         // Of both kinds only the internet, in any order.
         for both in [["10.0.0.7", "93.184.216.1"], ["93.184.216.1", "10.0.0.7"]] {
             assert_eq!(sort("b.test", &both).unwrap(), ["93.184.216.1"]);
