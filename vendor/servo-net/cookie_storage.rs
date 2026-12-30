@@ -32,6 +32,9 @@ pub struct CookieStorage {
     version: u32,
     cookies_map: HashMap<String, Vec<ServoCookie>>,
     max_per_host: usize,
+    /// Aegis patch 78: whether something was changed since the last time this was written to disk.
+    #[serde(skip)]
+    pub(crate) unsaved: bool,
     #[serde(skip)]
     listeners: HashMap<CookieStoreId, (ServoUrl, GenericCallback<CookieAsyncResponse>)>,
 }
@@ -53,6 +56,7 @@ impl CookieStorage {
             version: 1,
             cookies_map: HashMap::new(),
             max_per_host: max_cookies,
+            unsaved: false,
             listeners: HashMap::new(),
         }
     }
@@ -152,6 +156,7 @@ impl CookieStorage {
         if let Some(ind) = position {
             // Step 11.4
             let c = cookies.remove(ind);
+            self.unsaved = true;
 
             // http://tools.ietf.org/html/rfc6265#section-5.3 step 11.2
             if c.cookie.http_only().unwrap_or(false) && source == CookieSource::NonHTTP {
@@ -167,6 +172,7 @@ impl CookieStorage {
     }
 
     pub fn delete_cookies_for_sites(&mut self, sites: &Vec<String>) {
+        self.unsaved = true;
         // Note: We assume the number of sites is smaller than the number of
         // entries in the cookies map. If this assumption stops holding in
         // practice, this implementation can be revised to use `retain`
@@ -186,6 +192,7 @@ impl CookieStorage {
     }
 
     pub fn clear_session_cookies(&mut self) {
+        self.unsaved = true;
         self.cookies_map
             .values_mut()
             .flat_map(|cookies| cookies.iter_mut())
@@ -194,6 +201,7 @@ impl CookieStorage {
     }
 
     pub fn clear_storage(&mut self, url: Option<&ServoUrl>) {
+        self.unsaved = true;
         if let Some(url) = url {
             let domain = reg_host(url.host_str().unwrap_or(""));
             if let Some(cookies) = self.cookies_map.get_mut(&domain) {
@@ -207,6 +215,7 @@ impl CookieStorage {
     }
 
     pub fn delete_cookie_with_name(&mut self, url: &ServoUrl, name: String) {
+        self.unsaved = true;
         let domain = reg_host(url.host_str().unwrap_or(""));
         if let Some(cookies) = self.cookies_map.get_mut(&domain) {
             for cookie in cookies.iter_mut() {
@@ -296,6 +305,7 @@ impl CookieStorage {
         }
 
         cookies.push(cookie);
+        self.unsaved = true;
 
         // https://cookiestore.spec.whatwg.org/#ref-for-process-cookie-changes
         // > When any of the following conditions occur for a cookie store, perform the steps to

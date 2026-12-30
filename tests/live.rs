@@ -154,6 +154,8 @@ const SCENARIOS: &[Scenario] = &[
     ),
     ("text_can_run_down", text_can_run_down),
     ("pages_can_work_later", pages_can_work_later),
+    ("stopped_uploads_end", stopped_uploads_end),
+    ("pictures_are_fetched_once", pictures_are_fetched_once),
     ("scroll_bars_work", scroll_bars_work),
     ("busy_pages_go_on_scrolling", busy_pages_go_on_scrolling),
     ("sound_and_video_play", sound_and_video_play),
@@ -260,6 +262,7 @@ const SCENARIOS: &[Scenario] = &[
         history_is_not_kept("standard~", dir)
     }),
     ("forget_on_close", forget_on_close),
+    ("cookies_outlive_a_crash", cookies_outlive_a_crash),
     ("windows_remember_otherwise", windows_remember_otherwise),
     ("https_only_setting", https_only_setting),
     ("plain_scripts_setting", plain_scripts_setting),
@@ -3407,6 +3410,112 @@ fn pages_can_work_later(dir: &Path) {
     let mut b = Browser::start("standard", dir);
     b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
     b.wait_title("now first true cannot wait true second asked meanwhile");
+}
+
+/// How long all threads of this process have worked, without its page processes.
+fn worked() -> Duration {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let mut times = [FILETIME::default(); 4];
+    let [start, end, kernel, user] = &mut times;
+    // SAFETY: All four live until it returns.
+    unsafe { GetProcessTimes(GetCurrentProcess(), start, end, kernel, user) }.unwrap();
+    let ticks = |t: &FILETIME| (u64::from(t.dwHighDateTime) << 32) + u64::from(t.dwLowDateTime);
+    Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
+
+/// While a script holds up a page, the engine looks for what comes next and fetches it. It must not
+/// take the file that the page will not show (patch 76).
+fn pictures_are_fetched_once(dir: &Path) {
+    let server = Server::start(|path| {
+        if path == "/slow.js" {
+            thread::sleep(Duration::from_secs(1));
+            return page("", "document.title = 'waited'");
+        }
+        page(
+            "",
+            "<title>start</title><script src=/slow.js></script><img src=/plain>
+            <img src=/no1 srcset='/yes1 1x'>
+            <picture><source srcset=/yes2><img src=/no2></picture><img src=/after>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("top.test", "/"));
+    b.wait_title("waited");
+    b.settle();
+    let seen = server.seen.lock().unwrap().clone();
+    let asked = |path: &str| {
+        let line = format!("GET {path} ");
+        seen.iter().filter(|r| r.starts_with(&line)).count()
+    };
+    let all = ["/plain", "/yes1", "/yes2", "/after", "/no1", "/no2"].map(asked);
+    assert!(all[..4].iter().all(|n| *n > 0), "{all:?}");
+    assert_eq!(all[4..], [0, 0]);
+    b.close();
+}
+
+/// Opens a page process, does something with it, and closes it again.
+fn with_process(id: u32, act: impl FnOnce(windows::Win32::Foundation::HANDLE)) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE,
+    };
+    // SAFETY: The handle is open until it is closed here, once.
+    unsafe {
+        let process = OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE, false, id).unwrap();
+        act(process);
+        CloseHandle(process).unwrap();
+    }
+}
+
+/// A page that is gone before it has handed over what it sends must leave nothing behind. YouTube
+/// sends something whenever it is left. Each request that came too late took a whole processor core
+/// until the browser was closed (patch 74).
+fn stopped_uploads_end(dir: &Path) {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtSuspendProcess(process: windows::Win32::Foundation::HANDLE) -> i32;
+    }
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>start</title><script>
+            setTimeout(() => fetch('/take', { method: 'POST', body: 'something' }), 1000);
+            document.title = 'ready';
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("top.test", "/"));
+    b.wait_title("ready");
+    let pages = page_processes();
+    assert!(!pages.is_empty());
+    // The engine asks the window about each request, and gets no answer meanwhile.
+    thread::sleep(Duration::from_secs(2));
+    for page in &pages {
+        // SAFETY: The handle is open and may do this.
+        with_process(*page, |p| assert_eq!(unsafe { NtSuspendProcess(p) }, 0));
+    }
+    // Now it does, and the engine asks the page for what it wants to send.
+    b.settle();
+    for page in &pages {
+        // SAFETY: As above.
+        with_process(*page, |p| unsafe {
+            windows::Win32::System::Threading::TerminateProcess(p, 1).unwrap();
+        });
+    }
+    b.wait("the browser to come to rest", |b| {
+        let (before, until) = (worked(), Instant::now() + Duration::from_secs(1));
+        while Instant::now() < until {
+            b.turn();
+        }
+        worked() - before < Duration::from_millis(400)
+    });
+    // Nor may the server get a part as if it were all of it.
+    let seen = server.seen.lock().unwrap().clone();
+    assert!(!seen.iter().any(|r| r.starts_with("POST")), "{seen:?}");
+    // The engine would wait for the dead page.
+    std::mem::forget(b);
 }
 
 /// `writing-mode`, as at the side of Myntra and in Japanese (patch 38, D-065). Edge puts every
@@ -6653,6 +6762,39 @@ fn traces(dir: &Path) -> Vec<PathBuf> {
         has(&content, b"site.test") && !f.ends_with("audit.jsonl")
     });
     all
+}
+
+/// Cookies were written only at a clean end, and people had to sign in again after any other one
+/// (patch 78).
+fn cookies_outlive_a_crash(dir: &Path) {
+    if let Ok(visit) = std::env::var("AEGIS_TEST_VISIT") {
+        let (url, forgets) = visit.split_once(' ').unwrap();
+        let mut b = Browser::start_set("standard", dir, |s| s.forget_on_close = forgets == "true");
+        b.engine.navigate(&b.tab, Url::parse(url).unwrap());
+        b.wait_title("ready");
+        // Three seconds, and some for a busy computer.
+        b.settle();
+        b.settle();
+        std::process::exit(0);
+    }
+    let server = Server::start(|_| {
+        page(
+            "Set-Cookie: sid=1; Max-Age=9999\r\n",
+            "<title>ready</title>",
+        )
+    });
+    for forgets in ["true", "false", "false"] {
+        let url = server.url("site.test", "/page");
+        assert!(visit("cookies_outlive_a_crash", dir, forgets, &url).success());
+    }
+    let seen = server.seen.lock().unwrap().clone();
+    let came: Vec<_> = seen
+        .iter()
+        .filter(|r| r.starts_with("GET /page"))
+        .map(|r| r.contains("Cookie: sid=1"))
+        .collect();
+    // Nothing is left of the first one, where the user wants everything gone at the end.
+    assert_eq!(came, [false, false, true]);
 }
 
 fn forget_on_close(dir: &Path) {

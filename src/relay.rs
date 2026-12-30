@@ -27,6 +27,7 @@ use tokio::io::{
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tor_rtcompat::tokio::TokioRustlsRuntime;
 use url::{Host, Url};
@@ -41,6 +42,8 @@ const A: u16 = 1;
 const AAAA: u16 = 28;
 /// When to ask the DNS server a second time.
 const AGAIN: Duration = Duration::from_millis(250);
+/// When to try the next address of a server that does not answer.
+const NEXT: Duration = Duration::from_millis(250);
 /// How many seconds an answer is kept, whatever it says itself.
 const KEPT: (u64, u64) = (60, 600);
 /// The same after a failure.
@@ -405,6 +408,29 @@ impl Dns {
     }
 }
 
+/// Connects to the first address that answers. One that does not answer must not use up the time
+/// of the others, so the next one is tried soon, too (RFC 8305).
+async fn reach(addresses: Vec<SocketAddr>) -> io::Result<TcpStream> {
+    let mut addresses = addresses.into_iter();
+    // Those that are left are given up when this goes away.
+    let mut tries = JoinSet::new();
+    let mut failure = io::Error::new(io::ErrorKind::InvalidInput, "no address");
+    loop {
+        if let Some(address) = addresses.next() {
+            tries.spawn(TcpStream::connect(address));
+        }
+        tokio::select! {
+            done = tries.join_next() => match done {
+                Some(Ok(Ok(stream))) => return Ok(stream),
+                Some(Ok(Err(e))) => failure = e,
+                Some(Err(e)) => failure = io::Error::other(e),
+                None => return Err(failure),
+            },
+            () = tokio::time::sleep(NEXT), if addresses.len() > 0 => {}
+        }
+    }
+}
+
 async fn serve(relay: Arc<Relay>, mut client: TcpStream) {
     // Small pieces, such as a question or the end of an answer, must not wait for more.
     let _ = client.set_nodelay(true);
@@ -518,8 +544,7 @@ impl Relay {
                 }
                 let addresses: Vec<SocketAddr> =
                     found.into_iter().map(|ip| (ip, port).into()).collect();
-                let stream = TcpStream::connect(&addresses[..]);
-                let stream = timeout(Duration::from_secs(15), stream).await??;
+                let stream = timeout(Duration::from_secs(15), reach(addresses)).await??;
                 stream.set_nodelay(true)?;
                 Ok(Box::new(stream))
             }
@@ -668,6 +693,29 @@ fn addresses(message: &[u8], kind: u16) -> Option<(Vec<IpAddr>, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_that_does_not_answer_holds_up_nothing() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let good = server.local_addr().unwrap();
+            // Nobody listens there. Windows takes two seconds to say so.
+            let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let bad = closed.local_addr().unwrap();
+            drop(closed);
+            let started = std::time::Instant::now();
+            let found = reach(vec![bad, good]).await.unwrap();
+            assert_eq!(found.peer_addr().unwrap(), good);
+            assert!(started.elapsed() < Duration::from_millis(1500));
+            assert!(reach(vec![bad]).await.is_err());
+            assert!(reach(Vec::new()).await.is_err());
+        });
+    }
 
     #[test]
     fn questions_follow_the_standard() {

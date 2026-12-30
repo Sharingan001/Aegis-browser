@@ -55,6 +55,8 @@ impl ServoHttpConnector {
         let mut inner = HyperHttpConnector::new();
         inner.enforce_http(false);
         inner.set_happy_eyeballs_timeout(None);
+        // Aegis patch 75: small pieces, such as a request, do not wait for the answer to the last.
+        inner.set_nodelay(true);
         inner.set_connect_timeout(Some(Duration::from_secs(pref!(network_connection_timeout))));
         ServoHttpConnector { inner }
     }
@@ -712,5 +714,9 @@ pub fn create_http_client(tls_config: TlsConfig) -> ServoClient {
         // limit controls the maximum idle connections per host, which we still don't want to grow
         // without bound.
         .pool_max_idle_per_host(6)
+        // Aegis patch 75: notices a connection that died while the computer slept or changed its
+        // network. Requests on it waited until the user gave up. Only asked while one waits.
+        .http2_keep_alive_interval(Duration::from_secs(15))
+        .http2_keep_alive_timeout(Duration::from_secs(15))
         .build(InstrumentedConnector::from(connector))
 }

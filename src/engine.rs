@@ -8,6 +8,7 @@ use std::mem;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -187,9 +188,10 @@ const FIND: &str = r"((words, back) => {
 
 /// Asks a page for the classes and ids it uses, if it has more or fewer elements than the last
 /// time, and whether it threw the styles of [`HIDE`] away. Then hides what the rules describe by
-/// its words, which CSS cannot. `blocker::steps` makes them.
-const NAMES: &str = r"((known, rules) => {
-    const count = document.getElementsByTagName('*').length;
+/// its words, which CSS cannot. `blocker::steps` makes them. Where `looks` is false, it asks only
+/// about the styles: YouTube has more than 10,000 elements.
+const NAMES: &str = r"((known, rules, looks) => {
+    const count = looks ? document.getElementsByTagName('*').length : known;
     const hides = document.adoptedStyleSheets.some((s) =>
         s.cssRules[0]?.selectorText === 'aegis-hidden');
     const classes = new Set(), ids = new Set();
@@ -263,6 +265,8 @@ struct Hiding {
     waits: bool,
     /// Those of `hidden` that need more than CSS.
     rules: Vec<Value>,
+    /// Whether the lists look at its names.
+    names: bool,
 }
 
 impl Hiding {
@@ -835,17 +839,19 @@ impl Rules {
             if !there {
                 return false;
             }
+            // First, or the page says that it does not have it, and gets it twice.
+            if mem::take(&mut h.waits) {
+                let script = format!("{HIDE}({})", json!(h.css));
+                ask.push((h.webview.clone(), script, false));
+            }
             let now = Instant::now();
             if h.next <= now {
                 h.next = now + ASK_AGAIN[h.round.min(ASK_AGAIN.len() - 1)];
                 h.round += 1;
                 h.moves = false;
-                let script = format!("{NAMES}({}, {})", h.count, json!(h.rules));
+                let looks = h.names || !h.rules.is_empty();
+                let script = format!("{NAMES}({}, {}, {looks})", h.count, json!(h.rules));
                 ask.push((h.webview.clone(), script, true));
-            }
-            if mem::take(&mut h.waits) {
-                let script = format!("{HIDE}({})", json!(h.css));
-                ask.push((h.webview.clone(), script, false));
             }
             true
         });
@@ -1221,6 +1227,7 @@ impl WebViewDelegate for Rules {
                     css: String::new(),
                     waits: false,
                     rules: Vec::new(),
+                    names: blocker::names_matter(&url),
                     url,
                 };
                 // What the lists name for this site needs no question.
@@ -1503,6 +1510,7 @@ impl Engine {
             lists: blocker::AUTHORS.into(),
         };
         engine.listen_for_answers();
+        engine.save_cookies();
         engine.watch_films();
         Ok(engine)
     }
@@ -1517,6 +1525,13 @@ impl Engine {
             (false, true) => self.stand_ins.remove_script(script.clone()),
             _ => {}
         }
+    }
+
+    /// Has the engine write cookies while it runs, so that people stay signed in after a crash. Not
+    /// if they are to be gone at the end: a crash would leave them on the disk.
+    fn save_cookies(&self) {
+        let keep = !self.with_profile(|p| p.settings.forget_on_close);
+        net::resource_thread::SAVES_COOKIES.store(keep, Ordering::Relaxed);
     }
 
     /// Has the engine report what sites answer, but only while the developer tools are on.
@@ -2086,6 +2101,7 @@ impl Engine {
             p.save()
         });
         self.listen_for_answers();
+        self.save_cookies();
         self.watch_films();
         saved.map_err(|e| format!("Could not save the settings: {e}"))
     }
@@ -2388,7 +2404,7 @@ impl Engine {
             _ => forgets.then(|| dir.join("engine")),
         };
         // Servo waits forever for a page whose process has died or does not answer.
-        // shortcut: this session's cookies are then lost; remove when Servo gives up itself.
+        // Cookies are safe by then (patch 78). shortcut: remove when Servo gives up itself.
         let (done, waiting) = channel::<()>();
         std::thread::spawn(move || {
             if waiting.recv_timeout(Duration::from_secs(10)) == Err(RecvTimeoutError::Timeout) {

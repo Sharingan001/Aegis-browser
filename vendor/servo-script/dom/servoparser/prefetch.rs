@@ -75,6 +75,7 @@ impl Tokenizer {
             // true after the first script tag, since that is what will
             // block the main parser.
             prefetching: Cell::new(false),
+            in_picture: Cell::new(false),
             request_client: global.request_client(None),
         };
         let options = Default::default();
@@ -104,6 +105,8 @@ struct PrefetchSink {
     #[no_trace]
     resource_threads: ResourceThreads,
     prefetching: Cell<bool>,
+    /// Aegis patch 76: whether this is inside of a `<picture>`.
+    in_picture: Cell<bool>,
     #[no_trace]
     request_client: RequestClient,
 }
@@ -155,11 +158,20 @@ impl TokenSink for PrefetchSink {
                 }
                 TokenSinkResult::RawData(RawKind::ScriptData)
             },
+            (kind, &local_name!("picture")) => {
+                self.in_picture.set(kind == TagKind::StartTag);
+                TokenSinkResult::Continue
+            },
             (TagKind::StartTag, &local_name!("img")) if self.prefetching.get() => {
                 // Aegis patch 73: lazy images are fetched on viewport proximity.
                 if let Some(loading) = self.get_attr(tag, local_name!("loading")) &&
                     loading.value.eq_ignore_ascii_case("lazy")
                 {
+                    return TokenSinkResult::Continue;
+                }
+                // Aegis patch 76: the page mostly takes another file than `src` here, and both
+                // were fetched.
+                if self.in_picture.get() || self.get_attr(tag, local_name!("srcset")).is_some() {
                     return TokenSinkResult::Continue;
                 }
                 if let Some(url) = self.get_url(tag, local_name!("src")) {

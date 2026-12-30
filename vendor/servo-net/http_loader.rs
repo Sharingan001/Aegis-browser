@@ -515,6 +515,23 @@ impl BodySink {
     }
 }
 
+/// Accumulates the bytes received over IPC.
+///
+/// Aegis patch 74: ends when the page is gone before it has sent everything. Servo asked the
+/// closed channel again and again, which took a whole processor core until the browser was
+/// closed, once for each such request, and one of the few threads that load pages. What has come
+/// so far is not sent, because a server would take it for all of it.
+async fn whole_body(mut receiver: UnboundedReceiver<BodyChunk>) -> Result<Vec<u8>, NetworkError> {
+    let mut body = vec![];
+    loop {
+        match receiver.recv().await {
+            Some(BodyChunk::Chunk(bytes)) => body.extend_from_slice(&bytes),
+            Some(BodyChunk::Done) => return Ok(body),
+            None => return Err(request_body_stream_closed_error("read the request body")),
+        }
+    }
+}
+
 fn request_body_stream_closed_error(action: &str) -> NetworkError {
     NetworkError::Crash(format!(
         "Request body stream has already been closed while trying to {action}."
@@ -609,18 +626,8 @@ async fn obtain_response(
                 let stream = ReceiverStream::new(receiver);
                 BoxBody::new(http_body_util::StreamBody::new(stream))
             },
-            BodyStream::Buffered(mut receiver) => {
-                // Accumulate bytes received over IPC into a vector.
-                let mut body = vec![];
-                loop {
-                    match receiver.recv().await {
-                        Some(BodyChunk::Chunk(bytes)) => {
-                            body.extend_from_slice(&bytes);
-                        },
-                        Some(BodyChunk::Done) => break,
-                        None => warn!("Failed to read all chunks from request body."),
-                    }
-                }
+            BodyStream::Buffered(receiver) => {
+                let body = whole_body(receiver).await?;
                 Full::new(body.into()).map_err(|_| unreachable!()).boxed()
             },
         };
@@ -2377,6 +2384,8 @@ async fn http_network_fetch(
 
     let cancellation_listener = context.cancellation_listener.clone();
     if cancellation_listener.cancelled() {
+        // Aegis patch 74: nobody sends anything here, and the fetch would wait for it for ever.
+        *done_chan = None;
         return Response::network_error(NetworkError::LoadCancelled);
     }
 

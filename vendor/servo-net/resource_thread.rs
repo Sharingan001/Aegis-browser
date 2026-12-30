@@ -7,10 +7,12 @@
 use std::borrow::ToOwned;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::thread;
+use std::time::Duration;
 
 use cookie::Cookie;
 use embedder_traits::GenericEmbedderProxy;
@@ -185,6 +187,56 @@ pub fn new_core_resource_thread(
     (public_setup_chan, private_setup_chan)
 }
 
+/// Aegis patch 78: whether cookies are written while the browser runs. Not when the user wants them
+/// gone at the end, because a crash would leave them behind.
+pub static SAVES_COOKIES: AtomicBool = AtomicBool::new(true);
+
+/// How soon after a change.
+const SAVED_AFTER: Duration = Duration::from_secs(3);
+
+/// Only one at a time, or an older state could be written last.
+static SAVING: Mutex<()> = Mutex::new(());
+
+/// Writes cookies, and which sites want HTTPS, if there is something new. A file is replaced only
+/// when the new one is complete: after a crash halfway the old one is still there.
+fn save(http_state: &HttpState, config_dir: &Path) {
+    let _saving = SAVING.lock();
+    if !std::mem::take(&mut http_state.cookie_jar.write().unsaved) {
+        return;
+    }
+    let jar = serde_json::to_vec_pretty(&*http_state.cookie_jar.read());
+    let hsts = serde_json::to_vec_pretty(&*http_state.hsts_list.read());
+    for (name, content) in [("cookie_jar.json", jar), ("hsts_list.json", hsts)] {
+        let new = config_dir.join(format!("{name}.new"));
+        let written = content.map_err(std::io::Error::other).and_then(|content| {
+            let mut file = File::create(&new)?;
+            file.write_all(&content)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&new, config_dir.join(name))
+        });
+        if let Err(error) = written {
+            log::error!("{name} could not be written: {error}");
+            http_state.cookie_jar.write().unsaved = true;
+        }
+    }
+}
+
+/// Aegis patch 78: Servo writes them only when it ends in good order. After a crash, a page that
+/// hangs at the end, or when Windows shuts down, people had to sign in again.
+async fn keep_saving(http_state: Weak<HttpState>, config_dir: PathBuf) {
+    loop {
+        tokio::time::sleep(SAVED_AFTER).await;
+        let Some(http_state) = http_state.upgrade() else {
+            return;
+        };
+        if SAVES_COOKIES.load(Ordering::Relaxed) && http_state.cookie_jar.read().unsaved {
+            let config_dir = config_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || save(&http_state, &config_dir)).await;
+        }
+    }
+}
+
 struct ResourceChannelManager {
     resource_manager: CoreResourceManager,
     config_dir: Option<PathBuf>,
@@ -265,6 +317,11 @@ impl ResourceChannelManager {
             self.ignore_certificate_errors,
             embedder_proxy,
         );
+
+        if let Some(config_dir) = &self.config_dir {
+            let state = Arc::downgrade(&public_http_state);
+            spawn_task(keep_saving(state, config_dir.clone()));
+        }
 
         let mut rx_set = GenericReceiverSet::new();
         let private_id = rx_set.add(private_receiver);
@@ -659,10 +716,8 @@ impl ResourceChannelManager {
             },
             CoreResourceMsg::Exit(sender) => {
                 if let Some(ref config_dir) = self.config_dir {
-                    let jar = http_state.cookie_jar.read();
-                    servo_base::write_json_to_file(&*jar, config_dir, "cookie_jar.json");
-                    let hsts = http_state.hsts_list.read();
-                    servo_base::write_json_to_file(&*hsts, config_dir, "hsts_list.json");
+                    http_state.cookie_jar.write().unsaved = true;
+                    save(http_state, config_dir);
                 }
                 self.resource_manager.exit();
 

@@ -195,6 +195,15 @@ pub fn hides(url: &Url, classes: &[String], ids: &[String]) -> HashSet<String> {
     selectors
 }
 
+/// Whether the lists look at the names on the page at `url`. For YouTube they say no, and give
+/// rules for that site only.
+pub fn names_matter(url: &Url) -> bool {
+    !LISTS
+        .engine
+        .url_cosmetic_resources(url.as_str())
+        .generichide
+}
+
 /// What a rule can ask for that CSS cannot, by the names that the lists use.
 const WORDS: [&str; 3] = [":has-text(", ":-abp-contains(", ":contains("];
 const OTHERS: [&str; 8] = [
@@ -358,6 +367,10 @@ mod tests {
         assert!(!hidden.contains(".article"));
         // The lists leave pages of this computer alone.
         assert!(!hides(&url("http://127.0.0.1:81/"), &names, &[]).contains(".ad-slot"));
+        assert!(names_matter(&url("https://example.com/")));
+        let film = url("https://www.youtube.com/watch?v=a");
+        assert!(!names_matter(&film) && !hides(&film, &[], &[]).is_empty());
+        assert_eq!(hides(&film, &names, &[]), hides(&film, &[], &[]));
         let none = hides(&url("https://example.com/"), &[], &[]);
         assert!(!none.contains(".ad-slot"));
         for (host, site) in [
