@@ -3,31 +3,8 @@
 
 use url::{Host, Url};
 
-use crate::downloads::is_onion;
-use crate::engine::site_of;
-use crate::handoff::{private_v4, private_v6};
-use crate::ledger::Ledger;
-use crate::profile::Visits;
-
-/// One warning sign. Texts name the evidence, so the user can check it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Finding {
-    pub rule: &'static str,
-    pub points: u32,
-    pub text: String,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Level {
-    #[default]
-    None,
-    /// Shown beside the address.
-    Notice,
-    /// Stops until the user decides.
-    Caution,
-    /// Stops, and going on takes a deliberate extra step.
-    Block,
-}
+use crate::address::{is_onion, private_v4, private_v6, site_of};
+use crate::ledger::{Finding, Ledger, Level, Visits};
 
 /// `strict` stops at any sign. It applies to sites with raised protection.
 pub fn level(findings: &[Finding], strict: bool) -> Level {

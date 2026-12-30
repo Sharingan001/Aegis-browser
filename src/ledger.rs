@@ -6,7 +6,28 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::linkguard::{Finding, Level};
+/// Registrable domain to the time of the last visit, in seconds since 1970.
+pub type Visits = BTreeMap<String, u64>;
+
+/// One warning sign. Texts name the evidence, so the user can check it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub rule: &'static str,
+    pub points: u32,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    #[default]
+    None,
+    /// Shown beside the address.
+    Notice,
+    /// Stops until the user decides.
+    Caution,
+    /// Stops, and going on takes a deliberate extra step.
+    Block,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reason {

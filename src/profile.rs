@@ -7,7 +7,6 @@ use std::io::{self, ErrorKind};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,15 +14,13 @@ use crate::audit::AuditLog;
 use crate::bookmarks::Bookmark;
 use crate::downloads::{Record, State};
 use crate::history::History;
-use crate::ledger::Ledger;
+use crate::ledger::{Ledger, Visits};
 use crate::settings::Settings;
 use crate::store::{Form, load, save, save_later};
+use crate::system::now;
 
 /// Held open while a window uses the folder.
 pub const LOCK: &str = "in-use.lock";
-
-/// Registrable domain to the time of the last visit, in seconds since 1970.
-pub type Visits = BTreeMap<String, u64>;
 
 /// A tab to open again: its address and title.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -76,12 +73,6 @@ pub struct Profile {
     /// The history on its way to the disk.
     saving: Option<JoinHandle<io::Result<()>>>,
     _lock: File,
-}
-
-pub fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 impl Profile {

@@ -6,8 +6,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::engine::{site_of, without_password};
-
+use crate::address::{site_of, without_password};
 use crate::bookmarks::Bookmark;
 use crate::system;
 

@@ -243,13 +243,19 @@ fn memory(process: u32) -> u64 {
     answer.working_set as u64
 }
 
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn days_have_names_and_times_are_written() {
-        let now = crate::profile::now();
+        let now = now();
         assert_eq!(day_name(now, now, true), "Today");
         assert_eq!(day_name(now - 86_400, now, true), "Yesterday");
         let old = day_name(1_000_000_000, now, true);

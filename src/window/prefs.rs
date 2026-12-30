@@ -12,17 +12,16 @@ use super::widgets::{
     option, primary, search_field, segments, toggle, write_in,
 };
 use super::{Do, ago, motion};
+use crate::address::sites_in;
 use crate::cell::{self, Kind};
-use crate::engine::sites_in;
 use crate::palette::{Action, COMMANDS, Command};
-use crate::profile::now;
 use crate::relay;
 use crate::settings::{
     ACCENTS, Background, Density, EXPERIMENTS, Motion, Palette, RESOLVERS, SEARCH, Settings,
     Startup, TabWidth, Theme,
 };
 use crate::shortcuts::keys_of;
-use crate::system::Local;
+use crate::system::{Local, now};
 use crate::theme::{self, colors, icon, size};
 use crate::update;
 
@@ -527,7 +526,7 @@ impl View<'_> {
             );
             rows.item("Home page", "An address, such as example.com.", |ui| {
                 self.typed(ui, "Home page", &mut new.home, "None", |text| {
-                    let known = crate::engine::parse_address(text, None);
+                    let known = crate::address::parse_address(text, None);
                     match known {
                         _ if text.is_empty() => Ok(()),
                         Some(url) if matches!(url.scheme(), "http" | "https") => Ok(()),
@@ -600,7 +599,7 @@ impl View<'_> {
                         &mut new.search,
                         custom,
                         |text| {
-                            crate::settings::search_url(text, "a").map(drop).ok_or(
+                            crate::address::search_url(text, "a").map(drop).ok_or(
                                 "It has to start with https:// and contain %s after the site."
                                     .into(),
                             )
@@ -1038,15 +1037,15 @@ impl View<'_> {
         }
         rows.group("What this window remembers");
         if self.cell.keeps_data() {
-            let mut keeps = new.keeps_history(self.preset);
-            let own = usual.keeps_history(self.preset);
+            let mut keeps = self.preset.keeps_history(new);
+            let own = self.preset.keeps_history(usual);
             rows.switch(
                 "Keep a history",
                 "On this computer only, locked to your Windows account.",
                 &mut keeps,
                 own,
             );
-            if keeps != new.keeps_history(self.preset) {
+            if keeps != self.preset.keeps_history(new) {
                 new.keep_history = (keeps != own).then_some(keeps);
             }
             rows.choice(

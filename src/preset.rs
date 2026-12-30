@@ -89,6 +89,11 @@ impl Preset {
             .collect()
     }
 
+    /// Without a choice of the user, every preset but Banking keeps a history.
+    pub fn keeps_history(&self, settings: &Settings) -> bool {
+        settings.keep_history.unwrap_or(!self.is_banking())
+    }
+
     /// Plain statements about this preset, for the posture panel. `keeps_data` is
     /// false in a window that forgets everything when it closes.
     pub fn posture(&self, keeps_data: bool, settings: &Settings) -> Vec<(bool, String)> {
@@ -183,7 +188,7 @@ impl Preset {
                 "Your IP address is hidden from sites (without Tor, sites can tell that your Cells share one address)",
             ),
             (
-                !keeps_data || !settings.keeps_history(self),
+                !keeps_data || !self.keeps_history(settings),
                 "No list of the pages you visit is kept",
             ),
             (

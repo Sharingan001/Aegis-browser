@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use aws_lc_rs::{hmac, rand};
 use serde::{Deserialize, Serialize};
 
-use crate::profile::now;
 use crate::store::windows_account;
+use crate::system::now;
 
 const LOG: &str = "audit.jsonl";
 /// Older entries, moved here when the log grows too large.

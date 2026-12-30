@@ -29,19 +29,20 @@ use winit::platform::windows::{CornerPreference, IconExtWindows, WindowAttribute
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{CursorIcon, Icon, ResizeDirection, UserAttentionType, Window, WindowId};
 
+use crate::address::{parse_address, site_of, without_password};
 use crate::audit::Entry;
 use crate::bookmarks::Bookmark;
 use crate::cell::Cell;
 use crate::downloads::{CANCELLED, State};
-use crate::engine::{Config, Engine, Event, Warning, parse_address, site_of, without_password};
+use crate::engine::{Config, Engine, Event, Warning};
 use crate::handoff::Outcome;
 use crate::history::{Found, Suggestion, suggest};
-use crate::ledger::{Change, Site};
-use crate::linkguard::{Finding as Sign, Level, level};
+use crate::ledger::{Change, Finding as Sign, Level, Site};
+use crate::linkguard::level;
 use crate::palette::{Action, Scope};
-use crate::profile::{Kept, LastTab, Profile, now};
+use crate::profile::{Kept, LastTab, Profile};
 use crate::settings::{Background, Motion, Settings, Startup};
-use crate::system::animations;
+use crate::system::{animations, now};
 use crate::theme::{self, icon};
 use crate::update::{self, Update};
 use crate::xray::Finding;

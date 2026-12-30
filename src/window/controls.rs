@@ -20,10 +20,10 @@ use crate::cell::Cell;
 use crate::downloads::{Record, State};
 use crate::engine::{Engine, Warning};
 use crate::history::suggest;
-use crate::ledger::{Reason, Site};
-use crate::linkguard::{Finding as Sign, Level};
-use crate::profile::{Kept, LastTab, now};
+use crate::ledger::{Finding as Sign, Level, Reason, Site};
+use crate::profile::{Kept, LastTab};
 use crate::settings::Settings;
+use crate::system::now;
 use crate::theme;
 use crate::update::Update;
 

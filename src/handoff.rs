@@ -8,7 +8,6 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -46,6 +45,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
+use crate::address::{ends_with_label, private_name, private_v4, private_v6};
 use crate::cell::Cell;
 
 /// Stands in place of the sending window for a link of another program.
@@ -159,61 +159,6 @@ pub fn check_link(to: &Cell, url: &Url) -> Result<(), Refusal> {
         Some(Host::Domain(name)) if ends_with_label(name, "onion") => Err(Refusal::Onion),
         _ => Ok(()),
     }
-}
-
-pub(crate) fn private_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
-    ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
-        || ip.is_multicast()
-        || ip.is_documentation()
-        || a == 0
-        || a >= 240
-        || (a == 100 && (64..128).contains(&b))
-        || (a == 198 && matches!(b, 18 | 19))
-}
-
-pub(crate) fn private_v6(ip: Ipv6Addr) -> bool {
-    let s = ip.segments();
-    let inner = |high: u16, low: u16| {
-        let ([a, b], [c, d]) = (high.to_be_bytes(), low.to_be_bytes());
-        private_v4(Ipv4Addr::new(a, b, c, d))
-    };
-    match s {
-        // Loopback, unspecified, and IPv4 written as IPv6.
-        [0, 0, 0, 0, 0, 0 | 0xffff, high, low] => inner(high, low),
-        [0x64, 0xff9b, 0, 0, 0, 0, high, low] => inner(high, low),
-        [0x2002, high, low, ..] => inner(high, low),
-        [0x2001, 0xdb8, ..] => true,
-        // Unique local, link local, site local and multicast.
-        [first, ..] => matches!(first >> 8, 0xfc | 0xfd | 0xff) || (first & 0xff00) == 0xfe00,
-    }
-}
-
-fn ends_with_label(name: &str, suffix: &str) -> bool {
-    let name = name.trim_end_matches('.');
-    name.strip_suffix(suffix)
-        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
-}
-
-/// Names that lead to this computer or network by convention or by design. Any
-/// other name can still point there; only asking a name server would tell.
-fn private_name(name: &str) -> bool {
-    [
-        "localhost",
-        "local",
-        "internal",
-        "home.arpa",
-        "lan",
-        "localtest.me",
-        "lvh.me",
-        "nip.io",
-        "sslip.io",
-    ]
-    .iter()
-    .any(|suffix| ends_with_label(name, suffix))
-        || name.trim_end_matches('.').is_empty()
 }
 
 // ---- Messages ----

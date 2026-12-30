@@ -13,8 +13,8 @@ use crate::bookmarks::{Bookmark, folders};
 use crate::cell;
 use crate::history::{Filter, Found};
 use crate::palette::{Action, COMMANDS};
-use crate::profile::now;
 use crate::system;
+use crate::system::now;
 use crate::theme::{self, colors, icon, size};
 
 /// Narrower windows show the list above the page, and no icons beside it.
@@ -317,7 +317,7 @@ impl View<'_> {
         if visits.is_empty() {
             let (title, text) = if !side.search.is_empty() {
                 ("Nothing found", "Try fewer words.")
-            } else if self.settings.keeps_history(self.preset) {
+            } else if self.preset.keeps_history(&self.settings) {
                 ("No history yet", "Pages you visit appear here.")
             } else {
                 ("No history is kept", "You can change this in the settings.")

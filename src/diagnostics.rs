@@ -10,9 +10,8 @@ use serde::Deserialize;
 use servo::{ConsoleLogLevel, JSValue, WebResourceRequest, WebViewId};
 use url::Url;
 
-use crate::engine::without_password;
-
-use crate::profile::now;
+use crate::address::without_password;
+use crate::system::now;
 
 const MAX_ENTRIES: usize = 500;
 const MAX_TEXT: usize = 4_000;

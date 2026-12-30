@@ -13,15 +13,14 @@ use super::widgets::{
     button, button_if, bytes, caption, empty, icon_button, list, search_field, segments, tick,
 };
 use super::{Do, Edited, Page, Panel, motion, shorten};
+use crate::address::site_of;
 use crate::bookmarks::{Bookmark, folders};
 use crate::cell::Cell;
 use crate::downloads::State;
-use crate::engine::site_of;
 use crate::history::{Filter, Found, Sort, Span};
 use crate::palette::Action;
-use crate::profile::now;
 use crate::settings::Settings;
-use crate::system::{self, Local};
+use crate::system::{self, Local, now};
 use crate::theme::{self, colors, icon};
 
 pub(super) use super::prefs::{SECTIONS, Section};
@@ -252,7 +251,7 @@ impl View<'_> {
             if total > 0 {
                 let text = "Try fewer words, or a longer time.";
                 empty(ui, icon::SEARCH, "Nothing found", text);
-            } else if self.settings.keeps_history(self.preset) {
+            } else if self.preset.keeps_history(&self.settings) {
                 let text = "Pages you visit in this window appear here.";
                 empty(ui, icon::HISTORY, "No history yet", text);
             } else {

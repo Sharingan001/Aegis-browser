@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
+use crate::address::is_onion;
+
 const MAGIC: &[(&[u8], &str)] = &[
     (b"MZ", "windows-executable"),
     (b"\x7fELF", "linux-executable"),
@@ -243,12 +245,6 @@ pub fn may_connect(url: &Url, https_only: bool) -> bool {
     url.scheme() == "https" || (url.scheme() == "http" && (local || is_onion(url) || !https_only))
 }
 
-/// Tor encrypts the whole way to these. Only its relay connects to them.
-pub fn is_onion(url: &Url) -> bool {
-    url.domain()
-        .is_some_and(|d| d.trim_end_matches('.').ends_with(".onion"))
-}
-
 #[derive(Clone)]
 pub struct Fetch {
     pub url: Url,
@@ -304,6 +300,27 @@ impl Fetch {
         }
         Err("Stopped after 10 redirects.".into())
     }
+}
+
+/// Requests a file for Aegis itself, not for a page.
+pub fn get(fetch: &Fetch, address: &str, limit: u64) -> Result<Vec<u8>, String> {
+    let url = Url::parse(address).map_err(|e| e.to_string())?;
+    let (_, response) = Fetch {
+        url,
+        ..fetch.clone()
+    }
+    .send()?;
+    if !response.status().is_success() {
+        return Err(format!("The server answered {}.", response.status()));
+    }
+    let mut data = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take(limit)
+        .read_to_end(&mut data)
+        .map_err(|e| format!("The download stopped: {e}"))?;
+    Ok(data)
 }
 
 #[derive(Debug)]

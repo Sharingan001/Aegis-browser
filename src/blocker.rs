@@ -19,9 +19,8 @@ use adblock::{Engine, FilterSet};
 use content_security_policy::Destination;
 use url::Url;
 
-use crate::downloads::Fetch;
-use crate::engine::site_of;
-use crate::update;
+use crate::address::site_of;
+use crate::downloads::{self, Fetch};
 
 /// Tells the lists which part of a host is its site.
 struct Sites;
@@ -83,7 +82,7 @@ pub fn renew(source: &str, fetch: &Fetch, folder: &Path) -> Result<bool, String>
     fs::create_dir_all(folder).map_err(failed)?;
     let mut any = false;
     for (name, built_in) in BUILT_IN {
-        let list = update::get(fetch, &format!("{source}/{name}"), 32 << 20)?;
+        let list = downloads::get(fetch, &format!("{source}/{name}"), 32 << 20)?;
         let list = String::from_utf8(list).map_err(|_| "The answer is not a list.")?;
         let known = newest(name, built_in);
         if version(&list).is_some() && version(&list) == version(&known) {

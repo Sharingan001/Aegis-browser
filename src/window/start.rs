@@ -16,9 +16,8 @@ use crate::bookmarks::Bookmark;
 use crate::cell::Cell;
 use crate::palette::Action;
 use crate::preset::{PRESETS, Preset};
-use crate::profile::now;
 use crate::settings::Background;
-use crate::system::Local;
+use crate::system::{Local, now};
 use crate::theme::{self, colors, icon, size};
 
 /// The widest that the middle column gets.

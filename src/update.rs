@@ -3,7 +3,7 @@
 //! controls the download page can hold an update back, but cannot change or replace one.
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,10 +13,9 @@ use base64::prelude::BASE64_STANDARD;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
-use url::Url;
 
 use crate::cell::Cell;
-use crate::downloads::Fetch;
+use crate::downloads::{Fetch, get};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_INSTALLER: u64 = 300 << 20;
@@ -114,27 +113,6 @@ pub fn open_again(base: &Path, cell: &Cell) -> io::Result<()> {
     let mut list = File::options().append(true).create(true).open(list)?;
     // In one piece, because several windows close at the same time.
     list.write_all(format!("{}\n", cell.id()).as_bytes())
-}
-
-/// Requests a file for Aegis itself, not for a page.
-pub(crate) fn get(fetch: &Fetch, address: &str, limit: u64) -> Result<Vec<u8>, String> {
-    let url = Url::parse(address).map_err(|e| e.to_string())?;
-    let (_, response) = Fetch {
-        url,
-        ..fetch.clone()
-    }
-    .send()?;
-    if !response.status().is_success() {
-        return Err(format!("The server answered {}.", response.status()));
-    }
-    let mut data = Vec::new();
-    response
-        .into_body()
-        .into_reader()
-        .take(limit)
-        .read_to_end(&mut data)
-        .map_err(|e| format!("The download stopped: {e}"))?;
-    Ok(data)
 }
 
 fn get_json<T: DeserializeOwned>(fetch: &Fetch, address: &str) -> Result<T, String> {

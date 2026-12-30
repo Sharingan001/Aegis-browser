@@ -16,9 +16,9 @@ use super::widgets::{
     white,
 };
 use super::{Do, Tab, motion, shorten, whole_address};
+use crate::address::site_of;
 use crate::cell::Kind;
 use crate::downloads::{self, State};
-use crate::engine::site_of;
 use crate::history::Suggestion;
 use crate::palette::{Action, COMMANDS};
 use crate::preset::Preset;
@@ -456,7 +456,7 @@ impl View<'_> {
         let site = site_of(url).unwrap_or_default();
         let (sign, text, about, color) = match url.scheme() {
             "https" => (icon::LOCK, "", format!("Encrypted to {site}"), c.quiet),
-            _ if downloads::is_onion(url) => {
+            _ if crate::address::is_onion(url) => {
                 (icon::LOCK, "", "Encrypted by Tor".to_owned(), c.quiet)
             }
             _ if downloads::may_connect(url, true) => {
@@ -669,7 +669,7 @@ impl View<'_> {
             .min(ui.ctx().content_rect().width() - 24.0);
         let mut chosen = None;
         let typed = self.address.trim().to_owned();
-        let goes = crate::engine::parse_address(&typed, None).is_some();
+        let goes = crate::address::parse_address(&typed, None).is_some();
         let first = match engine_name(&self.settings) {
             _ if goes => format!("Go to {typed}"),
             Some(name) => format!("Search {name} for \"{typed}\""),

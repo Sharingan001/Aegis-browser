@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::Instant;
 
 use egui::Popup;
-use servo::{WebRenderDebugOption, WebView};
+use servo::{WebRenderDebugOption, WebView, WebViewId};
 use url::Url;
 use winit::dpi::PhysicalSize;
 use winit::window::Fullscreen;
@@ -17,15 +17,16 @@ use super::dock::Part;
 use super::start::MAX_TILES;
 use super::tabs::TAB_LIST;
 use super::{Again, Browser, Clear, Do, Find, Full, MAX_TABS, Page, Panel, Tab};
+use crate::address::{parse_address, site_of};
 use crate::bookmarks::{self, Bookmark};
 use crate::cell::{self, Cell};
 use crate::downloads::{self, State};
-use crate::engine::{parse_address, site_of};
 use crate::handoff;
 use crate::ledger::Change;
 use crate::palette::Action;
-use crate::profile::{Kept, LastTab, now};
+use crate::profile::{Kept, LastTab};
 use crate::settings::{Background, Settings, Startup};
+use crate::system::now;
 use crate::update;
 
 /// Larger files are no backups or bookmarks of a person.
@@ -48,43 +49,11 @@ impl Browser {
         match action {
             Do::Run(action) => self.run_command(action),
             Do::Go(text) => self.go(&text),
-            Do::Open(text, behind) => {
-                let Some(url) = parse_address(&text, None) else {
-                    return self.tell("This address cannot be opened.");
-                };
-                if self.has_room() {
-                    let front = self.engine().with_profile(|p| p.settings.links_front);
-                    let behind = behind && !front;
-                    let view = self.engine().open(url, self.window.scale_factor() as f32);
-                    self.add_tab(Tab::new(view, Some(Page::Start)), behind);
-                }
-            }
+            Do::Open(text, behind) => self.open_tab(text, behind),
             Do::Show(index) => self.show_tab(index),
             Do::Close(index) => self.close(index),
-            Do::CloseOthers(index, from) => {
-                let others = self.tabs.iter().enumerate().skip(from);
-                let others = others.filter(|(i, tab)| *i != index && !tab.pinned);
-                let others: Vec<_> = others.map(|(_, tab)| tab.view.id()).collect();
-                let count = others.len();
-                let does = Do::CloseThem(others);
-                if count > 1 && self.engine().with_profile(|p| p.settings.ask_close) {
-                    self.ask(Panel::Confirm {
-                        title: format!("Close {count} tabs?"),
-                        text: "You can open them again from the list of closed tabs.".into(),
-                        yes: "Close them",
-                        does: Some(Box::new(does)),
-                    });
-                } else {
-                    self.act(does);
-                }
-            }
-            Do::CloseThem(ids) => {
-                for index in (0..self.tabs.len()).rev() {
-                    if ids.contains(&self.tabs[index].view.id()) {
-                        self.close_tab(index);
-                    }
-                }
-            }
+            Do::CloseOthers(index, from) => self.close_others(index, from),
+            Do::CloseThem(ids) => self.close_them(ids),
             Do::Reload(index) => {
                 if let Some(view) = self.tabs.get(index).map(|t| t.view.clone()) {
                     self.drop_warning(&view);
@@ -104,39 +73,9 @@ impl Browser {
                     self.act(Do::Open(url, false));
                 }
             }
-            Do::MoveTab(from, to) => {
-                if from < self.tabs.len() && to < self.tabs.len() {
-                    let active = self.tabs[self.active].view.id();
-                    let pins = self.tabs.iter().filter(|t| t.pinned).count();
-                    let tab = self.tabs.remove(from);
-                    // Pinned tabs stay before the others.
-                    let to = if tab.pinned {
-                        to.min(pins - 1)
-                    } else {
-                        to.max(pins)
-                    };
-                    self.tabs.insert(to, tab);
-                    let place = self.tabs.iter().position(|t| t.view.id() == active);
-                    self.active = place.unwrap_or(0);
-                }
-            }
-            Do::Pin(index) => {
-                if let Some(tab) = self.tabs.get_mut(index) {
-                    tab.pinned = !tab.pinned;
-                    let pinned = tab.pinned;
-                    let pins = self.tabs.iter().filter(|t| t.pinned).count();
-                    self.act(Do::MoveTab(index, pins - usize::from(pinned)));
-                }
-            }
-            Do::Switch(url) => {
-                let mut others = self.tabs.iter().enumerate();
-                let there =
-                    others.find(|(i, t)| *i != self.active && t.address().as_ref() == Some(&url));
-                match there.map(|(index, _)| index) {
-                    Some(index) => self.show_tab(index),
-                    None => self.go(&url),
-                }
-            }
+            Do::MoveTab(from, to) => self.move_tab(from, to),
+            Do::Pin(index) => self.pin_tab(index),
+            Do::Switch(url) => self.switch_to(url),
             Do::Offer(url) => {
                 self.menu = None;
                 let signs = self.engine().check(&url);
@@ -152,15 +91,7 @@ impl Browser {
                     progress.cancel();
                 }
             }
-            Do::Retry(id) => {
-                let url = self.engine().with_profile(|p| {
-                    let record = p.downloads.iter().find(|r| r.id == id)?;
-                    Url::parse(&record.url).ok()
-                });
-                if url.is_some_and(|url| self.download(url)) {
-                    self.act(Do::Forget(id));
-                }
-            }
+            Do::Retry(id) => self.retry_download(id),
             Do::Keep(id) => {
                 if let Err(e) = self.engine().keep_download(id) {
                     self.tell(format!("Could not keep the file: {e}"));
@@ -180,35 +111,14 @@ impl Browser {
             }
             Do::ShowFile(path) => self.show_file(&path),
             Do::OpenFile(path) => self.open_file(&path),
-            Do::DefaultBrowser => {
-                // Only the installer tells Windows about Aegis.
-                let installed = std::env::current_exe()
-                    .is_ok_and(|program| program.with_file_name("uninstall.exe").exists());
-                let page = "ms-settings:defaultapps?registeredAppUser=Aegis";
-                if !installed {
-                    self.tell("Install Aegis first. Windows offers only installed browsers.");
-                } else if let Err(e) = Command::new("explorer.exe").arg(page).spawn() {
-                    self.tell(format!("Could not open the settings of Windows: {e}"));
-                }
-            }
+            Do::DefaultBrowser => self.choose_default_browser(),
             Do::PickDownloads => {
                 let dialog = rfd::FileDialog::new().set_parent(&self.window);
                 if let Some(folder) = dialog.pick_folder() {
                     self.change_settings(|s| s.downloads_dir = Some(folder));
                 }
             }
-            Do::Sweep(sites) => {
-                self.engine().sweep(&sites);
-                self.pages.sites = None;
-                self.tell(format!(
-                    "Cleared cookies and storage of {} site(s).",
-                    sites.len()
-                ));
-                if matches!(self.panel, Some(Panel::Sweep { .. })) {
-                    self.panel = None;
-                    self.next_question();
-                }
-            }
+            Do::Sweep(sites) => self.sweep(sites),
             Do::Clear(choice) => {
                 self.panel = None;
                 self.clear(&choice);
@@ -233,15 +143,7 @@ impl Browser {
                     mark.folder = folder;
                 }
             }),
-            Do::Folder(old, new) => {
-                if old.is_empty() && new.trim().is_empty() {
-                    return self.tell("A folder needs a name.");
-                }
-                self.keep(|p| {
-                    bookmarks::rename_folder(&mut p.kept.folders, &mut p.bookmarks, &old, &new);
-                });
-                self.edited();
-            }
+            Do::Folder(old, new) => self.edit_folder(old, new),
             Do::ReadDone(url) => self.keep(|p| p.kept.reading.retain(|b| b.url != url)),
             Do::MoveTile(from, to) => {
                 self.keep(|p| bookmarks::shift(&mut p.kept.tiles, from, to));
@@ -253,102 +155,19 @@ impl Browser {
                     .with_profile(|p| bookmarks::to_html(&p.bookmarks));
                 self.save_file("Aegis bookmarks.html", ("Bookmarks", "html"), &text);
             }
-            Do::ImportBookmarks => {
-                if let Some(text) = self.read_file(("Bookmarks", "html")) {
-                    let text = String::from_utf8_lossy(&text);
-                    let count = self
-                        .engine()
-                        .with_profile(|p| bookmarks::from_html(&mut p.bookmarks, &text, now()));
-                    self.engine().save_lists();
-                    self.tell(format!("Added {count} new bookmark(s)."));
-                }
-            }
+            Do::ImportBookmarks => self.import_bookmarks(),
             Do::BackUp => {
                 let text = self
                     .engine()
                     .with_profile(|p| backup(&p.settings, &p.bookmarks, &p.kept));
                 self.save_file("Aegis backup.json", ("Aegis backup", "json"), &text);
             }
-            Do::PickBackup => {
-                if let Some(text) = self.read_file(("Aegis backup", "json")) {
-                    match read_backup(&text) {
-                        Ok((settings, bookmarks, kept)) => {
-                            let changes = self
-                                .engine()
-                                .with_profile(|p| settings.protection_changes(&p.settings));
-                            self.ask(Panel::Restore {
-                                settings: Box::new(settings),
-                                bookmarks,
-                                kept,
-                                changes,
-                            });
-                        }
-                        Err(e) => self.tell(e),
-                    }
-                }
-            }
-            Do::Restore(settings, marks, kept) => {
-                self.panel = None;
-                self.set(*settings);
-                self.keep(|p| {
-                    for (list, new) in [
-                        (&mut p.bookmarks, &marks),
-                        (&mut p.kept.reading, &kept.reading),
-                        (&mut p.kept.tiles, &kept.tiles),
-                    ] {
-                        new.iter().for_each(|mark| bookmarks::restore(list, mark));
-                    }
-                    p.kept.tiles.truncate(MAX_TILES);
-                    p.kept.zoom.extend(kept.zoom);
-                    for folder in &kept.folders {
-                        bookmarks::rename_folder(&mut p.kept.folders, &mut [], "", folder);
-                    }
-                });
-                self.next_question();
-            }
-            Do::HandOff(to, url) => {
-                self.panel = None;
-                self.menu = None;
-                self.tell(format!("Opening the page in {}...", to.label()));
-                let program = std::env::current_exe().ok();
-                self.engine().hand_off(to, url, program);
-                self.next_question();
-            }
-            Do::OpenCell(id) => {
-                let started = Cell::parse(&id).and_then(|cell| start(&cell));
-                // A refused name stays, so that it can be corrected.
-                match started {
-                    Ok(()) => {
-                        self.notice = None;
-                        self.panel = None;
-                        self.pages.cells = None;
-                        self.next_question();
-                    }
-                    Err(e) => self.tell(e),
-                }
-            }
-            Do::DeleteCell(cell) => {
-                self.pages.cells = None;
-                match cell::remove_closed(&self.engine().base(), &cell) {
-                    Ok(()) => self.tell(format!("Deleted {}.", cell.label())),
-                    Err(e) => self.tell(format!("Could not delete {}: {e}.", cell.label())),
-                }
-            }
-            Do::Proceed(quiet) => {
-                if let Some(Panel::Guard { warning, .. }) = self.panel.take() {
-                    let site = site_of(&warning.url).unwrap_or_default();
-                    if self.engine().proceed(&warning) {
-                        if quiet {
-                            self.change_trust(&site, Change::Quiet);
-                        }
-                        if warning.form {
-                            self.tell("Nothing was sent. Send the form again to go on.");
-                        }
-                    }
-                }
-                self.page_has_keys = true;
-                self.next_question();
-            }
+            Do::PickBackup => self.pick_backup(),
+            Do::Restore(settings, marks, kept) => self.restore_backup(settings, marks, kept),
+            Do::HandOff(to, url) => self.hand_off(to, url),
+            Do::OpenCell(id) => self.open_cell(id),
+            Do::DeleteCell(cell) => self.delete_cell(cell),
+            Do::Proceed(quiet) => self.proceed(quiet),
             Do::Trust(site, change) => {
                 self.change_trust(&site, change);
                 self.panel = Some(self.trust_panel());
@@ -392,56 +211,17 @@ impl Browser {
                     self.engine().run_script(&tab.view, &text);
                 }
             }
-            Do::Inspect => {
-                if let Some(tab) = self.tab().filter(|t| t.page().is_none()) {
-                    match self.pages.dock.part {
-                        Part::Elements => self.engine().elements(&tab.view, None),
-                        Part::Source => self.engine().source(&tab.view),
-                        _ => self.engine().inspect(&tab.view),
-                    }
-                }
-            }
-            Do::Elements(point) => {
-                if let Some(tab) = self.tab().filter(|t| t.page().is_none()) {
-                    let view = tab.view.clone();
-                    let asked = (view.id(), view.url(), self.is_loading(tab));
-                    self.engine().elements(&view, point);
-                    self.dock = true;
-                    self.pages.dock.forget();
-                    self.pages.dock.part = Part::Elements;
-                    self.pages.dock.asked = Some(asked);
-                }
-            }
+            Do::Inspect => self.inspect(),
+            Do::Elements(point) => self.show_elements(point),
             Do::Element(at, name) => {
                 if let Some(tab) = self.tab().filter(|t| t.page().is_none()) {
                     self.engine().element(&tab.view, at, &name);
                     self.pages.dock.measured = Some(Instant::now());
                 }
             }
-            Do::Profiler => {
-                // The engine draws for all tabs at once, so any tab reaches it.
-                if let Some(tab) = self.tab() {
-                    tab.view
-                        .toggle_webrender_debugging(WebRenderDebugOption::Profiler);
-                    self.pages.dock.profiler ^= true;
-                }
-            }
+            Do::Profiler => self.toggle_profiler(),
             Do::Copy(text) => self.engine().copy(text),
-            Do::Paste(go) => {
-                let text = self.egui.egui_winit.clipboard_text().unwrap_or_default();
-                // An address has one line. Others may come from what was copied around it.
-                let line = text.lines().map(str::trim).find(|line| !line.is_empty());
-                let line: String = line.unwrap_or_default().chars().take(8_000).collect();
-                if line.is_empty() {
-                    self.tell("There is no text to paste.");
-                } else if go {
-                    self.go(&line);
-                } else {
-                    self.address = line;
-                    self.editing = true;
-                    self.focus_address = true;
-                }
-            }
+            Do::Paste(go) => self.paste(go),
             Do::ClearCache => {
                 self.engine().clear_cache();
                 self.tell("The cache is empty.");
@@ -470,6 +250,268 @@ impl Browser {
             }
             Do::Minimize => self.window.set_minimized(true),
             Do::Maximize => self.window.set_maximized(!self.window.is_maximized()),
+        }
+    }
+
+    fn open_tab(&mut self, text: String, behind: bool) {
+        let Some(url) = parse_address(&text, None) else {
+            return self.tell("This address cannot be opened.");
+        };
+        if self.has_room() {
+            let front = self.engine().with_profile(|p| p.settings.links_front);
+            let behind = behind && !front;
+            let view = self.engine().open(url, self.window.scale_factor() as f32);
+            self.add_tab(Tab::new(view, Some(Page::Start)), behind);
+        }
+    }
+
+    fn close_others(&mut self, index: usize, from: usize) {
+        let others = self.tabs.iter().enumerate().skip(from);
+        let others = others.filter(|(i, tab)| *i != index && !tab.pinned);
+        let others: Vec<_> = others.map(|(_, tab)| tab.view.id()).collect();
+        let count = others.len();
+        let does = Do::CloseThem(others);
+        if count > 1 && self.engine().with_profile(|p| p.settings.ask_close) {
+            self.ask(Panel::Confirm {
+                title: format!("Close {count} tabs?"),
+                text: "You can open them again from the list of closed tabs.".into(),
+                yes: "Close them",
+                does: Some(Box::new(does)),
+            });
+        } else {
+            self.act(does);
+        }
+    }
+
+    fn close_them(&mut self, ids: Vec<WebViewId>) {
+        for index in (0..self.tabs.len()).rev() {
+            if ids.contains(&self.tabs[index].view.id()) {
+                self.close_tab(index);
+            }
+        }
+    }
+
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from < self.tabs.len() && to < self.tabs.len() {
+            let active = self.tabs[self.active].view.id();
+            let pins = self.tabs.iter().filter(|t| t.pinned).count();
+            let tab = self.tabs.remove(from);
+            // Pinned tabs stay before the others.
+            let to = if tab.pinned {
+                to.min(pins - 1)
+            } else {
+                to.max(pins)
+            };
+            self.tabs.insert(to, tab);
+            let place = self.tabs.iter().position(|t| t.view.id() == active);
+            self.active = place.unwrap_or(0);
+        }
+    }
+
+    fn pin_tab(&mut self, index: usize) {
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.pinned = !tab.pinned;
+            let pinned = tab.pinned;
+            let pins = self.tabs.iter().filter(|t| t.pinned).count();
+            self.act(Do::MoveTab(index, pins - usize::from(pinned)));
+        }
+    }
+
+    fn switch_to(&mut self, url: String) {
+        let mut others = self.tabs.iter().enumerate();
+        let there = others.find(|(i, t)| *i != self.active && t.address().as_ref() == Some(&url));
+        match there.map(|(index, _)| index) {
+            Some(index) => self.show_tab(index),
+            None => self.go(&url),
+        }
+    }
+
+    fn retry_download(&mut self, id: usize) {
+        let url = self.engine().with_profile(|p| {
+            let record = p.downloads.iter().find(|r| r.id == id)?;
+            Url::parse(&record.url).ok()
+        });
+        if url.is_some_and(|url| self.download(url)) {
+            self.act(Do::Forget(id));
+        }
+    }
+
+    fn choose_default_browser(&mut self) {
+        // Only the installer tells Windows about Aegis.
+        let installed = std::env::current_exe()
+            .is_ok_and(|program| program.with_file_name("uninstall.exe").exists());
+        let page = "ms-settings:defaultapps?registeredAppUser=Aegis";
+        if !installed {
+            self.tell("Install Aegis first. Windows offers only installed browsers.");
+        } else if let Err(e) = Command::new("explorer.exe").arg(page).spawn() {
+            self.tell(format!("Could not open the settings of Windows: {e}"));
+        }
+    }
+
+    fn sweep(&mut self, sites: Vec<String>) {
+        self.engine().sweep(&sites);
+        self.pages.sites = None;
+        self.tell(format!(
+            "Cleared cookies and storage of {} site(s).",
+            sites.len()
+        ));
+        if matches!(self.panel, Some(Panel::Sweep { .. })) {
+            self.panel = None;
+            self.next_question();
+        }
+    }
+
+    fn edit_folder(&mut self, old: String, new: String) {
+        if old.is_empty() && new.trim().is_empty() {
+            return self.tell("A folder needs a name.");
+        }
+        self.keep(|p| {
+            bookmarks::rename_folder(&mut p.kept.folders, &mut p.bookmarks, &old, &new);
+        });
+        self.edited();
+    }
+
+    fn import_bookmarks(&mut self) {
+        if let Some(text) = self.read_file(("Bookmarks", "html")) {
+            let text = String::from_utf8_lossy(&text);
+            let count = self
+                .engine()
+                .with_profile(|p| bookmarks::from_html(&mut p.bookmarks, &text, now()));
+            self.engine().save_lists();
+            self.tell(format!("Added {count} new bookmark(s)."));
+        }
+    }
+
+    fn pick_backup(&mut self) {
+        if let Some(text) = self.read_file(("Aegis backup", "json")) {
+            match read_backup(&text) {
+                Ok((settings, bookmarks, kept)) => {
+                    let changes = self
+                        .engine()
+                        .with_profile(|p| settings.protection_changes(&p.settings));
+                    self.ask(Panel::Restore {
+                        settings: Box::new(settings),
+                        bookmarks,
+                        kept,
+                        changes,
+                    });
+                }
+                Err(e) => self.tell(e),
+            }
+        }
+    }
+
+    fn restore_backup(&mut self, settings: Box<Settings>, marks: Vec<Bookmark>, kept: Kept) {
+        self.panel = None;
+        self.set(*settings);
+        self.keep(|p| {
+            for (list, new) in [
+                (&mut p.bookmarks, &marks),
+                (&mut p.kept.reading, &kept.reading),
+                (&mut p.kept.tiles, &kept.tiles),
+            ] {
+                new.iter().for_each(|mark| bookmarks::restore(list, mark));
+            }
+            p.kept.tiles.truncate(MAX_TILES);
+            p.kept.zoom.extend(kept.zoom);
+            for folder in &kept.folders {
+                bookmarks::rename_folder(&mut p.kept.folders, &mut [], "", folder);
+            }
+        });
+        self.next_question();
+    }
+
+    fn hand_off(&mut self, to: Cell, url: Url) {
+        self.panel = None;
+        self.menu = None;
+        self.tell(format!("Opening the page in {}...", to.label()));
+        let program = std::env::current_exe().ok();
+        self.engine().hand_off(to, url, program);
+        self.next_question();
+    }
+
+    fn open_cell(&mut self, id: String) {
+        let started = Cell::parse(&id).and_then(|cell| start(&cell));
+        // A refused name stays, so that it can be corrected.
+        match started {
+            Ok(()) => {
+                self.notice = None;
+                self.panel = None;
+                self.pages.cells = None;
+                self.next_question();
+            }
+            Err(e) => self.tell(e),
+        }
+    }
+
+    fn delete_cell(&mut self, cell: Cell) {
+        self.pages.cells = None;
+        match cell::remove_closed(&self.engine().base(), &cell) {
+            Ok(()) => self.tell(format!("Deleted {}.", cell.label())),
+            Err(e) => self.tell(format!("Could not delete {}: {e}.", cell.label())),
+        }
+    }
+
+    fn proceed(&mut self, quiet: bool) {
+        if let Some(Panel::Guard { warning, .. }) = self.panel.take() {
+            let site = site_of(&warning.url).unwrap_or_default();
+            if self.engine().proceed(&warning) {
+                if quiet {
+                    self.change_trust(&site, Change::Quiet);
+                }
+                if warning.form {
+                    self.tell("Nothing was sent. Send the form again to go on.");
+                }
+            }
+        }
+        self.page_has_keys = true;
+        self.next_question();
+    }
+
+    fn inspect(&mut self) {
+        if let Some(tab) = self.tab().filter(|t| t.page().is_none()) {
+            match self.pages.dock.part {
+                Part::Elements => self.engine().elements(&tab.view, None),
+                Part::Source => self.engine().source(&tab.view),
+                _ => self.engine().inspect(&tab.view),
+            }
+        }
+    }
+
+    fn show_elements(&mut self, point: Option<(f32, f32)>) {
+        if let Some(tab) = self.tab().filter(|t| t.page().is_none()) {
+            let view = tab.view.clone();
+            let asked = (view.id(), view.url(), self.is_loading(tab));
+            self.engine().elements(&view, point);
+            self.dock = true;
+            self.pages.dock.forget();
+            self.pages.dock.part = Part::Elements;
+            self.pages.dock.asked = Some(asked);
+        }
+    }
+
+    fn toggle_profiler(&mut self) {
+        // The engine draws for all tabs at once, so any tab reaches it.
+        if let Some(tab) = self.tab() {
+            tab.view
+                .toggle_webrender_debugging(WebRenderDebugOption::Profiler);
+            self.pages.dock.profiler ^= true;
+        }
+    }
+
+    fn paste(&mut self, go: bool) {
+        let text = self.egui.egui_winit.clipboard_text().unwrap_or_default();
+        // An address has one line. Others may come from what was copied around it.
+        let line = text.lines().map(str::trim).find(|line| !line.is_empty());
+        let line: String = line.unwrap_or_default().chars().take(8_000).collect();
+        if line.is_empty() {
+            self.tell("There is no text to paste.");
+        } else if go {
+            self.go(&line);
+        } else {
+            self.address = line;
+            self.editing = true;
+            self.focus_address = true;
         }
     }
 

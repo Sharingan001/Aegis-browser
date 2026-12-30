@@ -4,10 +4,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use url::Url;
 
+use crate::address::search_url;
 use crate::links::KeepMap;
-use crate::preset::Preset;
 use crate::relay::{self, DEFAULT_RESOLVER};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,21 +321,7 @@ impl Default for Settings {
     }
 }
 
-/// The address that searches for `words`. `None` when `template` cannot do that.
-pub fn search_url(template: &str, words: &str) -> Option<Url> {
-    let words: String = url::form_urlencoded::byte_serialize(words.as_bytes()).collect();
-    let (before, after) = template.trim().split_once("%s")?;
-    let url = Url::parse(&format!("{before}{words}{after}")).ok()?;
-    // The words must not decide which site gets them.
-    let fixed = Url::parse(&format!("{before}x{after}")).ok()?;
-    (url.scheme() == "https" && url.host_str()? == fixed.host_str()?).then_some(url)
-}
-
 impl Settings {
-    pub fn keeps_history(&self, preset: &Preset) -> bool {
-        self.keep_history.unwrap_or(!preset.is_banking())
-    }
-
     /// Settings a file may not hold are put back to what works.
     pub fn repaired(mut self) -> Self {
         let usual = Self::default();
@@ -367,11 +352,11 @@ impl Settings {
         if !self.search.is_empty() && search_url(&self.search, "a").is_none() {
             self.search = usual.search;
         }
-        if crate::engine::parse_address(&self.home, None).is_none() {
+        if crate::address::parse_address(&self.home, None).is_none() {
             self.home.clear();
         }
         for sites in [&mut self.cross_site_cookies, &mut self.ads_allowed] {
-            sites.retain(|site| crate::engine::sites_in(site) == Ok(vec![site.clone()]));
+            sites.retain(|site| crate::address::sites_in(site) == Ok(vec![site.clone()]));
         }
         if self.startup == Startup::Home && self.home.is_empty() {
             self.startup = usual.startup;
@@ -457,6 +442,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preset::Preset;
 
     #[test]
     fn searches_go_to_the_chosen_site_only() {
@@ -552,10 +538,14 @@ mod tests {
     fn banking_keeps_no_history_unless_the_user_wants_it() {
         let banking = Preset::startable("banking").unwrap();
         let mut settings = Settings::default();
-        assert!(!settings.keeps_history(banking));
-        assert!(settings.keeps_history(Preset::startable("standard").unwrap()));
+        assert!(!banking.keeps_history(&settings));
+        assert!(
+            Preset::startable("standard")
+                .unwrap()
+                .keeps_history(&settings)
+        );
         settings.keep_history = Some(true);
-        assert!(settings.keeps_history(banking));
+        assert!(banking.keeps_history(&settings));
     }
 
     #[test]

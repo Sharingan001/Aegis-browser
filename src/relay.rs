@@ -26,7 +26,7 @@ use tokio::time::timeout;
 use tor_rtcompat::tokio::TokioRustlsRuntime;
 use url::{Host, Url};
 
-use crate::engine::site_of;
+use crate::address::site_of;
 
 /// Quad9, written as a number: looking up the DNS server's own name would need
 /// the unencrypted DNS this replaces.

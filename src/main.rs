@@ -9,8 +9,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use aegis::address::parse_address;
 use aegis::cell::{self, Cell, Kind};
-use aegis::engine::parse_address;
 use aegis::handoff::{self, Outcome};
 use aegis::preset::PRESETS;
 use aegis::{sandbox, update, window};

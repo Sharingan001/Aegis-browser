@@ -24,8 +24,145 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::WinRT::IActivationFactory;
 use windows::core::{Error, GUID, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, Result, s};
 
-use crate::media::{Got, Picture, channels_of};
 use crate::speaker::RATE;
+
+/// What a source answers when it is asked for the next sample.
+pub enum Got {
+    Sample(Data),
+    /// The page has not brought it yet. Files wait themselves.
+    Wait,
+    End,
+}
+
+/// Where the picture is in what the decoder gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Picture {
+    /// Bytes from one row to the next.
+    pub stride: u32,
+    pub rows: u32,
+    pub left: u32,
+    pub top: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Phones store upright films lying down. A quarter turn is 90.
+    pub turn: u32,
+    pub colors: Colors,
+}
+
+/// How to get red, green and blue from brightness and two color differences, times 65536.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colors {
+    pub black: i32,
+    pub light: i32,
+    pub red: i32,
+    pub green: [i32; 2],
+    pub blue: i32,
+}
+
+impl Colors {
+    #[expect(non_upper_case_globals)]
+    pub fn new(matrix: Option<u32>, range: Option<u32>, height: u32) -> Self {
+        let (red, blue) = match matrix.map(|matrix| MFVideoTransferMatrix(matrix as i32)) {
+            Some(MFVideoTransferMatrix_BT709) => (0.2126, 0.0722),
+            Some(MFVideoTransferMatrix_BT601) => (0.299, 0.114),
+            Some(MFVideoTransferMatrix_BT2020_10 | MFVideoTransferMatrix_BT2020_12) => {
+                (0.2627, 0.0593)
+            }
+            // What films mean that do not say it.
+            _ if height >= 720 => (0.2126, 0.0722),
+            _ => (0.299, 0.114),
+        };
+        let full = range == Some(MFNominalRange_0_255.0 as u32);
+        let (black, light, color) = if full {
+            (0, 1.0, 1.0)
+        } else {
+            (16, 255.0 / 219.0, 255.0 / 224.0)
+        };
+        let green: f64 = 1.0 - red - blue;
+        let whole = |number: f64| (number * 65536.0).round() as i32;
+        Self {
+            black,
+            light: whole(light),
+            red: whole(2.0 * (1.0 - red) * color),
+            green: [
+                whole(2.0 * (1.0 - blue) * blue / green * color),
+                whole(2.0 * (1.0 - red) * red / green * color),
+            ],
+            blue: whole(2.0 * (1.0 - blue) * color),
+        }
+    }
+}
+
+impl Picture {
+    pub fn at(self, place: Option<(u32, u32)>) -> Self {
+        let (stride, rows) = place.unwrap_or((self.stride, self.rows));
+        Self {
+            stride,
+            rows,
+            ..self
+        }
+    }
+
+    /// From the format of the samples, and that of the film.
+    pub fn look(format: &IMFMediaType, native: &IMFMediaType) -> Result<Self> {
+        // SAFETY: plain questions. The size of `area` is passed with it.
+        unsafe {
+            let size = format.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let (width, height) = ((size >> 32) as u32, size as u32);
+            let mut area = MFVideoArea::default();
+            let shown = format
+                .GetBlob(
+                    &MF_MT_MINIMUM_DISPLAY_APERTURE,
+                    std::slice::from_raw_parts_mut(
+                        (&raw mut area).cast(),
+                        size_of::<MFVideoArea>(),
+                    ),
+                    None,
+                )
+                .is_ok();
+            let number = |key| {
+                format
+                    .GetUINT32(key)
+                    .or_else(|_| native.GetUINT32(key))
+                    .ok()
+            };
+            let whole = Picture {
+                stride: format.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(width),
+                rows: height,
+                left: 0,
+                top: 0,
+                width,
+                height,
+                turn: number(&MF_MT_VIDEO_ROTATION).unwrap_or(0) % 360,
+                colors: Colors::new(
+                    number(&MF_MT_YUV_MATRIX),
+                    number(&MF_MT_VIDEO_NOMINAL_RANGE),
+                    height,
+                ),
+            };
+            if !shown {
+                return Ok(whole);
+            }
+            Ok(Picture {
+                left: area.OffsetX.value.max(0) as u32,
+                top: area.OffsetY.value.max(0) as u32,
+                width: area.Area.cx.max(0) as u32,
+                height: area.Area.cy.max(0) as u32,
+                ..whole
+            })
+        }
+    }
+}
+
+/// How many channels, and which, if the format says so.
+pub fn channels_of(format: &IMFMediaType) -> Result<(u32, u32)> {
+    // SAFETY: plain questions.
+    unsafe {
+        let channels = format.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?;
+        let mask = format.GetUINT32(&MF_MT_AUDIO_CHANNEL_MASK).unwrap_or(0);
+        Ok((channels, mask))
+    }
+}
 
 /// The kind and format that Windows knows a codec by.
 pub fn known_as(codec: Codec) -> (GUID, GUID) {
