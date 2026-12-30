@@ -232,6 +232,9 @@ pub struct LayoutThread {
     /// tree, because they name their places in the one that they were made with.
     pictures: RefCell<Option<Vec<PlacedPicture>>>,
 
+    /// What builds the display lists of this page (Aegis patch 82).
+    display_list_builder: RefCell<Option<webrender_api::DisplayListBuilder>>,
+
     /// Aegis patch 50: styles of elements that are not shown, and the version of the document that
     /// they belong to. Emptied by every layout and by every change of the document.
     hidden_styles: RefCell<(u64, UndisplayedStyleCache)>,
@@ -981,6 +984,7 @@ impl LayoutThread {
             stacking_context_tree: Default::default(),
             masks: RefCell::new(masks),
             pictures: Default::default(),
+            display_list_builder: Default::default(),
             hidden_styles: Default::default(),
             paint_api: config.paint_api,
             stylist: Stylist::new(device, QuirksMode::NoQuirks),
@@ -1769,6 +1773,7 @@ impl LayoutThread {
             &mut self.masks.borrow_mut(),
             self.stylist.device(),
             self.pictures.borrow_mut().insert(Vec::new()),
+            &mut self.display_list_builder.borrow_mut(),
         );
         tell_where_pictures_are(
             &stacking_context_tree.paint_info,

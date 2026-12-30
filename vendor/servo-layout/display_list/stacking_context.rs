@@ -967,6 +967,20 @@ impl BoxFragment {
             reference_frame_info,
             parent_info,
         );
+        // Aegis patch 81: what is in a stacking container belongs to the context around it. Servo
+        // collected it in the container and moved it out again, once for each container around it.
+        if stacking_context_type == StackingContextType::StackingContainer {
+            parent_stacking_context.add_child(child_stacking_context);
+            with_style.build_stacking_context_tree_for_children(
+                stacking_context_tree,
+                containing_block,
+                containing_block_info,
+                parent_stacking_context,
+                parent_info,
+            );
+            return;
+        }
+
         with_style.build_stacking_context_tree_for_children(
             stacking_context_tree,
             containing_block,
@@ -974,18 +988,8 @@ impl BoxFragment {
             &mut child_stacking_context,
             parent_info,
         );
-
-        let mut stolen_children = vec![];
-        if stacking_context_type != StackingContextType::StackingContext {
-            stolen_children = std::mem::take(&mut child_stacking_context.children);
-        } else {
-            child_stacking_context.sort();
-        }
-
+        child_stacking_context.sort();
         parent_stacking_context.add_child(child_stacking_context);
-        for child in stolen_children {
-            parent_stacking_context.add_child(child);
-        }
     }
 }
 

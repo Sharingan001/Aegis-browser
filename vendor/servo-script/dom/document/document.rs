@@ -191,7 +191,7 @@ use crate::dom::html::htmlmediaelement::HTMLMediaElement;
 use crate::dom::html::htmlscriptelement::{HTMLScriptElement, ScriptResult, TracedScriptResult};
 use crate::dom::html::htmltitleelement::HTMLTitleElement;
 use crate::dom::htmldetailselement::DetailsNameGroups;
-use crate::dom::intersectionobserver::IntersectionObserver;
+use crate::dom::intersectionobserver::{IntersectionObserver, Surroundings};
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
 use crate::dom::largestcontentfulpaint::LargestContentfulPaint;
@@ -3809,8 +3809,14 @@ impl Document {
             .reflow_for_non_flushing_update_the_rendering_queries(cx);
 
         // Step 1-2
+        let mut surroundings = Surroundings::default();
         for intersection_observer in &*self.intersection_observers.borrow() {
-            self.update_single_intersection_observer_steps(cx, intersection_observer, time);
+            self.update_single_intersection_observer_steps(
+                cx,
+                intersection_observer,
+                time,
+                &mut surroundings,
+            );
         }
     }
 
@@ -3820,6 +3826,7 @@ impl Document {
         cx: &mut JSContext,
         intersection_observer: &IntersectionObserver,
         time: CrossProcessInstant,
+        surroundings: &mut Surroundings,
     ) {
         // Step 1
         // > Let rootBounds be observer’s root intersection rectangle.
@@ -3828,7 +3835,13 @@ impl Document {
         // Step 2
         // > For each target in observer’s internal [[ObservationTargets]] slot,
         // > processed in the same order that observe() was called on each target:
-        intersection_observer.update_intersection_observations_steps(cx, self, time, root_bounds);
+        intersection_observer.update_intersection_observations_steps(
+            cx,
+            self,
+            time,
+            root_bounds,
+            surroundings,
+        );
     }
 
     /// <https://w3c.github.io/IntersectionObserver/#notify-intersection-observers-algo>
@@ -4260,7 +4273,7 @@ impl<'dom> LayoutDom<'dom, Document> {
         (*self.unsafe_get()).flush_shadow_root_stylesheets_if_necessary_for_layout(stylist, guard)
     }
 
-    pub(crate) fn elements_with_id(self, id: &Atom) -> &[LayoutDom<'dom, Element>] {
+    pub(crate) fn elements_with_id(self, id: &Atom) -> Option<&[LayoutDom<'dom, Element>]> {
         self.unsafe_get().id_map.get_all_for_layout(id)
     }
 

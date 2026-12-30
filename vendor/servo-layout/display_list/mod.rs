@@ -291,13 +291,16 @@ impl DisplayListBuilder<'_> {
         masks: &mut MaskStore,
         device: &Device,
         pictures: &mut Vec<PlacedPicture>,
+        kept_builder: &mut Option<wr::DisplayListBuilder>,
     ) -> BuiltDisplayList {
         pictures.clear();
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
         let pipeline_id = paint_info.pipeline_id;
-        let mut webrender_display_list_builder =
-            webrender_api::DisplayListBuilder::new(pipeline_id);
+        // Aegis patch 82: the builder of the last list knows how long that one was, and takes the
+        // memory at once. A new one began with nothing, and copied all it had whenever it was full.
+        let webrender_display_list_builder =
+            kept_builder.get_or_insert_with(|| wr::DisplayListBuilder::new(pipeline_id));
         webrender_display_list_builder.begin();
 
         // `dump_serialized_display_list` doesn't actually print anything. It sets up
@@ -324,7 +327,7 @@ impl DisplayListBuilder<'_> {
         let mut builder = DisplayListBuilder {
             fragment_tree,
             current_reference_frame_scroll_node_id: paint_info.root_reference_frame_id,
-            webrender_display_list_builder: &mut webrender_display_list_builder,
+            webrender_display_list_builder: &mut *webrender_display_list_builder,
             paint_info,
             inspector_highlight: highlighted_dom_node.map(InspectorHighlight::for_node),
             paint_body_background: true,

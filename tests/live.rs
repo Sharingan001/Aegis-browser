@@ -156,6 +156,9 @@ const SCENARIOS: &[Scenario] = &[
     ("pages_can_work_later", pages_can_work_later),
     ("stopped_uploads_end", stopped_uploads_end),
     ("pictures_are_fetched_once", pictures_are_fetched_once),
+    ("same_ids_are_found", same_ids_are_found),
+    ("visible_parts_are_noticed", visible_parts_are_noticed),
+    ("layers_lie_in_order", layers_lie_in_order),
     ("scroll_bars_work", scroll_bars_work),
     ("busy_pages_go_on_scrolling", busy_pages_go_on_scrolling),
     ("sound_and_video_play", sound_and_video_play),
@@ -3451,6 +3454,175 @@ fn pictures_are_fetched_once(dir: &Path) {
     let all = ["/plain", "/yes1", "/yes2", "/after", "/no1", "/no2"].map(asked);
     assert!(all[..4].iter().all(|n| *n > 0), "{all:?}");
     assert_eq!(all[4..], [0, 0]);
+    b.close();
+}
+
+/// Searches find elements that share an id, in the order of the page, however it was changed. And a
+/// search that has nothing to do with ids is not slower where many share one (patch 79).
+fn same_ids_are_found(dir: &Path) {
+    let mut b = Browser::start("standard", dir);
+    let server = Server::start(|_| page("", "<title>ids</title><main></main>"));
+    b.engine.navigate(&b.tab, server.url("ids.test", "/"));
+    b.wait_title("ids");
+    let found = b.js("(() => {
+            const main = document.querySelector('main');
+            const row = (id) => {
+                const p = document.createElement('p');
+                p.id = id;
+                p.innerHTML = '<b class=in></b>';
+                return p;
+            };
+            const all = (root) => [...root.getElementsByTagName('*')];
+            const wrong = [];
+            const check = (step) => {
+                for (const root of [document, main, main.lastElementChild ?? main]) {
+                    const same = (search, right) => {
+                        const got = [...root.querySelectorAll(search)];
+                        const first = root.querySelector(search);
+                        if (got.length !== right.length || got.some((e, i) => e !== right[i])
+                            || first !== (right[0] ?? null)) wrong.push(step + ' ' + search);
+                    };
+                    const ids = all(root).filter((e) => e.id === 'a');
+                    same('#a', ids);
+                    same('p#a', ids);
+                    same('#a, #b', all(root).filter((e) => e.id === 'a' || e.id === 'b'));
+                    same('#a > .in', all(root).filter((e) => e.parentNode.id === 'a' && e.className));
+                    same('#none', []);
+                }
+                const first = all(document).find((e) => e.id === 'a') ?? null;
+                if (document.getElementById('a') !== first) wrong.push(step + ' by id');
+            };
+            check('empty');
+            main.append(row('a'));
+            check('one');
+            main.append(row('b'), row('a'), row('a'));
+            check('three');
+            main.prepend(row('a'));
+            check('one before');
+            main.lastElementChild.append(row('a'), row('b'));
+            check('one inside');
+            main.append(main.firstElementChild);
+            check('moved');
+            main.firstElementChild.remove();
+            main.children[1].id = 'c';
+            check('fewer');
+            while (main.firstChild) main.firstChild.remove();
+            check('none');
+            return wrong.join('; ') || 'right';
+        })()");
+    assert_eq!(found, text("right"));
+    let times = b.js("(() => {
+            const main = document.querySelector('main');
+            for (let i = 0; i < 20000; i++) main.append(document.createElement('i'));
+            const small = document.createElement('div');
+            main.append(small);
+            const time = (id) => {
+                const start = performance.now();
+                for (let i = 0; i < 300; i++) {
+                    const e = document.createElement('u');
+                    if (id) e.id = id;
+                    small.append(e);
+                    small.querySelectorAll('b');
+                }
+                small.replaceChildren();
+                return performance.now() - start;
+            };
+            time('');
+            const without = time('');
+            const same = time('same');
+            return same < without * 5 + 30 ? 'quick' : `${without} ms, with ids ${same} ms`;
+        })()");
+    assert_eq!(times, text("quick"));
+    b.close();
+}
+
+/// A page is told which elements can be seen, also inside boxes that clip or scroll, and anew after
+/// each of them has moved (patch 80).
+fn visible_parts_are_noticed(dir: &Path) {
+    let mut b = Browser::start("standard", dir);
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>start</title><style>
+            body { margin: 0 } i { display: block; height: 50px }
+            .box { height: 100px; width: 200px; position: relative }
+            #scrolls { overflow: auto } #clips { overflow: hidden }
+            #far { margin-top: 3000px }</style>
+            <div class=box id=scrolls><div><i></i><i></i><i></i><i></i></div></div>
+            <div class=box id=clips><div><i></i><i></i><i></i><i></i></div></div>
+            <div class=box id=open><div><i></i><i></i><i></i></div></div>
+            <div id=far><i></i></div><script>
+            const seen = new Map();
+            const note = (list) => {
+                for (const one of list) seen.set(one.target, one.isIntersecting);
+            };
+            const all = [...document.querySelectorAll('i')];
+            // Two watchers, so that the second one meets what the first has asked about.
+            const second = new IntersectionObserver(() => {}, { threshold: 0.5 });
+            const first = new IntersectionObserver(note, { threshold: 0.5 });
+            for (const one of all) { second.observe(one); first.observe(one); }
+            const state = () => all.map((one) => seen.get(one) ? 1 : 0).join('');
+            </script>",
+        )
+    });
+    b.engine.navigate(&b.tab, server.url("seen.test", "/"));
+    b.wait_title("start");
+    for (step, right) in [
+        ("0", "110011001110"),
+        ("scrolls.scrollTop = 100", "001111001110"),
+        ("clips.scrollTop = 50", "001101101110"),
+        (
+            "clips.style.overflow = 'visible'; clips.scrollTop",
+            "001111111110",
+        ),
+        (
+            "scrolls.style.height = '200px'; scrolls.scrollTop",
+            "111111111110",
+        ),
+        ("scrollTo(0, document.body.scrollHeight)", "000000000001"),
+    ] {
+        b.js(step);
+        let mut last = text("");
+        b.wait(step, |b| {
+            last = b.js("state()");
+            last == text(right)
+        });
+    }
+    b.close();
+}
+
+/// What lies in boxes with a place of their own lies in the right order: by `z-index`, and else by
+/// its place in the page, however deep it is (patch 81).
+fn layers_lie_in_order(dir: &Path) {
+    let mut b = Browser::start("standard", dir);
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>layers</title><style>
+            body { margin: 0 } div, b { position: relative }
+            section { position: absolute; top: 0; width: 100px; height: 100px }
+            b { position: absolute; left: 0; top: 0; width: 100px; height: 100px }
+            .r { background: red } .g { background: lime } .u { background: blue }</style>
+            <section style='left: 0'>
+              <div><div><div><b class=g style='z-index: 2'></b></div></div></div>
+              <div><div><b class=r style='z-index: 1'></b></div></div><b class=r></b></section>
+            <section style='left: 100px'>
+              <div><div><b class=r></b><div><b class=r></b></div></div></div>
+              <div><div><b class=u></b></div></div></section>
+            <section style='left: 200px; z-index: 0'>
+              <div><div><b class=r style='z-index: -1'></b></div><b class=g></b></div></section>
+            <section style='left: 300px'>
+              <div style='z-index: 1'><div><b class=u></b></div></div>
+              <div style='z-index: 0'><div><b class=r style='z-index: 9'></b></div></div></section>",
+        )
+    });
+    b.engine.navigate(&b.tab, server.url("layers.test", "/"));
+    b.wait_title("layers");
+    let seen = b.see(|at| [50, 150, 250, 350].map(|x| color(at(x, 50))));
+    assert_eq!(seen, ["another color", "blue", "another color", "blue"]);
+    let hit =
+        b.js("[50, 150, 250, 350].map((x) => document.elementFromPoint(x, 50).className).join('')");
+    assert_eq!(hit, text("gugu"));
     b.close();
 }
 

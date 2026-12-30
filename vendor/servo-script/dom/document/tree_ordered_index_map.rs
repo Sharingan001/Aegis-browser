@@ -257,16 +257,19 @@ impl TreeOrderedIndexMap {
     }
 
     /// Get all of the entries in the map, in DOM order that share a particular `key`. This
-    /// will not resolve any entries. It is an error to call this before an entry is resolved.
+    /// will not resolve any entries.
+    ///
+    /// Aegis patch 79: nothing if the entry is not resolved. Then the caller looks through the DOM.
     #[expect(unsafe_code)]
-    pub(crate) fn get_all_for_layout(&self, key: &Atom) -> &[LayoutDom<'_, Element>] {
+    pub(crate) fn get_all_for_layout(&self, key: &Atom) -> Option<&[LayoutDom<'_, Element>]> {
         // # Safety: `Dom<Element>` should have the exact same memory layout as
         // `LayoutDom<'_, Element>` so this should be safe.
         unsafe {
-            self.map
-                .borrow_for_layout()
-                .get(key)
-                .map_or(&[], |entry| LayoutDom::to_layout_slice(&entry.elements))
+            match self.map.borrow_for_layout().get(key) {
+                None => Some(&[]),
+                Some(entry) if entry.needs_resolution() => None,
+                Some(entry) => Some(LayoutDom::to_layout_slice(&entry.elements)),
+            }
         }
     }
 

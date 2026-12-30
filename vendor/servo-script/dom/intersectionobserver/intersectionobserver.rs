@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::time::Duration;
 
 use app_units::Au;
@@ -11,6 +12,7 @@ use dom_struct::dom_struct;
 use euclid::{Rect, SideOffsets2D, Size2D, Vector2D};
 use js::context::{JSContext, NoGC};
 use js::rust::{HandleObject, MutableHandleValue};
+use rustc_hash::FxHashMap;
 use script_bindings::callback::{RootedCallback, TracedCallback};
 use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
@@ -601,6 +603,7 @@ impl IntersectionObserver {
         cx: &mut JSContext,
         target: &Element,
         maybe_root_bounds: Option<Rect<Au, CSSPixel>>,
+        surroundings: &mut Surroundings,
     ) -> IntersectionObservationOutput {
         // Step 5
         // > If the intersection root is not the implicit root, and target is not in
@@ -658,6 +661,7 @@ impl IntersectionObserver {
             root_bounds,
             target_rect,
             &self.scroll_margin.borrow(),
+            surroundings,
         );
         let intersection_rect = maybe_intersection_rect.unwrap_or_default();
 
@@ -735,6 +739,7 @@ impl IntersectionObserver {
         document: &Document,
         time: CrossProcessInstant,
         root_bounds: Option<Rect<Au, CSSPixel>>,
+        surroundings: &mut Surroundings,
     ) {
         for target in &*self.observation_targets.borrow() {
             // Step 1
@@ -756,7 +761,7 @@ impl IntersectionObserver {
 
             // step 4-14
             let intersection_output =
-                self.maybe_compute_intersection_output(cx, target, root_bounds);
+                self.maybe_compute_intersection_output(cx, target, root_bounds, surroundings);
 
             // Step 15-17
             // > 15. Let previousThresholdIndex be the registration’s previousThresholdIndex property.
@@ -1003,6 +1008,39 @@ fn intersect_rectangle(
     }
 }
 
+/// Aegis patch 80: what is around the observed elements, for one round of
+/// [`Document::update_intersection_observer_steps`]. Nothing moves during a round. Servo asked the
+/// layout about each surrounding box again for every element. YouTube observes hundreds of them, in
+/// some thirty boxes each, and this took a seventh of the time of the page while it was scrolled.
+#[derive(Default)]
+pub(crate) struct Surroundings(FxHashMap<*const Element, Rc<Surrounding>>);
+
+struct Surrounding {
+    /// The padding box if the element clips what is in it, and whether it can be scrolled.
+    clip: Option<(Rect<Au, CSSPixel>, bool)>,
+    /// The element of the containing block. The document if there is none.
+    container: Option<DomRoot<Element>>,
+}
+
+impl Surroundings {
+    /// All these elements are in a document, and no script runs that could take them out. So no
+    /// address can belong to another element during a round.
+    fn of(&mut self, element: &Element) -> Rc<Surrounding> {
+        let known = self.0.entry(element).or_insert_with(|| {
+            let node = element.upcast::<Node>();
+            let clip = IntersectionObserver::has_content_clip(element)
+                .then(|| node.padding_box_without_reflow())
+                .flatten()
+                .map(|area| (area, element.establishes_scroll_container_without_reflow()));
+            let container = node
+                .containing_block_node_without_reflow()
+                .and_then(DomRoot::downcast::<Element>);
+            Rc::new(Surrounding { clip, container })
+        });
+        known.clone()
+    }
+}
+
 /// Compute the intersection rectangle of the target [`Element`] returning the results of intersection in the coordinate
 /// space of the target's owning [`Document`]. Additionally, we assume that both the target and the root is connected.
 /// <https://w3c.github.io/IntersectionObserver/#compute-the-intersection>
@@ -1013,6 +1051,7 @@ fn compute_the_intersection(
     root_bounds: Rect<Au, CSSPixel>,
     mut intersection_rect: Rect<Au, CSSPixel>,
     scroll_margin: &IntersectionObserverMargin,
+    surroundings: &mut Surroundings,
 ) -> Option<Rect<Au, CSSPixel>> {
     // > 1. Let intersectionRect be the result of getting the bounding box for target.
     // We had delegated the computation of this to the caller of the function.
@@ -1052,6 +1091,8 @@ fn compute_the_intersection(
                         .padding_box(cx)?
                         .origin
                         .to_vector();
+                    // This may have laid out the other document anew.
+                    surroundings.0.clear();
                     intersection_rect.origin += current_offset;
                     total_inter_document_offset += current_offset;
 
@@ -1077,13 +1118,10 @@ fn compute_the_intersection(
         // >      by applying container’s clip.
         // TODO(#35767): handle `overflow: clip` and resolve clipping for x-axis and y-axis independently.
         // Additionally, handle css `clip-path` as well.
-        if IntersectionObserver::has_content_clip(&containing_element) &&
-            let Some(container_padding_box) = containing_element
-                .upcast::<Node>()
-                .padding_box_without_reflow()
-        {
+        let surrounding = surroundings.of(&containing_element);
+        if let Some((container_padding_box, scrolls)) = surrounding.clip {
             let container_padding_box =
-                if containing_element.establishes_scroll_container_without_reflow() {
+                if scrolls {
                     let margin = IntersectionObserver::resolve_percentages_with_basis(
                         scroll_margin,
                         container_padding_box,
@@ -1101,12 +1139,8 @@ fn compute_the_intersection(
         // >      of container.
         // Additionally, for a node that doesn't have an element that establishes its containing block, we should
         // refer to the browsing context's document.
-        container = match containing_element
-            .upcast::<Node>()
-            .containing_block_node_without_reflow()
-            .and_then(DomRoot::downcast::<Element>)
-        {
-            Some(element) => ElementOrDocument::Element(element),
+        container = match &surrounding.container {
+            Some(element) => ElementOrDocument::Element(element.clone()),
             None => ElementOrDocument::Document(containing_element.owner_document()),
         };
     }

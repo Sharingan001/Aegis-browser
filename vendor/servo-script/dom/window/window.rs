@@ -2925,9 +2925,8 @@ impl Window {
             None
         };
 
-        // If there are any duplicate ids, their targets may need to be updated in the id map before
-        // layout runs, so that the map can gather their elements in DOM order.
-        document.id_map().resolve_all(cx.no_gc(), document.upcast());
+        // Aegis patch 79: Servo looked through the whole document here for elements that share an id,
+        // whenever one of them had come or gone. Layout does not ask for them.
 
         let document_context = self.as_global_scope().web_font_context(cx.no_gc());
         let should_update_accessibility_tree = matches!(

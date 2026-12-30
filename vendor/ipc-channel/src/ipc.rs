@@ -16,7 +16,7 @@ use crate::platform::{
 use crate::{IpcError, TryRecvError, TrySelectError};
 
 use serde_core::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::min;
 use std::fmt::{self, Debug, Formatter};
 use std::io;
@@ -34,7 +34,37 @@ thread_local! {
     static OS_IPC_CHANNELS_FOR_SERIALIZATION: RefCell<Vec<OsIpcChannel>> = const { RefCell::new(Vec::new()) };
 
     static OS_IPC_SHARED_MEMORY_REGIONS_FOR_SERIALIZATION: RefCell<Vec<OsIpcSharedMemory>> =
-        const { RefCell::new(Vec::new()) }
+        const { RefCell::new(Vec::new()) };
+
+    /// Added by Aegis (D-080): the memory of the last message of this thread, for the next one.
+    static LAST_MESSAGE: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+}
+
+/// Added by Aegis (D-080): a thread keeps at most this much for its next message.
+const KEPT: usize = 2 << 20;
+
+/// Added by Aegis (D-080): writes a message into memory that is there already. A new `Vec` for each
+/// one was copied again and again while it grew, for each picture of a page.
+struct Reused(Vec<u8>);
+
+impl postcard::ser_flavors::Flavor for Reused {
+    type Output = Vec<u8>;
+
+    #[inline]
+    fn try_extend(&mut self, data: &[u8]) -> postcard::Result<()> {
+        self.0.extend_from_slice(data);
+        Ok(())
+    }
+
+    #[inline]
+    fn try_push(&mut self, data: u8) -> postcard::Result<()> {
+        self.0.push(data);
+        Ok(())
+    }
+
+    fn finalize(self) -> postcard::Result<Vec<u8>> {
+        Ok(self.0)
+    }
 }
 
 /// Create a connected [IpcSender] and [IpcReceiver] that
@@ -320,15 +350,22 @@ where
         OS_IPC_CHANNELS_FOR_SERIALIZATION.with(|os_ipc_channels_for_serialization| {
             OS_IPC_SHARED_MEMORY_REGIONS_FOR_SERIALIZATION.with(
                 |os_ipc_shared_memory_regions_for_serialization| {
-                    let bytes = postcard::to_stdvec(&data).map_err(SerDeError)?;
+                    let mut memory = LAST_MESSAGE.take();
+                    memory.clear();
+                    let bytes = postcard::serialize_with_flavor(&data, Reused(memory))
+                        .map_err(SerDeError)?;
                     let os_ipc_channels = os_ipc_channels_for_serialization.take();
                     let os_ipc_shared_memory_regions =
                         os_ipc_shared_memory_regions_for_serialization.take();
-                    Ok(self.os_sender.send(
+                    let sent = self.os_sender.send(
                         &bytes[..],
                         os_ipc_channels,
                         os_ipc_shared_memory_regions,
-                    )?)
+                    );
+                    if bytes.capacity() <= KEPT {
+                        LAST_MESSAGE.set(bytes);
+                    }
+                    Ok(sent?)
                 },
             )
         })
