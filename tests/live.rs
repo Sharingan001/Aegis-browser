@@ -5488,7 +5488,7 @@ fn link_guard_follows_every_way_in(dir: &Path) {
     let there = Server::start(move |path| {
         match path {
         "/redirect" => format!(
-            "HTTP/1.1 302 Found\r\nLocation: http://paypal-login.test:{port}/end\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 302 Found\r\nLocation: http://paypal-login.test:{port}/end?redirect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         )
         .into_bytes(),
         _ => page("", "<title>there</title>"),
@@ -5497,47 +5497,67 @@ fn link_guard_follows_every_way_in(dir: &Path) {
     let mut b = Browser::start("standard", dir);
     b.engine.navigate(&b.tab, server.url("plain.test", "/"));
     b.wait_title("start");
-    let bad = server.url("paypal-login.test", "/end");
+    // While the engine still finishes with an address that was stopped, it ignores the next one,
+    // and nothing says when that is over. So the page tries again, as people do.
+    let again = |b: &mut Browser, what: &str, script: &str, done: &dyn Fn(&Browser) -> bool| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done(b) {
+            assert!(Instant::now() < end, "{what} was not stopped");
+            b.js(script);
+            let soon = Instant::now() + Duration::from_secs(3);
+            while !done(b) && Instant::now() < soon {
+                b.turn();
+            }
+        }
+    };
+    // Each has an address of its own, so a late warning is not taken for the next one.
+    let stopped = |b: &mut Browser, how: &str, script: &str, url: &Url| {
+        again(b, how, script, &|b| {
+            b.warnings.iter().any(|w| w.url == *url)
+        });
+        b.warnings.retain(|w| w.url == *url);
+        b.warning()
+    };
     let redirect = there.url("other.test", "/redirect");
     for (how, script) in [
-        ("a link", format!("a.href = '{bad}'; a.click(); 0")),
-        ("a script", format!("location.href = '{bad}'; 0")),
-        ("a redirect", format!("location.href = '{redirect}'; 0")),
-        ("a new tab", format!("window.open('{bad}'); 0")),
+        ("link", "a.href = 'BAD'; a.click(); 0".to_owned()),
+        ("script", "location.href = 'BAD'; 0".into()),
+        ("redirect", format!("location.href = '{redirect}'; 0")),
+        ("tab", "window.open('BAD'); 0".into()),
     ] {
-        b.js(&script);
-        let (warning, rules) = b.warning();
+        let bad = server.url("paypal-login.test", &format!("/end?{how}"));
+        let (_, rules) = stopped(&mut b, how, &script.replace("BAD", bad.as_str()), &bad);
         assert!(rules.contains(&"brand.account-words"), "{how}: {rules:?}");
-        assert_eq!(warning.url, bad, "{how}");
         assert_eq!(b.js("document.title"), text("start"), "{how}");
-        b.wait("the page to be idle", |b| !b.engine.is_loading(&b.tab));
     }
     assert!(there.asked_for("/redirect").is_some());
     // The text of this link names a famous site. With the missing encryption that is enough.
     let lie = there.url("other.test", "/lie");
-    b.js(&format!("lie.href = '{lie}'; 0"));
+    b.js("window.before = 1; 0");
     b.tab.reload();
+    b.wait("the page to be new", |b| {
+        b.js("window.before === undefined && document.title === 'start'") == JSValue::Boolean(true)
+    });
     b.settle();
     b.js(&format!("lie.href = '{lie}'; 0"));
     // Aegis looks at the links again when a password field gets the keyboard.
+    b.warnings.clear();
     b.js("const p = document.createElement('input'); p.type = 'password'; document.body.append(p); p.focus(); 0");
     let (warning, _) = b.warning();
     assert!(warning.open);
     b.settle();
-    b.js("lie.click(); 0");
-    let (warning, rules) = b.warning();
+    let (_, rules) = stopped(&mut b, "a link that lies", "lie.click(); 0", &lie);
     assert!(rules.contains(&"link.text-differs"), "{rules:?}");
-    assert_eq!(warning.url, lie);
     // Written into the link: refused without a question.
-    b.js("location.href = 'data:text/html,<title>inside</title>'; 0");
-    b.wait("the notice", |b| {
+    let data = "location.href = 'data:text/html,<title>inside</title>'; 0";
+    again(&mut b, "a page inside a link", data, &|b| {
         b.notices
             .iter()
             .any(|n| n.contains("written into the link"))
     });
     b.settle();
     assert_eq!(b.js("document.title"), text("start"));
-    assert!(server.asked_for("/end").is_none());
+    assert!(!server.requests().iter().any(|r| r.contains("/end")));
     assert!(there.asked_for("/lie").is_none());
 }
 
