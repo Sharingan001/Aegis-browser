@@ -1,6 +1,14 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.22.2:**
+
+- **Large pages need less of your processor.** Aegis did some work again and again that is needed only once. On a test page of our own that is built like YouTube, the page needs about a quarter less processor time.
+  On YouTube itself the gain is smaller and differs from visit to visit.
+- **Aegis uses the newer memory manager of Windows.** Large pages are built about 10 % faster, and it is harder to attack.
+
+- **Signs of Link Guard stay.** If a frame of the old page loaded while the next page was on its way, what Aegis had noted about the link was lost. In rare cases the ad blocker also used the rules of the old page for the first part of the next one.
+
 **New in 0.22.1:**
 
 - **Aegis no longer slows down the longer you use it.** When a page was closed while it was still sending something, as YouTube often does, Aegis kept one processor core busy until you closed it. After a few such pages, films stuttered and pages loaded slowly.
