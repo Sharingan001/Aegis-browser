@@ -39,14 +39,19 @@ use crate::dom::bindings::utils::to_frozen_array;
 use crate::dom::document::{Document, RenderingUpdateReason};
 use crate::dom::domrectreadonly::DOMRectReadOnly;
 use crate::dom::element::Element;
-use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::intersectionobserverentry::IntersectionObserverEntry;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::window::Window;
 
 /// The spec leaves the "lazy load scroll margin" implementation-defined.
-/// 600px on every side is the value Firefox uses.
-const LAZY_LOAD_SCROLL_MARGIN: &str = "600px";
+/// Aegis patch 72: 2500px above and below, about three screens, so that pictures are there before
+/// they are reached. It was 600px on every side.
+const LAZY_LOAD_SCROLL_MARGIN: &str = "2500px 600px";
+
+/// Aegis patch 72: how far below the window a page notices what it wants to load in advance.
+const LOOK_AHEAD: Au = Au(2500 * 60);
+/// A page that asks for less than this in advance wants to know what is visible.
+const LEAST_AHEAD: Au = Au(50 * 60);
 
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 #[derive(JSTraceable, MallocSizeOf)]
@@ -93,7 +98,8 @@ pub type IntersectionRoot = Option<UnrootedElementOrDocument>;
 pub(crate) enum IntersectionObserverCallbackKind {
     /// A JavaScript function passed to `new IntersectionObserver(callback)`.
     Script(TracedCallback<IntersectionObserverCallback>),
-    /// The observer used for lazy-loading iframes. It runs Rust code instead of a script callback.
+    /// The observer used for lazy-loading iframes and images. It runs Rust code instead of a
+    /// script callback.
     /// <https://html.spec.whatwg.org/multipage/#lazy-load-intersection-observer>
     LazyLoad,
 }
@@ -232,6 +238,8 @@ impl IntersectionObserver {
     pub(crate) fn new_lazy_load(cx: &mut JSContext, window: &Window) -> DomRoot<Self> {
         let mut init = IntersectionObserverInit::empty();
         init.scrollMargin = Some(DOMString::from(LAZY_LOAD_SCROLL_MARGIN));
+        // Aegis patch 72: the other one counts only for lists inside the page, not for the page.
+        init.rootMargin = Some(DOMString::from(LAZY_LOAD_SCROLL_MARGIN));
 
         Self::new(
             cx,
@@ -462,13 +470,10 @@ impl IntersectionObserver {
                     if !entry.IsIntersecting() {
                         continue;
                     }
+                    // Aegis patch 73: images, too.
                     let target = entry.Target();
-                    // Servo only lazy loads iframes so far.
-                    let Some(iframe) = target.downcast::<HTMLIFrameElement>() else {
-                        continue;
-                    };
                     // Step 2. If resumptionSteps is null, then continue.
-                    if !iframe.has_lazy_load_resumption_steps() {
+                    if !target.has_lazy_load_resumption_steps() {
                         continue;
                     }
                     // Step 3. Stop intersection-observing entry.target.
@@ -476,7 +481,7 @@ impl IntersectionObserver {
                         .owner_document()
                         .stop_intersection_observing_a_lazy_loading_element(cx.no_gc(), &target);
                     // Steps 4-5. Set the resumption steps to null and invoke them.
-                    iframe.resume_lazy_load(cx);
+                    target.resume_lazy_load(cx);
                 }
             },
         }
@@ -552,12 +557,21 @@ impl IntersectionObserver {
         // > the width of the undilated rectangle.
         // TODO(stevennovaryo): add check for same-origin-domain
         intersection_rectangle.map(|intersection_rectangle| {
-            let margin = Self::resolve_percentages_with_basis(
+            let mut margin = Self::resolve_percentages_with_basis(
                 &self.root_margin.borrow(),
                 intersection_rectangle,
             );
+            if self.loads_in_advance() && margin.bottom >= LEAST_AHEAD {
+                margin.bottom = margin.bottom.max(LOOK_AHEAD);
+            }
             intersection_rectangle.outer_rect(margin)
         })
+    }
+
+    /// Aegis patch 72: whether this looks for what comes near the window and not for what is
+    /// visible. A film that starts when a part of it is seen has a larger threshold.
+    fn loads_in_advance(&self) -> bool {
+        self.root.is_none() && self.thresholds.borrow().iter().all(|part| **part <= 0.01)
     }
 
     /// Return root or try to get the top-level browsing context document in case if this is a implicit root.

@@ -133,6 +133,13 @@ pub(crate) struct HTMLImageElement {
     line_number: u64,
     image_request: Cell<ImageRequestPhase>,
     generation: Cell<u32>,
+    /// Aegis patch 73: Servo's own change 50809, "Implement lazy loading for images", which came
+    /// after 0.9.0. Remove it with the next Servo.
+    ///
+    /// The URL to fetch when the image approaches the viewport, if loading is deferred.
+    /// <https://html.spec.whatwg.org/multipage/#lazy-load-resumption-steps>
+    #[no_trace]
+    lazy_load_resumption_url: DomRefCell<Option<ServoUrl>>,
 }
 
 impl HTMLImageElement {
@@ -604,6 +611,7 @@ impl HTMLImageElement {
         request: &AtomicRefCell<Box<ImageRequest>>,
         url: &ServoUrl,
         src: &USVString,
+        will_lazy_load: bool,
     ) {
         {
             let mut request = request.safe_borrow_mut(cx.no_gc());
@@ -614,6 +622,9 @@ impl HTMLImageElement {
         }
         let document = self.owner_document();
         LoadBlocker::terminate(cx, &request.borrow().blocker);
+        if will_lazy_load {
+            return;
+        }
         *request
             .safe_borrow_mut(cx.no_gc())
             .blocker
@@ -627,6 +638,7 @@ impl HTMLImageElement {
         request: &DomRefCell<Option<Box<ImageRequest>>>,
         url: &ServoUrl,
         src: &USVString,
+        will_lazy_load: bool,
     ) {
         {
             let mut request = request.safe_borrow_mut(cx);
@@ -645,6 +657,9 @@ impl HTMLImageElement {
                 .expect("Just created a request")
                 .blocker,
         );
+        if will_lazy_load {
+            return;
+        }
         *request
             .safe_borrow_mut(cx)
             .as_mut()
@@ -662,6 +677,10 @@ impl HTMLImageElement {
         selected_pixel_density: f64,
         image_url: &ServoUrl,
     ) {
+        // Step 27. Let delay load event be true if the img's lazy loading attribute is in the Eager
+        // state, or if scripting is disabled for the img, and false otherwise.
+        let will_lazy_load = self.upcast::<Element>().will_lazy_load_element_steps();
+
         match self.image_request.get() {
             ImageRequestPhase::Pending => {
                 // Step 14. If the pending request is not null and urlString is the same as the
@@ -707,6 +726,7 @@ impl HTMLImageElement {
                             &self.pending_request,
                             image_url,
                             selected_source,
+                            will_lazy_load,
                         );
                         self.pending_request
                             .safe_borrow_mut(cx.no_gc())
@@ -723,6 +743,7 @@ impl HTMLImageElement {
                             &self.current_request,
                             image_url,
                             selected_source,
+                            will_lazy_load,
                         );
                         self.current_request
                             .safe_borrow_mut(cx.no_gc())
@@ -739,6 +760,7 @@ impl HTMLImageElement {
                             &self.pending_request,
                             image_url,
                             selected_source,
+                            will_lazy_load,
                         );
                         self.pending_request
                             .safe_borrow_mut(cx.no_gc())
@@ -750,6 +772,22 @@ impl HTMLImageElement {
             },
         }
 
+        // Step 28. If the will lazy load element steps given the img return true:
+        if will_lazy_load {
+            // Step 28.1. Set the img's lazy load resumption steps to the rest of this algorithm
+            // starting with the step labeled fetch the image.
+            *self.lazy_load_resumption_url.safe_borrow_mut(cx.no_gc()) = Some(image_url.clone());
+            // Step 28.2. Start intersection-observing a lazy loading element for element.
+            self.owner_document()
+                .start_intersection_observing_a_lazy_loading_element(cx, self.upcast());
+            // Step 28.3. Return.
+            return;
+        }
+
+        // A fetch deferred by an earlier run would show a stale image once it resumes.
+        self.cancel_lazy_load(cx.no_gc());
+
+        // Step 29. Fetch the image: Fetch request.
         self.fetch_image(cx, image_url);
     }
 
@@ -766,6 +804,7 @@ impl HTMLImageElement {
 
             // Step 11.1. Set the current request's state to broken, abort the image request for the
             // current request and the pending request, and set the pending request to null.
+            self.cancel_lazy_load(cx.no_gc());
             self.abort_request(cx, State::Broken, ImageRequestPhase::Current);
             self.abort_request(cx, State::Unavailable, ImageRequestPhase::Pending);
             self.image_request.set(ImageRequestPhase::Current);
@@ -809,6 +848,7 @@ impl HTMLImageElement {
 
             // Step 13.1. Abort the image request for the current request and the pending request.
             // Step 13.2. Set the current request's state to broken.
+            self.cancel_lazy_load(cx.no_gc());
             self.abort_request(cx, State::Broken, ImageRequestPhase::Current);
             self.abort_request(cx, State::Unavailable, ImageRequestPhase::Pending);
 
@@ -921,6 +961,7 @@ impl HTMLImageElement {
 
                     // Step 7.4.2. Abort the image request for the current request and the pending
                     // request.
+                    self.cancel_lazy_load(cx.no_gc());
                     self.abort_request(cx, State::CompletelyAvailable, ImageRequestPhase::Current);
                     self.abort_request(cx, State::Unavailable, ImageRequestPhase::Pending);
 
@@ -1055,9 +1096,18 @@ impl HTMLImageElement {
             return;
         };
 
+        // A fetch deferred before this change would overwrite the request upgraded below.
+        self.cancel_lazy_load(cx.no_gc());
+
         // Step 13. Set the element's pending request to image request.
         self.image_request.set(ImageRequestPhase::Pending);
-        self.init_pending_image_request(cx, &self.pending_request, &image_url, &selected_source);
+        self.init_pending_image_request(
+            cx,
+            &self.pending_request,
+            &image_url,
+            &selected_source,
+            false,
+        );
 
         // Step 15. If the list of available images contains an entry for key, then set image
         // request's image data to that of the entry. Continue to the next step.
@@ -1261,6 +1311,33 @@ impl HTMLImageElement {
             }));
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#lazy-load-resumption-steps>
+    pub(crate) fn has_lazy_load_resumption_steps(&self) -> bool {
+        self.lazy_load_resumption_url.borrow().is_some()
+    }
+
+    /// Run and clear this image's lazy load resumption steps, if it has any.
+    /// <https://html.spec.whatwg.org/multipage/#lazy-load-resumption-steps>
+    pub(crate) fn resume_lazy_load(&self, cx: &mut JSContext) {
+        let Some(url) = self
+            .lazy_load_resumption_url
+            .safe_borrow_mut(cx.no_gc())
+            .take()
+        else {
+            return;
+        };
+        self.fetch_image(cx, &url);
+    }
+
+    /// Clear this image's lazy load resumption steps without running them.
+    fn cancel_lazy_load(&self, no_gc: &NoGC) {
+        let deferred_url = self.lazy_load_resumption_url.safe_borrow_mut(no_gc).take();
+        if deferred_url.is_some() {
+            self.owner_document()
+                .stop_intersection_observing_a_lazy_loading_element(no_gc, self.upcast());
+        }
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#use-srcset-or-picture>
     fn uses_srcset_or_picture(&self) -> bool {
         let element = self.upcast::<Element>();
@@ -1301,6 +1378,7 @@ impl HTMLImageElement {
             last_selected_source: DomRefCell::new(None),
             image_decode_promises: DomRefCell::new(vec![]),
             line_number: creator.return_line_number(),
+            lazy_load_resumption_url: DomRefCell::new(None),
         }
     }
 
@@ -1795,6 +1873,20 @@ impl HTMLImageElementMethods<crate::DomTypeHolder> for HTMLImageElement {
     // <https://html.spec.whatwg.org/multipage/#dom-img-referrerpolicy>
     make_setter!(SetReferrerPolicy, "referrerpolicy");
 
+    // <https://html.spec.whatwg.org/multipage/#dom-img-loading>
+    make_enumerated_getter!(
+        Loading,
+        "loading",
+        "lazy" | "eager",
+        // <https://html.spec.whatwg.org/multipage/#lazy-loading-attribute>
+        // > The attribute's missing value default and invalid value default are both the Eager state.
+        missing => "eager",
+        invalid => "eager"
+    );
+
+    // <https://html.spec.whatwg.org/multipage/#dom-img-loading>
+    make_setter!(SetLoading, "loading");
+
     /// <https://html.spec.whatwg.org/multipage/#dom-img-decode>
     fn Decode(&self, cx: &mut JSContext) -> RootedPromise {
         // Step 1. Let promise be a new promise.
@@ -1856,6 +1948,9 @@ impl VirtualMethods for HTMLImageElement {
 
     fn adopting_steps(&self, cx: &mut JSContext, old_doc: &Document) {
         self.super_type().unwrap().adopting_steps(cx, old_doc);
+        // Stopping intersection-observing goes through the element's node document, which is now
+        // the new document, so the old document's observer would never stop observing the element.
+        old_doc.stop_intersection_observing_a_lazy_loading_element(cx.no_gc(), self.upcast());
         self.update_the_image_data(cx);
     }
 
@@ -1918,6 +2013,18 @@ impl VirtualMethods for HTMLImageElement {
                 if referrer_policy_state_changed {
                     self.update_the_image_data(cx);
                 }
+            },
+            &local_name!("loading") => {
+                // <https://html.spec.whatwg.org/multipage/#the-img-element:html-element-attribute-change-steps>
+                // Step 3. If localName is not loading, or oldValue and value are in the same lazy
+                // loading attribute state, or value is not in the Eager state, then return.
+                if !mutation.is_removal() && attr.value().eq_ignore_ascii_case("lazy") {
+                    return;
+                }
+
+                // Steps 4-7. Take the lazy load resumption steps, return if there are none,
+                // otherwise set them to null and invoke them.
+                self.resume_lazy_load(cx);
             },
             _ => {},
         }
