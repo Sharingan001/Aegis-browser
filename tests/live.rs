@@ -954,9 +954,40 @@ fn reaches_the_computer() -> Vec<&'static str> {
     .collect()
 }
 
+/// What Windows says it does not do for this process, of what `aegis::sandbox` asks for.
+fn missing_protections() -> Vec<&'static str> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn GetProcessMitigationPolicy(
+            process: *mut std::ffi::c_void,
+            policy: i32,
+            buffer: *mut std::ffi::c_void,
+            length: usize,
+        ) -> i32;
+    }
+    // The number of the policy in winnt.h, and its bits.
+    [
+        ("places of libraries and memory", 1, 0b0111),
+        ("old doors", 6, 0b1),
+        ("fonts", 9, 0b1),
+        ("foreign libraries", 10, 0b11),
+    ]
+    .into_iter()
+    .filter_map(|(what, policy, bits)| {
+        let mut flags = 0u32;
+        // SAFETY: each of these answers with four bytes.
+        let ok = unsafe {
+            GetProcessMitigationPolicy(GetCurrentProcess(), policy, (&raw mut flags).cast(), 4)
+        };
+        (ok == 0 || flags & bits != bits).then_some(what)
+    })
+    .collect()
+}
+
 fn run_pages(token: String) {
     thread::spawn(|| {
-        if !reaches_the_computer().is_empty() {
+        if !reaches_the_computer().is_empty() || !missing_protections().is_empty() {
             std::process::exit(1);
         }
     });
@@ -997,6 +1028,8 @@ fn pages_run_in_the_sandbox(dir: &Path) {
     }
     // Outside the sandbox each of these works, so inside it is the sandbox that stops them.
     assert_eq!(reaches_the_computer(), ["files", "network", "programs"]);
+    let missing = missing_protections();
+    assert!(missing.contains(&"old doors") && missing.contains(&"foreign libraries"));
     let server = Server::start(|_| page("", "<title>ready</title>"));
     let mut b = Browser::start("standard", dir);
     b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));

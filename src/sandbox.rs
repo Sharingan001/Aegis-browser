@@ -31,9 +31,9 @@ use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
-    PROCESS_SYNCHRONIZE, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
-    WaitForMultipleObjects,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForMultipleObjects,
 };
 
 #[link(name = "ntdll")]
@@ -59,6 +59,30 @@ unsafe extern "system" {
         returned: *mut u32,
     ) -> i32;
 }
+
+/// What Windows does in the process of a page to make faults in the engine harder to use
+/// (`PROCESS_CREATION_MITIGATION_POLICY_...` in winnt.h, Windows 10 1709 and later). Not here:
+/// "no code made while running", because the script engine makes some; "only files signed by
+/// Microsoft", because Aegis is not; and "no window system calls", because the decoders of
+/// Windows need them.
+const PROTECTIONS: [u64; 2] = [
+    // Every library lies somewhere else at each start, also one that did not ask for it.
+    1 << 8
+        // A damaged heap ends the process.
+        | 1 << 12
+        // Memory starts at a place that is hard to guess, out of a large room.
+        | 1 << 16
+        | 1 << 20
+        // Other programs cannot bring in libraries through old doors of Windows.
+        | 1 << 32
+        // Windows itself reads no fonts of pages. The engine has a reader of its own.
+        | 1 << 48
+        // No libraries from other computers, or that a program with few rights has written.
+        | 1 << 52
+        | 1 << 56,
+    // Other processes cannot train the processor's guesses (Spectre).
+    1 << 16,
+];
 
 /// Whether this computer has the decoders for VP9 and AV1 of the store of Windows.
 pub fn has_store_decoders() -> [bool; 2] {
@@ -281,10 +305,10 @@ fn start(id: &str) -> io::Result<u32> {
     // SAFETY: the list lives in `space`, which has the size Windows asked for. It, the job
     // handle, and all strings outlive the call that uses them.
     let page = unsafe {
-        InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut size);
+        InitializeProcThreadAttributeList(null_mut(), 3, 0, &mut size);
         let mut space = vec![0usize; size.div_ceil(size_of::<usize>())];
         let list = space.as_mut_ptr().cast();
-        check(InitializeProcThreadAttributeList(list, 2, 0, &mut size))?;
+        check(InitializeProcThreadAttributeList(list, 3, 0, &mut size))?;
         check(UpdateProcThreadAttribute(
             list,
             0,
@@ -301,6 +325,16 @@ fn start(id: &str) -> io::Result<u32> {
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
             for_page.as_ptr().cast(),
             size_of_val(&for_page),
+            null_mut(),
+            null(),
+        ))?;
+        // Without them no page starts.
+        check(UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY as usize,
+            PROTECTIONS.as_ptr().cast(),
+            size_of_val(&PROTECTIONS),
             null_mut(),
             null(),
         ))?;
