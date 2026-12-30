@@ -25,10 +25,17 @@ const MAGIC: &[(&[u8], &str)] = &[
     (b"GIF8", "gif"),
     (b"#!", "script"),
 ];
+/// What Windows runs, installs, mounts or takes orders from when it is opened, and documents
+/// that may carry programs. Disk images and shortcuts also hide the mark of the internet.
 #[rustfmt::skip]
 const RISKY: &[&str] = &[
-    "exe", "scr", "msi", "bat", "cmd", "ps1", "vbs", "js", "jse", "wsf",
-    "hta", "lnk", "jar", "com", "dll", "sh", "iso", "img",
+    "exe", "scr", "com", "pif", "cpl", "dll", "ocx", "sys", "jar", "gadget",
+    "msi", "msp", "mst", "msix", "msixbundle", "appx", "appxbundle", "appinstaller", "application", "appref-ms",
+    "bat", "cmd", "ps1", "psm1", "ps1xml", "vb", "vbs", "vbe", "js", "jse", "ws", "wsf", "wsc", "wsh", "sct", "hta", "sh", "py", "pyw",
+    "lnk", "url", "scf", "library-ms", "search-ms", "searchconnector-ms", "settingcontent-ms", "rdp",
+    "reg", "inf", "msc", "chm", "hlp", "diagcab", "theme", "themepack",
+    "iso", "img", "vhd", "vhdx",
+    "docm", "dotm", "xlsm", "xltm", "xlsb", "xlam", "xll", "pptm", "potm", "ppsm", "ppam", "sldm", "iqy", "slk", "one", "onepkg",
 ];
 #[rustfmt::skip]
 const DECOY: &[&str] = &[
@@ -38,8 +45,8 @@ const DECOY: &[&str] = &[
 /// Script types are absent: visiting `/app.js` should show the text.
 #[rustfmt::skip]
 const DOWNLOAD: &[&str] = &[
-    "exe", "scr", "msi", "msix", "appx", "bat", "cmd", "ps1", "vbs", "hta", "lnk", "jar", "dll", "iso", "img",
-    "zip", "7z", "rar", "gz", "xz", "tar", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "apk", "dmg",
+    "exe", "scr", "msi", "msix", "msixbundle", "appx", "appxbundle", "appinstaller", "application", "bat", "cmd", "ps1", "vbs", "hta", "lnk", "jar", "dll", "iso", "img", "vhd", "vhdx",
+    "reg", "chm", "docm", "xlsm", "xlsb", "xll", "pptm", "zip", "7z", "rar", "gz", "xz", "tar", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "apk", "dmg",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -126,7 +133,7 @@ pub fn inspect(name: &str, start: &[u8]) -> (Level, Vec<String>, &'static str) {
     if risky {
         flag(
             Level::Medium,
-            format!("Programs and scripts (.{ext}) can change your computer when opened"),
+            format!("Files of this kind (.{ext}) can change your computer when opened"),
         );
     }
     if executable && !risky {
@@ -569,6 +576,20 @@ mod tests {
         assert_eq!(level("gpj.\u{202e}exe", b""), Level::High);
         assert_eq!(level("setup.exe", b"MZ"), Level::Medium);
         assert_eq!(level("photo.png", b"%PDF-1"), Level::Medium);
+        // Orders to Windows, a disk that hides the mark of the internet, a table with a program.
+        for name in [
+            "a.reg",
+            "a.URL",
+            "a.vhdx",
+            "a.xlsm",
+            "a.settingcontent-ms",
+            "a.one",
+        ] {
+            assert_eq!(level(name, b""), Level::Medium, "{name}");
+            assert!(!opens(name), "{name}");
+        }
+        assert_eq!(level("report.pdf.url", b""), Level::High);
+        assert_eq!(level("table.xlsx", b"PK\x03\x04"), Level::Low);
         assert_eq!(level("report.pdf", b"%PDF-1"), Level::Low);
         assert_eq!(level("v1.2.zip", b"PK\x03\x04"), Level::Low);
         assert_eq!(level("README", b"hello"), Level::Low);
