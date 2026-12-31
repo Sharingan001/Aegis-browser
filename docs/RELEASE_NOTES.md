@@ -1,6 +1,14 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.23.0:**
+
+- **A new, calmer look.** Tabs, toolbar and sidebar are one frame in warm grays, and the page lies in it as a card. The start page has a greeting, one large search field, and small buttons for the presets.
+  In Banking, Research and named Cells the color of the window goes around the whole page. Whoever chose colors keeps them; the look "Classic" in the settings brings the old ones back.
+- **Glass.** Menus, lists, panels and messages show a blurred part of the page behind them. Text on them stays readable above any page. Settings, Appearance, "Transparency" switches it off.
+- **Shorter, plainer texts** in menus, settings and messages.
+- **The list of commands fits into small windows.** Its left part was cut off there.
+
 **New in 0.22.2:**
 
 - **Large pages need less of your processor.** Aegis did some work again and again that is needed only once. On a test page of our own that is built like YouTube, the page needs about a quarter less processor time.
