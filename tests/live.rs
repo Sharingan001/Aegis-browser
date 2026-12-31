@@ -5297,8 +5297,15 @@ fn ads_are_blocked(id: &str, dir: &Path) {
             .is_some_and(|u| u.host_str() == Some("third.test"))
             && b.js("String(window.failed)") == text("4")
     });
+    // The page of the tracker itself may still have a request on its way, which was allowed.
+    let itself = server.url("static.hotjar.com", "/itself");
+    let late = |request: &String| request.contains(&format!("Referer: {itself}\r\n"));
     for path in PARTS {
-        assert_eq!(server.asked_for(path), None, "{path}");
+        let asked = server
+            .requests()
+            .into_iter()
+            .find(|request| request.starts_with(&format!("GET {path} ")) && !late(request));
+        assert_eq!(asked, None, "{path}");
     }
     let all_asked = |server: &Server| PARTS.iter().all(|p| server.asked_for(p).is_some());
     b.engine.navigate(&b.tab, server.url("top.test", "/again"));
