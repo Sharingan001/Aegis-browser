@@ -10,7 +10,7 @@ use super::view::{CELL_COLORS, View};
 use super::widgets::{
     Chosen, Look, button, button_if, called, choice_row, chosen_color, colored, combo, empty,
     faded, icon_button, list, numbers, option, primary, say_chosen, search_field, segments, title,
-    toggle, write_in,
+    toggle, turn_by, write_in,
 };
 use super::{Do, ago, motion};
 use crate::address::sites_in;
@@ -78,8 +78,8 @@ type Set = (&'static str, Theme, Palette, usize, Density, bool);
 
 #[rustfmt::skip]
 const LOOKS: [Set; 6] = [
-    ("Black", Theme::Dark, Palette::Black, 0, Density::Standard, false),
-    ("Daylight", Theme::Light, Palette::Black, 0, Density::Standard, false),
+    ("Black", Theme::Dark, Palette::Black, 0, Density::Standard, true),
+    ("Daylight", Theme::Light, Palette::Black, 0, Density::Standard, true),
     // The usual looks before 0.25.0 and 0.23.0.
     ("Ash", Theme::System, Palette::Ash, 1, Density::Standard, true),
     ("Classic", Theme::System, Palette::Graphite, 2, Density::Standard, true),
@@ -408,6 +408,7 @@ impl View<'_> {
             .auto_shrink([false, false]);
         motion::cascade(ui, "section", what, motion::RISE, |ui| {
             scroll.show(ui, |ui| {
+                turn_by(ui, self.pages.wheel);
                 ui.set_max_width(ui.available_width().min(size::PAGE));
                 let mut rows = Rows {
                     ui,
@@ -755,16 +756,16 @@ impl View<'_> {
         rows.group("Window");
         rows.choice(
             "Tabs",
-            "Beside the page, or above it. In small windows they are always above.",
+            "Above the page, or beside it. In small windows they are always above.",
             &mut new.tabs_above,
             &usual.tabs_above,
             |ui, value| {
-                segments(ui, value, &[(false, "Beside"), (true, "Above")]);
+                segments(ui, value, &[(true, "Above"), (false, "Beside")]);
             },
         );
         rows.switch(
             "Only icons beside the page",
-            "Without the names of the tabs, the page gets more room.",
+            "With tabs beside the page. Without their names, it gets more room.",
             &mut new.small_column,
             usual.small_column,
         );

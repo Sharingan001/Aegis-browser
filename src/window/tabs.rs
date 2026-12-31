@@ -6,9 +6,9 @@ use egui::{
     Ui, WidgetInfo, WidgetType, vec2,
 };
 
-use super::view::View;
+use super::view::{ROOM, View};
 use super::widgets::{
-    caption, from_right, icon_button, menu_row, name_it, row, search_field, white, write_in,
+    caption, from_right, icon_button, menu_row, name_it, row, search_field, write_in,
 };
 use super::{Do, Page, Tab, motion, shorten};
 use crate::palette::Action;
@@ -20,9 +20,11 @@ use crate::theme::{self, colors, icon, size};
 const PINNED: f32 = 44.0;
 const NARROWEST: f32 = 88.0;
 /// The space above and below a tab, which lies free in the frame of the window.
-const ABOVE: f32 = 5.0;
+const ABOVE: f32 = 4.0;
 /// The space between two tabs.
 const BETWEEN: f32 = 4.0;
+/// How far tabs that do not fit fade at the ends of the row.
+const FADE: f32 = 28.0;
 
 pub(super) const TAB_LIST: &str = "list of tabs";
 
@@ -44,15 +46,6 @@ pub(super) fn keep_in_sight(tab: &egui::Response, place: Option<f32>, changes: b
         tab.scroll_to_me(None);
         tab.ctx.data_mut(|d| d.insert_temp(last, now));
     }
-}
-
-/// The light beside the tab in front.
-pub(super) fn lit_bar(painter: &egui::Painter, tab: egui::Rect) {
-    let middle = tab.left_center() + vec2(1.25, 0.0);
-    let bar = egui::Rect::from_center_size(middle, vec2(2.5, 16.0));
-    let around = egui::Rect::from_center_size(middle, vec2(34.0, 38.0));
-    theme::glow(painter, around, colors().light, 0.34);
-    painter.rect_filled(bar, 1.25, colors().light);
 }
 
 /// A tab as it was drawn last. It stays a moment after it is closed.
@@ -131,6 +124,8 @@ impl View<'_> {
         self.moves_window(ui, ui.max_rect(), "title bar");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             self.window_buttons(ui, 0);
+            ui.add_space(6.0);
+            self.tab_list(ui);
             // Always leaves a place to take hold of the window.
             ui.add_space(24.0);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -139,14 +134,18 @@ impl View<'_> {
                 let (area, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
                 theme::logo(ui.painter(), area);
                 ui.add_space((size::RAIL - 22.0) / 2.0);
-                // Pages cannot see this name, so they cannot imitate it.
-                if let Some(name) = self.cell.name() {
-                    let mark = white(name).background_color(self.accent());
-                    ui.add(egui::Label::new(mark).selectable(false))
-                        .on_hover_text("All tabs here belong to this Cell");
-                    ui.add_space(10.0);
+                // Pages cannot see this name, so they cannot imitate it. In a small window, the tabs
+                // need the room, and the address and the light tell the kind of the window.
+                let small = ui.ctx().content_rect().width() < ROOM;
+                let kind = (self.is_marked() && !small).then_some(self.preset.label);
+                if let Some(name) = self.cell.name().or(kind) {
+                    let text = RichText::new(name).font(theme::strong(13.0));
+                    let text = text.color(colors().text);
+                    ui.add(egui::Label::new(text).selectable(false))
+                        .on_hover_text(format!("All tabs here belong to {name}"));
+                    ui.add_space(14.0);
                 }
-                let space = (ui.available_width() - 76.0).max(0.0);
+                let space = (ui.available_width() - 40.0).max(0.0);
                 let pins = self.tabs.iter().filter(|t| t.pinned).count();
                 let others = (self.tabs.len() - pins).max(1) as f32;
                 let widest = match self.settings.tab_width {
@@ -156,17 +155,35 @@ impl View<'_> {
                 };
                 let width = (space - PINNED * pins as f32) / others;
                 let width = width.clamp(NARROWEST, widest);
-                egui::ScrollArea::horizontal()
+                let row = egui::ScrollArea::horizontal()
                     .max_width(space)
                     .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| self.tab_row(ui, width));
+                let (seen, before) = (row.inner_rect, row.state.offset.x);
+                let after = row.content_size.x - seen.width() - before;
+                for (hidden, at_left) in [(before, true), (after, false)] {
+                    let mut end = seen;
+                    if at_left {
+                        end.max.x = seen.min.x + FADE;
+                    } else {
+                        end.min.x = seen.max.x - FADE;
+                    }
+                    let much = (hidden / FADE).clamp(0.0, 1.0);
+                    if much > 0.0 {
+                        theme::fade(
+                            ui.painter(),
+                            end,
+                            colors().base.gamma_multiply(much),
+                            at_left,
+                        );
+                    }
+                }
                 ui.add_space(4.0);
                 let name = self.named("New tab", Action::NewTab);
                 if icon_button(ui, true, icon::ADD, &name).clicked() {
                     self.actions.push(Do::Run(Action::NewTab));
                 }
-                self.tab_list(ui);
             });
         });
     }
@@ -233,7 +250,7 @@ impl View<'_> {
             area = area.shrink2(vec2(0.0, ABOVE));
             if area.is_positive() {
                 ui.painter().rect_filled(area, size::ROUND, colors().raised);
-                lit_bar(ui.painter(), area);
+                self.pages.places.front = area.intersect(ui.clip_rect());
             }
         }
         // The dragged one comes last, so that it lies above the others.
@@ -320,10 +337,15 @@ impl View<'_> {
         area.max.y -= ABOVE;
         area.max.x = (area.max.x - BETWEEN).max(left);
         let id = tab_id(tab);
+        // At the edge of the screen, the tab is found without looking.
+        let mut reach = area;
+        if self.maximized {
+            reach.min.y -= ABOVE;
+        }
+        let button = ui.interact(reach, id, Sense::click_and_drag());
         // What does not fit yet is cut off, not squeezed.
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
         ui.shrink_clip_rect(area);
-        let button = ui.interact(area, id, Sense::click_and_drag());
         button.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, active, &label));
         let front = motion::state(ui.ctx(), id.with("front"), active);
         let over = motion::state(ui.ctx(), id.with("over"), button.contains_pointer());
@@ -352,7 +374,10 @@ impl View<'_> {
             area.max.x = area.max.x.max(left + width - BETWEEN);
         }
         let mut inside = area.shrink2(vec2(10.0, 0.0));
-        inside.max.x -= 20.0;
+        // The cross comes when it is needed. Until then, the name has its room.
+        if active || over > 0.0 {
+            inside.max.x -= 20.0;
+        }
         let middle = if pinned {
             left + (width - BETWEEN) / 2.0
         } else {
@@ -369,8 +394,7 @@ impl View<'_> {
             let text = RichText::new(shorten(&label, 80)).size(13.0).color(color);
             write_in(ui, inside, Layout::left_to_right(Align::Center), text);
             let end = egui::pos2(area.max.x - 17.0, area.center().y);
-            let seen = 0.45 + 0.55 * front.max(over);
-            closed |= self.tab_cross(ui, id, end, &label, color, seen);
+            closed |= self.tab_cross(ui, id, end, &label, color, front.max(over));
         }
         if active {
             let place = motion::place(ui.ctx(), id.with("x"));

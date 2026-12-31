@@ -137,7 +137,9 @@ impl View<'_> {
         };
         let mut inside = area.shrink2(vec2(8.0, 0.0));
         let left = &mut part(ui, "ways", inside, Layout::left_to_right(Align::Center));
-        self.ways(left, !buttons);
+        // The icons of the lists do the same as the button for them.
+        let lists = !buttons && !self.rail_shown(left.ctx());
+        self.ways(left, lists);
         inside.min.x = left.min_rect().max.x.max(inside.min.x) + 8.0;
         // The buttons of the window reach the edge of the card.
         inside.max.x = if buttons { area.max.x } else { inside.max.x };
@@ -148,10 +150,8 @@ impl View<'_> {
             right.add_space(6.0);
         }
         self.main_menu(right);
-        // In the column, the list of all downloads is one click away, and small windows have it in
-        // the menu.
-        let small = buttons || area.width() < 560.0;
-        if !small || !self.shown_downloads.is_empty() {
+        // The list of all downloads is beside the page and in the menu.
+        if !self.shown_downloads.is_empty() {
             self.download_button(right);
         }
         self.pages.places.shield = egui::Rect::NOTHING;

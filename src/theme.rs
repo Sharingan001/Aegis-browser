@@ -108,7 +108,7 @@ pub mod size {
     /// The frame around the card.
     pub const FRAME: f32 = 8.0;
     /// The row of tabs above the card.
-    pub const TITLE_BAR: f32 = 46.0;
+    pub const TITLE_BAR: f32 = 42.0;
     pub const TOOLBAR: f32 = 48.0;
     /// The column of tabs beside the card, with names and without.
     pub const COLUMN: f32 = 244.0;
@@ -119,8 +119,9 @@ pub mod size {
     /// Icons in buttons, and beside a line of text.
     pub const ICON: f32 = 15.0;
     pub const ICON_SMALL: f32 = 12.0;
-    /// The widest that a page of text and settings gets.
+    /// The widest that text and settings get, and one of Aegis's own pages with what is beside them.
     pub const PAGE: f32 = 780.0;
+    pub const PAGES: f32 = 1012.0;
 }
 
 /// Base, surface, raised, overlay, text, quiet and solid.
@@ -310,6 +311,24 @@ pub fn lit_edge(painter: &Painter, area: Rect, strength: f32) {
         mesh.add_triangle(first, first + 1, first + 2);
         mesh.add_triangle(first + 1, first + 2, first + 3);
     }
+    painter.add(mesh);
+}
+
+/// Lets what is cut off at one side of a row fade into the window. `color` lies at the edge.
+pub fn fade(painter: &Painter, area: Rect, color: Color32, at_left: bool) {
+    let (near, far) = (area.x_range(), area.y_range());
+    let mut mesh = Mesh::default();
+    for (x, left) in [(near.min, true), (near.max, false)] {
+        let color = if left == at_left {
+            color
+        } else {
+            Color32::TRANSPARENT
+        };
+        mesh.colored_vertex(egui::pos2(x, far.min), color);
+        mesh.colored_vertex(egui::pos2(x, far.max), color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
     painter.add(mesh);
 }
 

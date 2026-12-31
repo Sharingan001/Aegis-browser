@@ -111,6 +111,8 @@ pub(super) struct Places {
     wide: f32,
     /// The button that tells about the site.
     pub shield: egui::Rect,
+    /// The tab in front, if it lies above the page.
+    pub front: egui::Rect,
 }
 
 impl Default for Places {
@@ -121,6 +123,7 @@ impl Default for Places {
             page: nothing,
             wide: 0.0,
             shield: nothing,
+            front: nothing,
         }
     }
 }
@@ -142,14 +145,14 @@ fn card(mut room: egui::Rect, left: f32, top: f32, maximized: bool, scale: f32) 
 }
 
 impl View<'_> {
-    /// Dark enough for white text on it.
-    pub fn accent(&self) -> Color32 {
-        own_color(&self.cell, &self.settings).unwrap_or(Color32::from_rgb(0x5b, 0x5e, 0x64))
-    }
-
     /// Whether the tabs lie above the page, not beside it.
     pub fn tabs_above(&self, ctx: &egui::Context) -> bool {
         self.settings.tabs_above || ctx.content_rect().width() < ROOM
+    }
+
+    /// Whether the icons of the lists stand beside the page, with the tabs above it.
+    pub fn rail_shown(&self, ctx: &egui::Context) -> bool {
+        self.settings.side_rail && self.tabs_above(ctx) && ctx.content_rect().width() >= ROOM
     }
 
     pub fn scope(&self) -> Scope {
@@ -189,6 +192,7 @@ impl View<'_> {
         let mut side = egui::Rect::NOTHING;
         let mut place = ui.available_rect_before_wrap();
         let mut wide = place.width();
+        self.pages.places.front = egui::Rect::NOTHING;
         if !self.full {
             ui.painter().rect_filled(place, 0.0, colors().base);
             if above {
@@ -214,6 +218,13 @@ impl View<'_> {
             }
             let round = self.corners();
             ui.painter().rect_filled(place, round, colors().page);
+            let front = self.pages.places.front;
+            // On a light window it would look like a shadow, so there the line alone tells it.
+            if front.is_positive() && ui.visuals().dark_mode {
+                let below = egui::pos2(front.center().x, place.top());
+                let around = egui::Rect::from_center_size(below, vec2(front.width() * 1.25, 52.0));
+                theme::glow(ui.painter(), around, colors().light, 0.2);
+            }
         }
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("card").max_rect(place));
         ui.set_clip_rect(place);
@@ -305,7 +316,14 @@ impl View<'_> {
         } else {
             theme::line(c.edge)
         };
-        theme::card(ui.painter(), self.pages.places.card, self.corners(), edge);
+        let Places { card, front, .. } = self.pages.places;
+        theme::card(ui.painter(), card, self.corners(), edge);
+        // The tab in front lights the edge of what belongs to it.
+        if front.is_positive() {
+            let line = egui::Rangef::new(card.top(), card.top() + 1.5);
+            let line = egui::Rect::from_x_y_ranges(front.x_range(), line);
+            theme::lit_edge(ui.painter(), line, 1.0);
+        }
     }
 
     /// What floats above the page: menus, suggestions, the find box and addresses of links.

@@ -9,7 +9,7 @@ use egui::{
 };
 
 use super::side::Side;
-use super::tabs::{keep_in_sight, lit_bar, tab_id, tab_label};
+use super::tabs::{keep_in_sight, tab_id, tab_label};
 use super::view::View;
 use super::widgets::{Chosen, chosen_color, icon_button, icon_choice, name_it, write_in};
 use super::{Do, Page, motion, shorten};
@@ -45,6 +45,15 @@ fn tile_at(at: egui::Vec2, shown: f32, count: usize) -> usize {
     let far = |index: &usize| tile(*index, shown).min.to_vec2() - at;
     let near = (0..count).min_by(|a, b| far(a).length_sq().total_cmp(&far(b).length_sq()));
     near.unwrap_or(0)
+}
+
+/// The light beside the tab in front.
+fn lit_bar(painter: &egui::Painter, tab: Rect) {
+    let middle = tab.left_center() + vec2(1.25, 0.0);
+    let bar = Rect::from_center_size(middle, vec2(2.5, 16.0));
+    let around = Rect::from_center_size(middle, vec2(34.0, 38.0));
+    theme::glow(painter, around, colors().light, 0.34);
+    painter.rect_filled(bar, 1.25, colors().light);
 }
 
 /// Room for one icon, which lies in its middle.
@@ -464,6 +473,9 @@ impl View<'_> {
             let picture = egui::epaint::RectShape::filled(area, 4.0, Color32::WHITE)
                 .with_texture(picture.id(), whole);
             ui.painter().add(picture);
+        } else if tab.page() == Some(Page::Start) && self.tabs_above(ui.ctx()) {
+            // The button for a new one stands beside it, and has the other sign.
+            theme::logo(ui.painter(), area);
         } else {
             // An empty tab in the back is no way to a new one.
             let own = tab

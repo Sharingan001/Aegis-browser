@@ -16,8 +16,9 @@ use crate::settings::Settings;
 const SIZE: (i32, i32) = (644, 300);
 /// The page in front, and more sites than the start page shows.
 const MOST: usize = 4;
-/// A page in front gets a new picture this often while something in it changes.
-const EVERY: Duration = Duration::from_secs(2);
+/// A page in front gets a new picture this often while something in it changes. Whoever leaves it
+/// soon would otherwise keep one that lacks what came last.
+const EVERY: Duration = Duration::from_millis(500);
 
 /// Whether a window may keep pictures of what the user visits. Only what stands in the history
 /// anyway, and never in windows for a bank or for Tor.

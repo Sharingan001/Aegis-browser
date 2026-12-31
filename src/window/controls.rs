@@ -772,7 +772,7 @@ pub fn check_controls(
         stage.suggestions.found.clear();
         engine.with_profile(|p| {
             p.settings.sidebar.clear();
-            (p.settings.tabs_above, p.settings.small_column) = (false, false);
+            (p.settings.tabs_above, p.settings.small_column) = (true, false);
         });
     };
     let on_page = |page: Page| {
@@ -797,17 +797,29 @@ pub fn check_controls(
         },
     ];
     scenes.push(Scene {
-        name: "tabs above the page".into(),
+        name: "tabs beside the page".into(),
         set: Box::new(move |stage| {
             clean(stage);
-            engine.with_profile(|p| p.settings.tabs_above = true);
+            engine.with_profile(|p| p.settings.tabs_above = false);
         }),
     });
     scenes.push(Scene {
         name: "only icons beside the page".into(),
         set: Box::new(move |stage| {
             clean(stage);
-            engine.with_profile(|p| p.settings.small_column = true);
+            engine.with_profile(|p| {
+                (p.settings.tabs_above, p.settings.small_column) = (false, true);
+            });
+        }),
+    });
+    scenes.push(Scene {
+        name: "a list in the place of the tabs".into(),
+        set: Box::new(move |stage| {
+            clean(stage);
+            engine.with_profile(|p| {
+                p.settings.tabs_above = false;
+                p.settings.sidebar = "downloads".into();
+            });
         }),
     });
     for page in [Page::Start, Page::History, Page::Bookmarks, Page::Downloads] {

@@ -41,6 +41,14 @@ pub(super) fn title(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).font(theme::headline(26.0)));
 }
 
+/// Turns the list around by what the wheel did beside it.
+pub(super) fn turn_by(ui: &Ui, wheel: egui::Vec2) {
+    if wheel.y != 0.0 {
+        let at_once = egui::style::ScrollAnimation::none();
+        ui.scroll_with_delta_animation(vec2(0.0, wheel.y), at_once);
+    }
+}
+
 /// Adds something with another style. Unlike `Ui::scope`, it lets a row begin a new line.
 fn styled<T>(
     ui: &mut Ui,

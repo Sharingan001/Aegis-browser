@@ -11,7 +11,7 @@ use super::side::Sidebar;
 use super::view::{Places, View};
 use super::widgets::{
     button, button_if, bytes, caption, empty, icon_button, list, search_field, segments, tick,
-    title,
+    title, turn_by,
 };
 use super::{Do, Edited, Page, Panel, motion, shorten};
 use crate::address::site_of;
@@ -22,7 +22,7 @@ use crate::history::{Filter, Found, Sort, Span};
 use crate::palette::Action;
 use crate::settings::Settings;
 use crate::system::{self, Local, now};
-use crate::theme::{self, colors, icon};
+use crate::theme::{self, colors, icon, size};
 
 pub(super) use super::prefs::{SECTIONS, Section};
 
@@ -51,6 +51,8 @@ pub(super) struct Pages {
     pub dock: Dock,
     pub side: Sidebar,
     pub places: Places,
+    /// How far the wheel turned beside one of Aegis's own pages.
+    pub(super) wheel: egui::Vec2,
     /// The last panel hung from the button of the site.
     pub aside: bool,
     /// What is typed in the middle of the start page.
@@ -128,22 +130,30 @@ impl View<'_> {
     pub fn own_page(&mut self, ui: &mut Ui, page: Page) {
         ui.painter()
             .rect_filled(ui.available_rect_before_wrap(), 0.0, colors().page);
-        let width = ui.available_width();
-        let side = if width < 700.0 { 14.0 } else { 28.0 };
-        Frame::NONE
-            .inner_margin(Margin::symmetric(side as i8, 16))
-            .show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                let tab = self.view().map(WebView::id);
-                let what = (tab, page as usize);
-                motion::cascade(ui, "page", what, motion::RISE, |ui| match page {
-                    Page::Settings => self.settings_page(ui),
-                    Page::History => self.history_page(ui),
-                    Page::Bookmarks => self.bookmarks_page(ui),
-                    Page::Downloads => self.downloads_page(ui),
-                    Page::Start => {}
-                });
-            });
+        let all = ui.available_rect_before_wrap();
+        // In the middle of a wide window, or what belongs together would lie far apart.
+        let side = match all.width() {
+            narrow if narrow < 700.0 => 14.0,
+            wide => ((wide - size::PAGES) / 2.0).round().max(28.0),
+        };
+        let inside = all.shrink2(vec2(side, 16.0));
+        // The wheel turns the page also where nothing is beside it.
+        let pointer = ui.ctx().pointer_latest_pos();
+        let beside = pointer.is_some_and(|at| !inside.x_range().contains(at.x));
+        self.pages.wheel = if beside && ui.rect_contains_pointer(all) {
+            ui.input(|i| i.smooth_scroll_delta)
+        } else {
+            egui::Vec2::ZERO
+        };
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(inside));
+        let what = (self.view().map(WebView::id), page as usize);
+        motion::cascade(ui, "page", what, motion::RISE, |ui| match page {
+            Page::Settings => self.settings_page(ui),
+            Page::History => self.history_page(ui),
+            Page::Bookmarks => self.bookmarks_page(ui),
+            Page::Downloads => self.downloads_page(ui),
+            Page::Start => {}
+        });
     }
 
     // ---- History ----
@@ -227,6 +237,8 @@ impl View<'_> {
         });
         if !page.found.is_empty() {
             ui.horizontal_wrapped(|ui| {
+                // Above the boxes of the lines.
+                ui.add_space(4.0);
                 let count: usize = page.found.iter().map(|f| f.ids.len()).sum();
                 let mut all = page.selected.len() == count;
                 if tick(ui, &mut all, "Select all").changed() {
@@ -286,10 +298,12 @@ impl View<'_> {
                 });
         }
         let rows = &page.rows;
+        let wheel = self.pages.wheel;
         ScrollArea::vertical()
             .id_salt("history")
             .auto_shrink([false, false])
             .show_rows(ui, height, rows.len(), |ui, shown| {
+                turn_by(ui, wheel);
                 for row in &rows[shown] {
                     match row {
                         Row::Heading(day) => {
@@ -447,6 +461,7 @@ impl View<'_> {
             .id_salt("bookmarks")
             .auto_shrink([false, false])
             .show_rows(ui, height, found.len(), |ui, shown| {
+                turn_by(ui, self.pages.wheel);
                 for place in shown {
                     let (index, mark) = found[place];
                     let before = place.checked_sub(1).map(|p| found[p].0);
@@ -558,7 +573,7 @@ impl View<'_> {
             .id_salt("downloads")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_max_width(ui.available_width().min(900.0));
+                turn_by(ui, self.pages.wheel);
                 let mut day = String::new();
                 for record in found {
                     let own = system::day_name(record.time, time, iso);

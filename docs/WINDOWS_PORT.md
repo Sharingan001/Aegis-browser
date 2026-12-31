@@ -358,7 +358,7 @@ could sign somebody in; experiments of the engine are off, and never on in Banki
 
 ## The window since D-086
 
-Black, with one light that has the color of the kind of window, and with the tabs beside the page. The start page shows the last two sites as small pictures. They are only in the memory of the graphics card,
+Black, with one light that has the color of the kind of window. The tabs lie above the page (D-087), or beside it if the user wants that. The start page shows the last two sites as small pictures. They are only in the memory of the graphics card,
 and Banking, Research and disposable windows make none. The older looks are in the settings.
 
 What later versions added is in the [release notes](RELEASE_NOTES.md), and why in [DECISIONS.md](DECISIONS.md), from D-055 on.

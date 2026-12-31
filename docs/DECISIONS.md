@@ -2520,7 +2520,7 @@ The owner chose the look from a drawing that could be clicked.
 - **Tabs above the page stay a choice,** and windows narrower than 760 points always have them there, because the address needs the room.
 - **The start page** has the mark, the greeting, one field, and **the last two sites as small pictures**. Suggestions open downwards as a part of the field. The first shortcut is added in the corner; the row of
   shortcuts comes with it.
-- **Aegis never writes the pictures to a disk** (`src/window/shots.rs`). The graphics card copies the page while it draws it, at most every two seconds and never while the window is minimized, into four small pictures in its own memory. They end with the window, or
+- **Aegis never writes the pictures to a disk** (`src/window/shots.rs`). The graphics card copies the page while it draws it, at most twice a second (D-087) and never while the window is minimized, into four small pictures in its own memory. They end with the window, or
   when the site is no longer in the history. Banking, Research, disposable windows and those without a history make none; neither does a window where "Last visited" is off.
 - **A minimized window rests.** Nothing moves in it, and it is drawn at most once a second. Found with `tests/smooth.ps1`: a message that faded out there drew about 200 pictures that nobody saw. Version 0.24.0
   drew about 300 right after it was minimized.
@@ -2538,3 +2538,26 @@ somebody read, and would have to be encrypted); a page that shines through the f
 **Tests:** `every_window_has_a_light_of_its_own`, `only_ordinary_windows_with_a_history_keep_pictures`, `a_picture_shows_the_upper_part_without_stretching`, `pinned_tabs_lie_in_the_column_without_touching`,
 `the_card_reaches_the_edge_only_in_a_maximized_window`, `the_site_stands_out_in_an_address` (nothing that is not encrypted looks as if it were), `older_files_get_the_new_look_unless_the_user_chose_one`, contrast for every
 palette and accent, and `no_dead_controls_*`: it uses every control with the tabs beside the page, above it and with icons only, and opens, drags and closes tabs in both places.
+
+## D-087 - 2026-12-31 - Tabs above the page are the standard again
+
+**Asked by the owner,** who saw "One light" (D-086) with the tabs beside the page: the tabs above the page by default, a small change of the look around them, and the faults of the layout repaired.
+
+**Decision:**
+
+- **The tabs lie above the page** at first. Beside the page stays a choice under Settings, Appearance, with names or with icons only. This changes the third point of D-086. Nobody has to choose anew, because no
+  version with the other order was ever published.
+- **The light of the front tab lies on the edge of the page,** right below the tab, and glides with it to the next one (`Places::front`, `lit_edge`). The upright light of the column lay on the neighbor in a row. It is
+  still the one light of the window, with its color. In a light theme only the line is drawn, because a glow looks like a shadow there.
+- **The row has one place for each thing.** The names of tabs have the whole tab, and the cross comes with the pointer or in the front tab. Tabs that do not fit fade out at the ends. The list of all tabs stands at the
+  right, away from the button for a new tab. An empty tab shows the mark of Aegis, so there are no two plus signs side by side. In a maximized window, a tab reaches to the edge of the screen.
+- **Nothing is there twice.** While the icons of the lists stand beside the page, the toolbar has no button for them. The button for downloads comes with the first download, as in the column. Before, both looked the same.
+- **The name of the window** stands before the tabs in every window that is not the ordinary one, in the same letters as in the column, not only in Cells. A page can neither see nor draw it there.
+  In windows narrower than 760 points only Cells have it, because the tabs need the room; the address and the light say it there, too.
+- **Aegis's own pages stand in the middle** of a wide window, all equally wide. The search field of the settings was far away from them. The wheel turns them from everywhere on the page.
+- **The small pictures of the last sites are renewed twice a second** while a page changes, not every two seconds. Who left a page early kept a picture without what had come last.
+
+**Alternatives:** a tab that grows into the page as in other browsers (not ours, and it needs a second color for the page); no icons beside the page (the lists would be one click further away, and the owner uses them).
+
+**Tests:** `no_dead_controls_*` uses every control with the tabs above, beside, with icons only, and with a list in the place of the tabs. It opens, drags and closes tabs in both places. The light, the fading ends and the wheel
+were looked at in pictures of the running browser; no test compares pictures.

@@ -90,7 +90,7 @@ closes, except files you download.
 
 - **History, bookmarks and a reading list** with search, folders, and import and export of bookmarks from other browsers.
 - **Downloads** with progress, cancel, retry and filter. Nothing is requested before you agree.
-- **A column beside the page** with your tabs, and for all of these lists. It can be as narrow as its icons, or the tabs can lie above the page.
+- **Tabs above the page,** and beside it the ways to all of these lists. If you prefer, the tabs stand beside the page, too, with or without their names.
 - **One light** in a black window. Its color says what kind of window you are in, and it goes around the page in Guarded, Banking and Research.
 - **A start page** with the last two sites as small pictures, your own shortcuts, picture and clock. It loads nothing from the internet, and the pictures of sites are never saved.
 - **Tabs** that move with the pointer, reopen, duplicate, and come back at the next start if you want.

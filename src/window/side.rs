@@ -84,7 +84,7 @@ impl View<'_> {
             return self.column_room(ui);
         }
         let wide = ui.available_width() >= ROOM;
-        if wide && self.settings.side_rail {
+        if self.rail_shown(ui.ctx()) {
             egui::Panel::left("icons of the sidebar")
                 .frame(egui::Frame::NONE)
                 .show_separator_line(false)

@@ -210,7 +210,7 @@ pub struct Settings {
     /// Whether menus and panels let the page shine through.
     pub glass: Motion,
     pub tab_width: TabWidth,
-    /// Tabs lie above the page and not beside it. In small windows they always do.
+    /// Tabs lie above the page. Otherwise they stand beside it, but in small windows they never do.
     pub tabs_above: bool,
     /// The column of tabs beside the page shows only icons.
     pub small_column: bool,
@@ -305,7 +305,7 @@ impl Default for Settings {
             motion: Motion::default(),
             glass: Motion::On,
             tab_width: TabWidth::default(),
-            tabs_above: false,
+            tabs_above: true,
             small_column: false,
             home_button: false,
             side_rail: true,
