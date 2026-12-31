@@ -241,12 +241,23 @@ impl<K: Copy + Eq + Hash, L> Gate<K, L> {
         self.run();
     }
 
-    /// The page wants no more, or the user pressed "stop". Then the page cannot begin again.
-    /// Returns the questions that have ended.
-    pub fn end(&mut self, tab: K, by_user: bool) -> Vec<L> {
-        if by_user {
-            self.said.insert(tab, false);
+    /// The page has stopped what it showed. The camera goes off after the picture that is on its
+    /// way, unless the page asks again. Many stop it and begin at once with another size.
+    pub fn pause(&mut self, tab: K) {
+        self.wishes.remove(&tab);
+        if let Some(running) = self.running.as_mut().filter(|r| r.tab == tab) {
+            let long_ago = Instant::now().checked_sub(REST);
+            running.asked = long_ago.unwrap_or(running.asked);
         }
+    }
+
+    /// The user pressed "stop". The page cannot begin again. Returns the questions that have ended.
+    pub fn stop(&mut self, tab: K) -> Vec<L> {
+        self.said.insert(tab, false);
+        self.end(tab)
+    }
+
+    fn end(&mut self, tab: K) -> Vec<L> {
         self.off(tab);
         let mut ended = Self::take(&mut self.waiting, tab);
         ended.extend(Self::take(&mut self.asking, tab));
@@ -274,7 +285,7 @@ impl<K: Copy + Eq + Hash, L> Gate<K, L> {
     /// The page in this tab is gone, and what the user said to it. Returns the questions that nobody
     /// waits for any more.
     pub fn leave(&mut self, tab: K) -> Vec<L> {
-        let ended = self.end(tab, false);
+        let ended = self.end(tab);
         self.said.remove(&tab);
         self.pages.remove(&tab);
         self.wishes.remove(&tab);
@@ -755,7 +766,7 @@ mod tests {
         next(&mut gate, &news);
         gate.ask(1, who(1), "b", USUAL, true);
         // The user. Also a site that is always allowed cannot begin again.
-        assert_eq!(gate.end(1, true), ["b"]);
+        assert_eq!(gate.stop(1), ["b"]);
         assert!(goes_off(&made));
         assert_eq!(gate.ask(1, who(1), "c", USUAL, true), (vec!["c"], false));
         // What the camera saw at the last moment goes to nobody.
@@ -766,9 +777,26 @@ mod tests {
         gate.leave(1);
         gate.ask(1, who(1), "d", USUAL, true);
         next(&mut gate, &news);
-        gate.end(1, false);
-        assert!(goes_off(&made));
+        gate.pause(1);
+        gate.rest(Instant::now());
+        assert!(gate.on().is_none() && goes_off(&made));
         assert_eq!(gate.ask(1, who(1), "e", USUAL, true), (vec![], false));
+        // The picture on its way still comes, and a page that begins again at once is not refused.
+        gate.pause(1);
+        assert_eq!(gate.ask(1, who(1), "f", USUAL, true), (vec![], false));
+        gate.pause(1);
+        gate.rest(Instant::now());
+        let seen = next(&mut gate, &news);
+        assert!(
+            matches!(
+                &seen[..],
+                [("e", Reply::Picture(_)), ("f", Reply::Picture(_))]
+            ),
+            "{seen:?}"
+        );
+        gate.rest(Instant::now());
+        assert!(gate.on().is_none() && goes_off(&made));
+        gate.ask(1, who(1), "g", USUAL, true);
         next(&mut gate, &news);
         // A page that hangs asks no more.
         let now = Instant::now();

@@ -1294,10 +1294,7 @@ impl Rules {
             return None;
         };
         if url.path() == "/stop" {
-            give(
-                self.with_camera(|gate| gate.end(id, false)),
-                camera::Reply::Ended,
-            );
+            self.with_camera(|gate| gate.pause(id));
             reply(load, camera::Reply::Ended);
             return None;
         }
@@ -1909,7 +1906,7 @@ impl Engine {
         let site = webview.url().and_then(|url| site_of(&url));
         self.rules
             .record("camera-stopped", &site.unwrap_or_default(), "");
-        let ended = self.rules.with_camera(|gate| gate.end(webview.id(), true));
+        let ended = self.rules.with_camera(|gate| gate.stop(webview.id()));
         give(ended, camera::Reply::Ended);
     }
 

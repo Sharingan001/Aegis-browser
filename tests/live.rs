@@ -1410,6 +1410,14 @@ fn the_camera_needs_a_yes(dir: &Path) {
     );
     assert_eq!(b.hears(""), text("yes"));
     assert!(b.camera.is_on());
+    // Many do both at once, to change the size.
+    for _ in 0..5 {
+        assert_eq!(
+            b.hears("(stream.getTracks()[0].stop(), undefined)"),
+            text("yes")
+        );
+    }
+    b.wait("the camera to go on again", |b| b.camera.is_on());
     // The user ends it, and the page hears of it and cannot begin again.
     b.engine.stop_camera(&b.tab);
     b.wait("the camera to go off", |b| !b.camera.is_on());
