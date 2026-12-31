@@ -1,6 +1,16 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.24.0:**
+
+- **Aegis looks for updates by itself, shortly after it opens.** GitHub then sees your IP address and when you use Aegis. This is new and starts on, also if you had Aegis before. A message says so the first time.
+  You can turn it off in the settings, under "About". Tor and disposable windows never do it by themselves. Nothing is installed unless you say so.
+- **A quieter start page.** The greeting and the search field are a little above the middle. Below them are the last two sites, with their short names. You can turn the list of bookmarks on again in the settings.
+- **You type in the large field itself,** with suggestions right below it. Before, a click there led to the address bar.
+- **One small menu instead of four buttons** opens a Guarded, Banking or Research (Tor) window. Each has a sign of its own.
+- **Smoother movements** in the sidebar, settings, menus and tabs. The page moves together with the sidebar. "Animations" in the settings turns them off.
+- **No white screen when the sidebar opens or closes,** and no white area beside a dark page when you make the window larger.
+
 **New in 0.23.1:**
 
 - **A new logo.** Two plates lean together to an A, which is a shield, too, and protect what is below them. In the window it has the colors of the theme and accent that you chose.
