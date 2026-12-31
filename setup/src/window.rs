@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POI
 use windows::Win32::Graphics::Gdi::{
     BF_TOP, BeginPaint, BeginPath, COLOR_BTNFACE, COLOR_WINDOW, COLOR_WINDOWTEXT, CloseFigure,
     CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW, CreatePen, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawEdge, EDGE_ETCHED, EndPaint, EndPath, FW_BOLD, FillRect,
+    DeleteDC, DeleteObject, DrawEdge, EDGE_ETCHED, Ellipse, EndPaint, EndPath, FW_BOLD, FillRect,
     GetMonitorInfoW, GetSysColor, GetSysColorBrush, HALFTONE, HDC, HFONT, InvalidateRect, LineTo,
     MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow, MoveToEx, PAINTSTRUCT, PS_SOLID,
     PolyBezierTo, SRCCOPY, SYS_COLOR_INDEX, SelectObject, SetBkColor, SetStretchBltMode,
@@ -264,12 +264,11 @@ const BANNER: i32 = 44;
 /// The line above the buttons.
 const LINE: i32 = 234;
 
-/// The colors of the logo (`src/theme.rs`).
-const MARK: [COLORREF; 3] = [
-    COLORREF(0x0019_0f0b),
-    COLORREF(0x00f8_bd38),
-    COLORREF(0x00fb_faf9),
-];
+/// The left plate and the core of the mark (`src/theme.rs`). The right plate has the color of text.
+const MARK: [COLORREF; 2] = [COLORREF(0x0050_585b), COLORREF(0x007f_6224)];
+/// The right plate from its tip to its foot, outside and inside.
+const OUTER: [(i32, i32); 4] = [(80, 12), (115, 44), (145, 88), (147, 144)];
+const INNER: [(i32, i32); 4] = [(80, 69), (100, 86), (110, 114), (112, 144)];
 
 struct Fonts {
     text: HFONT,
@@ -1010,42 +1009,29 @@ impl Window {
                 bottom: large,
             };
             FillRect(draw, &all, GetSysColorBrush(COLOR_WINDOW));
-            let [base, accent, gem] = MARK;
-            let shield: &[(i32, i32)] = &[(80, 10), (140, 35)];
-            let round = [
-                (140, 100),
-                (115, 140),
-                (80, 155),
-                (45, 140),
-                (20, 100),
-                (20, 35),
-            ];
-            let core: &[(i32, i32)] = &[(80, 40), (115, 55), (80, 125), (45, 55)];
-            let stone: &[(i32, i32)] = &[(80, 55), (95, 75), (80, 95), (65, 75)];
-            for (corners, curve, fill, edge, width) in [
-                (shield, &round[..], base, accent, large / 24),
-                (core, &[][..], accent, accent, 1),
-                (stone, &[][..], gem, gem, 1),
-            ] {
-                let (brush, pen) = (CreateSolidBrush(fill), CreatePen(PS_SOLID, width, edge));
+            let text = COLORREF(GetSysColor(COLOR_WINDOWTEXT));
+            for (side, fill) in [(1, text), (-1, MARK[0]), (0, MARK[1])] {
+                let (brush, pen) = (CreateSolidBrush(fill), CreatePen(PS_SOLID, 1, fill));
                 let (old_brush, old_pen) = (
                     SelectObject(draw, brush.into()),
                     SelectObject(draw, pen.into()),
                 );
-                let _ = BeginPath(draw);
-                let start = at(corners[0]);
-                let _ = MoveToEx(draw, start.x, start.y, None);
-                for corner in &corners[1..] {
-                    let corner = at(*corner);
-                    let _ = LineTo(draw, corner.x, corner.y);
+                if side == 0 {
+                    let (from, end) = (at((59, 102)), at((101, 144)));
+                    let _ = Ellipse(draw, from.x, from.y, end.x, end.y);
+                } else {
+                    let [outer, inner] =
+                        [OUTER, INNER].map(|line| line.map(|(x, y)| at((80 + side * (x - 80), y))));
+                    let [tip, foot, a, b] = [inner[0], inner[3], inner[2], inner[1]];
+                    let _ = BeginPath(draw);
+                    let _ = MoveToEx(draw, outer[0].x, outer[0].y, None);
+                    let _ = PolyBezierTo(draw, &outer[1..]);
+                    let _ = LineTo(draw, foot.x, foot.y);
+                    let _ = PolyBezierTo(draw, &[a, b, tip]);
+                    let _ = CloseFigure(draw);
+                    let _ = EndPath(draw);
+                    let _ = StrokeAndFillPath(draw);
                 }
-                if !curve.is_empty() {
-                    let curve: Vec<_> = curve.iter().map(|p| at(*p)).collect();
-                    let _ = PolyBezierTo(draw, &curve);
-                }
-                let _ = CloseFigure(draw);
-                let _ = EndPath(draw);
-                let _ = StrokeAndFillPath(draw);
                 SelectObject(draw, old_brush);
                 SelectObject(draw, old_pen);
                 let _ = DeleteObject(brush.into());

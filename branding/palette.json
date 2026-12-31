@@ -27,9 +27,14 @@
       "secondary": "#86BCD6"
     },
     "mark": {
-      "base": "#0B0F19",
-      "edge": "#38BDF8",
-      "core": "#F9FAFB"
+      "left": "#F5F3EF",
+      "right": "#B5B1A8",
+      "core": "#86BCD6",
+      "leftOnLight": "#5B5850",
+      "rightOnLight": "#1F1E1B",
+      "coreOnLight": "#24627F",
+      "tile": "#32302D",
+      "tileEdge": "#46433E"
     }
   },
   "axes": {

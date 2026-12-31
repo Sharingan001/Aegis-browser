@@ -11,10 +11,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::ecolor::Hsva;
-use egui::epaint::CubicBezierShape;
 use egui::{
     Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Mesh, Painter,
-    Rect, RichText, Shape, Stroke, StrokeKind, TextStyle, vec2,
+    Rect, RichText, Stroke, StrokeKind, TextStyle, Vec2, vec2,
 };
 
 use crate::settings::{ACCENTS, Density, FONTS, Palette, Settings};
@@ -80,8 +79,11 @@ const LIGHT: Colors = Colors {
     error: rgb(0xaa2e25),
 };
 
-/// The colors of the mark, which are the same in every theme. The same as in `logo.svg`.
-const MARK: [Color32; 3] = [rgb(0x0b0f19), rgb(0x38bdf8), rgb(0xf9fafb)];
+/// The right plate of the mark from its tip to its foot, outside and inside.
+const OUTER: [(f32, f32); 4] = [(80.0, 12.0), (115.0, 44.0), (145.0, 88.0), (147.0, 144.0)];
+const INNER: [(f32, f32); 4] = [(80.0, 69.0), (100.0, 86.0), (110.0, 114.0), (112.0, 144.0)];
+/// The middle and the radius of the core.
+const CORE: ((f32, f32), f32) = ((80.0, 123.0), 21.0);
 
 /// Sizes that several parts of the window share.
 pub mod size {
@@ -487,36 +489,65 @@ pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool, clear
     });
 }
 
-/// The shield of `branding/logo.svg`, whose drawing is 160 units wide.
-pub fn logo(painter: &Painter, area: Rect) {
-    let [base, accent, text] = MARK;
-    let at = |x: f32, y: f32| area.min + vec2(x, y) * (area.width() / 160.0);
-    let curve = |points| {
-        CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, Stroke::NONE)
-            .flatten(Some(0.1))
-    };
-    let mut shield = vec![at(80.0, 10.0), at(140.0, 35.0)];
-    shield.extend(curve([
-        at(140.0, 35.0),
-        at(140.0, 100.0),
-        at(115.0, 140.0),
-        at(80.0, 155.0),
-    ]));
-    shield.extend(curve([
-        at(80.0, 155.0),
-        at(45.0, 140.0),
-        at(20.0, 100.0),
-        at(20.0, 35.0),
-    ]));
-    shield.dedup_by(|a, b| a.distance(*b) < 0.01);
-    let edge = Stroke::new(area.width() / 22.0, accent);
-    painter.add(Shape::convex_polygon(shield, base, edge));
-    let core = [(80.0, 40.0), (115.0, 55.0), (80.0, 125.0), (45.0, 55.0)];
-    let gem = [(80.0, 55.0), (95.0, 75.0), (80.0, 95.0), (65.0, 75.0)];
-    for (points, fill) in [(core, accent), (gem, text)] {
-        let points = points.map(|(x, y)| at(x, y)).to_vec();
-        painter.add(Shape::convex_polygon(points, fill, Stroke::NONE));
+/// A point of a curve between four points, and the way it goes there.
+fn along([a, b, c, d]: [(f32, f32); 4], way: f32) -> (Vec2, Vec2) {
+    let [a, b, c, d] = [a, b, c, d].map(|(x, y)| vec2(x, y));
+    let rest = 1.0 - way;
+    let point = a * rest.powi(3)
+        + b * (3.0 * rest * rest * way)
+        + c * (3.0 * rest * way * way)
+        + d * way.powi(3);
+    let to = (b - a) * (rest * rest) + (c - b) * (2.0 * rest * way) + (d - c) * (way * way);
+    (point, to.normalized())
+}
+
+/// The left and the right plate of the mark, and its core. They are the colors of the text and
+/// the accent, so the mark fits the window in every palette. The light falls from the left.
+fn mark(c: Colors) -> [Color32; 3] {
+    if is_dark(c) {
+        [c.text, c.quiet, c.accent]
+    } else {
+        [c.quiet, c.text, c.accent]
     }
+}
+
+/// The mark of `branding/logo.svg`: an A of two plates, which is a shield, too, and what they
+/// protect. The drawing is 160 units wide.
+pub fn logo(painter: &Painter, area: Rect) {
+    const PARTS: u32 = 24;
+    let [left, right, core] = mark(colors());
+    let scale = area.width() / 160.0;
+    // The edges fade over one pixel, as those of all other shapes do.
+    let soft = 0.5 / painter.pixels_per_point() / scale;
+    let mut mesh = Mesh::default();
+    for (side, color) in [(-1.0, left), (1.0, right)] {
+        let first = mesh.vertices.len() as u32;
+        let mut dot = |at: Vec2, color| {
+            let at = vec2(80.0 + side * (at.x - 80.0), at.y);
+            mesh.colored_vertex(area.min + at * scale, color);
+        };
+        for part in 0..=PARTS {
+            let way = part as f32 / PARTS as f32;
+            let ((outer, to), (inner, back)) = (along(OUTER, way), along(INNER, way));
+            let (mut out, mut into) = (vec2(to.y, -to.x) * soft, vec2(-back.y, back.x) * soft);
+            if part == 0 {
+                // Here the plates touch, without a gap.
+                (out.x, into.x) = (0.0, 0.0);
+            }
+            dot(outer + out, Color32::TRANSPARENT);
+            dot(outer - out, color);
+            dot(inner - into, color);
+            dot(inner + into, Color32::TRANSPARENT);
+        }
+        for corner in (0..PARTS).flat_map(|part| (0..3).map(move |step| part * 4 + step)) {
+            let at = first + corner;
+            mesh.add_triangle(at, at + 1, at + 4);
+            mesh.add_triangle(at + 1, at + 4, at + 5);
+        }
+    }
+    painter.add(mesh);
+    let ((x, y), radius) = CORE;
+    painter.circle_filled(area.min + vec2(x, y) * scale, radius * scale, core);
 }
 
 #[cfg(test)]
@@ -588,6 +619,47 @@ mod tests {
             }
         }
         COLORS.set(DARK);
+    }
+
+    #[test]
+    fn every_drawing_shows_the_same_mark() {
+        let light = include_str!("../branding/logo.svg");
+        let dark = include_str!("../branding/logo-dark.svg");
+        let icon = include_str!("../branding/icon.svg");
+        let pictures = include_str!("../branding/icons.ps1");
+        let setup = include_str!("../setup/src/window.rs");
+        let hex = |c: Color32| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+        for (drawing, colors) in [(light, LIGHT), (dark, DARK), (icon, DARK)] {
+            for color in mark(colors).map(hex) {
+                assert!(drawing.contains(&color), "{color}");
+            }
+        }
+        let point = |(x, y): (f32, f32)| format!("{x} {y}");
+        let [o, i] = [OUTER, INNER].map(|line| line.map(point));
+        let (foot, start) = (INNER[3].0, format!("M{}C{} {} {}", o[0], o[1], o[2], o[3]));
+        let plate = format!("{start}H{foot}C{} {} {}Z", i[2], i[1], i[0]);
+        let ((x, y), radius) = CORE;
+        let core = format!(r#"<circle cx="{x}" cy="{y}" r="{radius}""#);
+        for drawing in [light, dark, icon] {
+            assert!(drawing.contains(&plate), "{plate}");
+            assert!(drawing.contains(&core), "{core}");
+        }
+        for line in [OUTER, INNER] {
+            let pairs = line.map(|(x, y)| format!("({x}, {y})")).join(", ");
+            assert!(pictures.contains(&pairs), "{pairs}");
+            assert!(setup.contains(&format!("[{pairs}]")), "{pairs}");
+        }
+    }
+
+    #[test]
+    fn the_core_never_touches_the_plates() {
+        for part in 0..=20 {
+            let way = part as f32 / 20.0;
+            let ((outer, _), (inner, _)) = (along(OUTER, way), along(INNER, way));
+            assert!(outer.x <= 150.0 && outer.y >= 10.0 && outer.y <= 150.0);
+            let ((x, y), radius) = CORE;
+            assert!((inner - vec2(x, y)).length() > radius + 6.0, "{way}");
+        }
     }
 
     #[test]

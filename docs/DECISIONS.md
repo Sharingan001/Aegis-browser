@@ -2433,3 +2433,19 @@ reaches out of the window.
 
 **Tests:** `text_on_glass_is_readable_above_any_page`, `the_glass_lies_below_the_whole_menu`, `a_closed_menu_leaves_nothing_behind`, contrast for every palette and accent, `older_files_get_the_new_look_unless_the_user_chose_one`, and
 `no_dead_controls_*` for every control. The blur itself was looked at in pictures; no test compares them.
+
+## D-083 - 2026-12-31 - A new logo in the colors of the window
+
+**Asked by the owner:** a different, well prepared logo, and colors that match the browser.
+
+**Decision:**
+
+- **The mark is an A of two plates that lean together,** which is a pointed shield, too. Below them is a round core: what is under the aegis, which is where the name comes from. The old mark was a shield with a gem, as many security programs have it.
+- **Its colors are those of the window** (D-082): text and quiet text for the plates, the accent for the core. In the window it follows the chosen palette and accent. The program's icon has a tile of the dark warm gray.
+- **The word "aegis" is drawn, not written with a font,** so it looks the same everywhere and needs no license of a font.
+- **Small icons are drawn on their own:** up to 32 pixels the mark is larger in its tile and has more air around the core. `aegis.ico` has ten sizes instead of six, one for each scale of Windows.
+- **One set of numbers.** `branding/icons.ps1` makes every picture. `every_drawing_shows_the_same_mark` compares the numbers and colors of the window, the installer, the script and the three SVG files.
+
+**Alternatives:** nested arches, a folded A, two plates like a helmet, one soft letter (all less clear at 16 pixels, or like many other marks); a round shield with a Greek lambda (extremist groups use that sign); blue plates (did not fit the gray window).
+
+**Not checked:** registers of trademarks. The outline has something in common with other marks that are an arch or an A. Look for them before the logo is registered or used in advertising.

@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="branding/logo-dark.svg">
+  <img src="branding/logo.svg" alt="Aegis" width="280">
+</picture>
+
 # Aegis Browser
 
 [![Windows (Rust)](https://github.com/Sharingan001/Aegis-browser/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/Sharingan001/Aegis-browser/actions/workflows/windows.yml)

@@ -48,7 +48,7 @@ Servo **0.9.0** (exact version in Cargo.toml). All VERIFY items for the Windows 
 are checked against this version. Re-run every check before changing it.
 
 ## Build and test (Windows)
-- Code: `src/`; the window and Aegis's own pages are in `src/window/`. Colors, fonts and icons of the window are in `src/theme.rs` only, movements in `src/window/motion.rs`, glass in `src/window/glass.rs`, buttons and other parts in `src/window/widgets.rs` (D-053, D-081, D-082): use these, do not draw new ones. Tests against the running engine: `tests/live.rs`.
+- Code: `src/`; the window and Aegis's own pages are in `src/window/`. Colors, fonts and icons of the window are in `src/theme.rs` only, movements in `src/window/motion.rs`, glass in `src/window/glass.rs`, buttons and other parts in `src/window/widgets.rs` (D-053, D-081, D-082): use these, do not draw new ones. The logo: `branding/`; after a change run `branding\icons.ps1` (D-083). Tests against the running engine: `tests/live.rs`.
 - Sound and video: `src/media.rs` plays in the page sandbox with the decoders in `src/decoder.rs`, `src/sound.rs` mixes, `src/speaker.rs` plays in the starter process (D-052).
   Films in pieces (YouTube): `vendor/aegis-pieces` is our own reader of MP4 and WebM (D-058, D-075). Test it with `cargo test -p aegis-pieces --lib`.
 - Set `CARGO_TARGET_DIR` to a short path first, or linking can fail with LNK1104.

@@ -125,5 +125,6 @@ version was removed (D-029).
 | Ads on YouTube while signed in, and on YouTube Music | Looked at by hand without signing in, on 2026-12-30: all ads were gone from the answers (D-078) | 7 |
 | One small endless animation keeps more than one processor core busy on large pages, such as the dot beside the bookmark on Wikipedia | Measured in D-081. The engine builds the whole list of what to draw again for each picture. Not repaired | 7 |
 | The glass of menus on graphics cards other than the one of this computer | Menus are solid if it cannot be set up (D-082). Seen only here | 7 |
+| Whether the new mark is too close to a registered one | Registers were not searched (D-083) | 7 |
 | Whether Gmail still asks to sign in on every visit | Only its user can see that (D-079) | 7 |
 | A real film with Dolby Digital sound, and Dolby Atmos for Headphones in Windows | The tests make their own sound (D-078) | 7 |
