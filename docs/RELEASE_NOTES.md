@@ -1,6 +1,18 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.26.0:**
+
+- **The camera, for photos and QR codes.** A page has to ask, and then Aegis asks you. The camera is on only while you see that page, and the sign "Camera is on" in the toolbar shows it and turns it off. It goes off by itself in another tab
+  and in a minimized window. Standard can remember your yes for a site, Guarded asks each time, and Banking and Research (Tor) never allow it. There is no microphone and there are no video calls yet.
+  It was tested with a made-up camera and with a film, not yet with a real one. Please tell us if yours does not work.
+- **A new settings page.** Larger letters, more room, and thin lines instead of boxes.
+- **Touchpads work as they should.** A page moves as far as in other browsers, does not slip to the side, and gets larger when two fingers move apart.
+- **Tabs that you do not use rest.** After an hour they give their memory back, and load again when you open them. A tab stays awake if something would be lost, such as typed text or a playing film, and if it is pinned.
+  "Rest tabs that you do not use" in the settings changes the time or turns it off.
+- **"What this preset protects" tells more:** whom Aegis contacts by itself, where words from the address bar go, and who can use the camera. Research (Tor) no longer uses experiments of the engine.
+- **New lists** against ads and trackers.
+
 **New in 0.25.0:**
 
 - **A new look, "One light".** The window is black, and one light marks what is in front: it lies on the edge of the page below the front tab, on the field of the start page, and runs below the toolbar while a page loads.
