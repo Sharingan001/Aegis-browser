@@ -2653,4 +2653,12 @@ refused.
 the camera window of Windows, which takes one photo (no QR codes); microphone and calls now (a large project of its own, see above).
 
 **Tests:** `the_camera_needs_a_yes`, `the_camera_is_only_for_the_page_in_sight`, `no_page_gets_the_camera_by_a_trick`, `guarded_asks_for_the_camera_each_time`, `no_permission_features_*` in the running engine with a made-up
-camera; unit tests in `src/camera.rs` and `vendor/aegis-pieces/tests.rs`. The part that reads from Windows is tested with a film in place of the camera. **No real camera was turned on.**
+camera; unit tests in `src/camera.rs` and `vendor/aegis-pieces/tests.rs`. The part that reads from Windows is tested with a film in place of the camera. One real camera was tried on
+2026-12-31, with its owner's yes (`a_real_camera_gives_pictures`, which runs only when named; it counts pictures and keeps none):
+
+| Wish | Size | First picture after | Pictures a second | Off after |
+|---|---|---|---|---|
+| 640 x 480 | 640 x 480 | 0.45 s | 17.6 | 0.28 s |
+| 1280 x 720 | 1280 x 720 | 0.41 s | 10 to 15 | 0.27 s |
+
+The camera promises 30. In a third run its pictures came every 100 ms at first and every 65 ms later, without a change in Aegis. This fits a camera that exposes longer in a dark room, but it was not measured in daylight.

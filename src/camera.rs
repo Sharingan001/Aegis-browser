@@ -929,4 +929,31 @@ mod tests {
         unsafe { source.Shutdown() }.unwrap();
         assert!(matches!(Device::read(source, USUAL), Err(Fault::Broken(_))));
     }
+    /// Turns on the real camera for about ten seconds, so ask its owner first. It counts pictures and
+    /// keeps none: `cargo test --release --lib a_real_camera -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "turns on the real camera"]
+    fn a_real_camera_gives_pictures() {
+        for wish in [USUAL, (1280, 720)] {
+            let begin = Instant::now();
+            let mut eye = Windows.open(wish).unwrap();
+            let size = eye.look().unwrap().size;
+            let (first, mut count, mut longest) = (begin.elapsed(), 0, Duration::ZERO);
+            let (since, mut last) = (Instant::now(), Instant::now());
+            while since.elapsed() < Duration::from_secs(3) {
+                assert_eq!(eye.look().unwrap().size, size);
+                longest = longest.max(last.elapsed());
+                last = Instant::now();
+                count += 1;
+            }
+            let speed = f64::from(count) / since.elapsed().as_secs_f64();
+            let end = Instant::now();
+            drop(eye);
+            println!(
+                "wish {wish:?}: {size:?}, first after {first:?}, {speed:.1} a second, longest wait {longest:?}, off after {:?}",
+                end.elapsed()
+            );
+            assert!(speed > 4.0, "{speed}");
+        }
+    }
 }
