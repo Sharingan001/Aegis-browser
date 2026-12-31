@@ -2522,6 +2522,8 @@ The owner chose the look from a drawing that could be clicked.
   shortcuts comes with it.
 - **Aegis never writes the pictures to a disk** (`src/window/shots.rs`). The graphics card copies the page while it draws it, at most every two seconds and never while the window is minimized, into four small pictures in its own memory. They end with the window, or
   when the site is no longer in the history. Banking, Research, disposable windows and those without a history make none; neither does a window where "Last visited" is off.
+- **A minimized window rests.** Nothing moves in it, and it is drawn at most once a second. Found with `tests/smooth.ps1`: a message that faded out there drew about 200 pictures that nobody saw. Version 0.24.0
+  drew about 300 right after it was minimized.
 - **The font is Segoe UI Variable** of Windows 11, with letters drawn for large and small text. Windows 10 shows Segoe UI. The font with serifs of D-082 is gone.
 - **Everybody gets the new look once,** also those who have Aegis already, unless they chose other colors: what was usual is in every file and tells no choice. The window is black now even where Windows is light;
   "Theme" in the settings changes that. **The old looks stay:** "Ash" (0.23 and 0.24) and "Classic", both with the tabs above the page.

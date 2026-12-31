@@ -80,6 +80,8 @@ const MAX_TABS: usize = 50;
 const MAX_KEPT: usize = 50;
 /// How often history and open tabs are written while the window is open.
 const SAVE_EVERY: Duration = Duration::from_secs(30);
+/// A minimized window is not drawn more often than this.
+const SELDOM: Duration = Duration::from_secs(1);
 /// How long the window says how to leave the full screen.
 const FULL_SCREEN_HINT: Duration = Duration::from_secs(5);
 
@@ -615,6 +617,7 @@ struct Browser {
     wheel_at: Instant,
     /// When the interface has to be drawn again without an event, such as for a tooltip.
     draw_at: Arc<Mutex<Option<Instant>>>,
+    drawn: Instant,
     modifiers: ModifiersState,
     window: Window,
 }
@@ -775,6 +778,7 @@ impl App {
             wheel: (0.0, 0.0),
             wheel_at: Instant::now(),
             draw_at,
+            drawn: Instant::now(),
             modifiers: ModifiersState::empty(),
             window,
         };
@@ -1015,11 +1019,13 @@ impl Browser {
         for tab in &self.tabs {
             self.engine().show_theme(&tab.view);
         }
-        self.moving = match settings.motion {
-            Motion::System => animations(),
-            Motion::On => true,
-            Motion::Off => false,
-        };
+        // Nobody sees what moves in a minimized window, and it would cost power.
+        self.moving = !self.minimized
+            && match settings.motion {
+                Motion::System => animations(),
+                Motion::On => true,
+                Motion::Off => false,
+            };
         self.glass = glass::works()
             && match settings.glass {
                 Motion::System => transparency(),
@@ -1631,6 +1637,19 @@ impl Browser {
 
     fn draw(&mut self) {
         let began = Instant::now();
+        // Nobody sees a minimized window. What changes in it, such as the title of a page, can wait.
+        // The engine cannot: it asks again and again until its page was drawn.
+        let again = self.drawn + SELDOM;
+        if self.minimized && began < again {
+            if let Ok(mut at) = self.draw_at.lock() {
+                *at = Some(again);
+            }
+            if let Some(tab) = self.tab() {
+                tab.view.paint();
+            }
+            return;
+        }
+        self.drawn = began;
         if let Err(e) = self.window_context.make_current() {
             // The next redraw tries again; there is nowhere to show this.
             eprintln!("aegis: could not draw: {e:?}");

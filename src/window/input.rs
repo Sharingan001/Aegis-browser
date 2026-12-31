@@ -124,6 +124,7 @@ impl Browser {
                             tab.view.show();
                         }
                     }
+                    self.apply_look();
                 }
                 if !minimized {
                     self.window_context.resize(*size);
