@@ -8,7 +8,7 @@ use url::Url;
 
 use super::dock::Dock;
 use super::side::Sidebar;
-use super::view::View;
+use super::view::{Places, View};
 use super::widgets::{
     button, button_if, bytes, caption, empty, icon_button, list, search_field, segments, tick,
     title,
@@ -50,6 +50,9 @@ pub(super) struct Pages {
     downloads: Kind,
     pub dock: Dock,
     pub side: Sidebar,
+    pub places: Places,
+    /// The last panel hung from the button of the site.
+    pub aside: bool,
     /// What is typed in the middle of the start page.
     pub start: Typed,
     /// The search in the list of all tabs.

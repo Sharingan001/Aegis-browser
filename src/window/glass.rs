@@ -116,11 +116,20 @@ pub(super) fn reserve(ctx: &Context) -> Vec<Room> {
     layers.into_iter().map(room).collect()
 }
 
+/// Where to say that something which floats is a part of what lies below it.
+pub(super) fn grows_out(floats: egui::Id) -> egui::Id {
+    floats.with("grows out")
+}
+
 /// Puts the glass below what is there. Call it when everything is drawn.
 pub(super) fn fill(ctx: &Context, rooms: Vec<Room>) {
     for Room { layer, first } in rooms {
         let next = ctx.graphics(|g| g.get(layer).map_or(0, |list| list.next_idx().0));
         let area = ctx.memory(|m| m.area_rect(layer.id));
+        // What is a part of something else has no glass and no shadow of its own.
+        if ctx.data(|d| d.get_temp(grows_out(layer.id))) == Some(true) {
+            continue;
+        }
         // It may have closed in this frame.
         let Some(area) = area.filter(|a| next > first.0 + 3 && a.is_positive()) else {
             continue;
@@ -329,46 +338,53 @@ unsafe fn copies(
     gl: &glow::Context,
     (wide, high): (i32, i32),
 ) -> Result<[(glow::Framebuffer, glow::Texture); STEPS], String> {
+    let mut all = Vec::new();
+    for step in 0..STEPS {
+        let size = ((wide >> step).max(1), (high >> step).max(1));
+        // SAFETY: as above.
+        all.push(unsafe { target(gl, size) }?);
+    }
+    all.try_into().map_err(|_| String::new())
+}
+
+/// A picture of this size to draw in.
+///
+/// # Safety
+/// The context has to be current.
+pub(super) unsafe fn target(
+    gl: &glow::Context,
+    (wide, high): (i32, i32),
+) -> Result<(glow::Framebuffer, glow::Texture), String> {
     // SAFETY: only new objects are used, and the binding of the window is put back.
     unsafe {
         let window = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
-        let mut all = Vec::new();
-        for step in 0..STEPS {
-            let texture = gl.create_texture()?;
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.tex_storage_2d(
-                glow::TEXTURE_2D,
-                1,
-                glow::RGBA8,
-                (wide >> step).max(1),
-                (high >> step).max(1),
-            );
-            for (what, how) in [
-                (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
-                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-            ] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, what, how as i32);
-            }
-            let target = gl.create_framebuffer()?;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
-            gl.framebuffer_texture_2d(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                Some(texture),
-                0,
-            );
-            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-            if status != glow::FRAMEBUFFER_COMPLETE {
-                return Err(format!("the copy {step} is not complete: {status:#x}"));
-            }
-            all.push((target, texture));
+        let texture = gl.create_texture()?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::RGBA8, wide, high);
+        for (what, how) in [
+            (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+            (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, what, how as i32);
         }
+        let target = gl.create_framebuffer()?;
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
+        gl.framebuffer_texture_2d(
+            glow::FRAMEBUFFER,
+            glow::COLOR_ATTACHMENT0,
+            glow::TEXTURE_2D,
+            Some(texture),
+            0,
+        );
+        let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
         gl.bind_framebuffer(glow::FRAMEBUFFER, window);
         gl.bind_texture(glow::TEXTURE_2D, None);
-        all.try_into().map_err(|_| String::new())
+        if status != glow::FRAMEBUFFER_COMPLETE {
+            return Err(format!("a picture is not complete: {status:#x}"));
+        }
+        Ok((target, texture))
     }
 }
 

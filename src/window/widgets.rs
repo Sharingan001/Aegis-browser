@@ -206,8 +206,13 @@ pub(super) fn button_if(ui: &mut Ui, can: bool, text: impl Into<WidgetText>) -> 
 
 /// The button that Aegis recommends. There is at most one in a panel.
 pub(super) fn primary(ui: &mut Ui, text: &str) -> Response {
-    let look = Look::filled(colors().primary);
-    faded(ui, true, Button::new(white(text)), look)
+    let c = colors();
+    let text = white(text).color(c.on_primary);
+    let look = Look {
+        over: c.primary.lerp_to_gamma(c.quiet, 0.25),
+        ..Look::filled(c.primary)
+    };
+    faded(ui, true, Button::new(text), look)
 }
 
 /// A button in a color that means something, such as that of a Cell.
@@ -316,9 +321,15 @@ fn row_in(
         None => Button::new(name),
     };
     let button = button.right_text(note).truncate().min_size(space);
+    // Higher rows belong to something larger, and their icons stand below its own.
+    let (side, gap) = if space.y > 36.0 {
+        (15.0, 15.0)
+    } else {
+        (8.0, 9.0)
+    };
     let padding = |style: &mut egui::Style| {
-        style.spacing.button_padding = vec2(8.0, 3.0);
-        style.spacing.icon_spacing = 9.0;
+        style.spacing.button_padding = vec2(side, 3.0);
+        style.spacing.icon_spacing = gap;
     };
     styled(ui, padding, |ui| faded(ui, true, button, look))
 }
@@ -351,9 +362,16 @@ pub(super) fn tick(ui: &mut Ui, on: &mut bool, text: impl Into<String>) -> Respo
         }
         widgets.hovered.bg_stroke = theme::line(c.accent);
         if *on {
-            ui.visuals_mut().widgets.inactive.fg_stroke.color = Color32::WHITE;
+            let widgets = &mut ui.visuals_mut().widgets;
+            for state in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+            ] {
+                state.fg_stroke.color = c.on_primary;
+            }
         }
-        // The text keeps its color, only the mark is white.
+        // The text keeps its color, only the mark has that of the box.
         ui.checkbox(on, RichText::new(text).color(c.text))
     })
     .inner
@@ -372,13 +390,13 @@ pub(super) fn toggle(ui: &mut Ui, can: bool, on: &mut bool, name: &str) {
     answer.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, can, state, name.to_owned()));
     let way = motion::state(ui.ctx(), answer.id, state);
     let over = answer.hovered() || answer.has_focus();
-    let track = c.base.lerp_to_gamma(c.primary, way);
+    let track = c.overlay.lerp_to_gamma(c.primary, way);
     let edge = match (state, over && can) {
         (_, true) => c.accent,
         (true, false) => c.primary,
         (false, false) => c.solid,
     };
-    let knob = c.quiet.lerp_to_gamma(Color32::WHITE, way);
+    let knob = c.text.lerp_to_gamma(c.on_primary, way);
     let fade = if can { 1.0 } else { 0.5 };
     let painter = ui.painter();
     painter.rect(

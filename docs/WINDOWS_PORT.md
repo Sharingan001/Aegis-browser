@@ -132,7 +132,7 @@ Banking can have any number; Research (Tor) has none, because it already forgets
 
 - **Nothing is shared:** cookies, storage, settings, visit times, audit log, connections and
   page processes. A Cell's downloads go to a folder such as `Downloads\Aegis Work (Standard)`.
-- The name and color are in the tab strip and beside the address, where no page can see or
+- The name and color are beside the tabs, beside the address and around the page, where no page can see or
   draw them. Links and new tabs stay in the Cell.
 - Moving a page to another Cell takes a command and a choice. The address goes; cookies do
   not. Banking takes no page, also not from its own Cells.
@@ -355,6 +355,11 @@ could sign somebody in; experiments of the engine are off, and never on in Banki
 - **Questions float** over the page, and lists of a page open at their field.
 - **The zoom of each site is kept,** a picture of the page can be saved, and the address bar has a right-click menu.
 - A page that stopped working says so. Servo does not notice if the process of a page is ended from outside.
+
+## The window since D-086
+
+Black, with one light that has the color of the kind of window, and with the tabs beside the page. The start page shows the last two sites as small pictures. They are only in the memory of the graphics card,
+and Banking, Research and disposable windows make none. The older looks are in the settings.
 
 What later versions added is in the [release notes](RELEASE_NOTES.md), and why in [DECISIONS.md](DECISIONS.md), from D-055 on.
 

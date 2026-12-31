@@ -2497,3 +2497,42 @@ No test compares the pictures of the moving sidebar. It was filmed: before, the 
 **Alternatives:** ask at the first start (one more question before the first page, and the owner wants it on); look every few hours, too (more requests, and whoever opens Aegis every day needs none of it).
 
 **Tests:** `windows_look_for_updates` counts the requests of the running browser: one for several windows, none when it is off or turned off in time. `no_answer_about_updates` is about what is said without an answer, and `*_do_not_look_for_updates` about Tor and disposable windows. `the_user_is_told_once_and_one_window_asks_for_all`.
+
+## D-086 - 2026-12-31 - "One light": a black window with the tabs beside the page
+
+**Asked by the owner:** a new look of our own, not copied, and black. Three first drafts (the window as two plates of the mark, sites as rooms, only lines and words) were refused. After that real black
+interfaces were looked at: Linear, Raycast, Teenage Engineering, and on Dribbble dashboards by Outcrowd, input fields by Golo, an e-mail program by Robert Licau and a browser frame by Max Burnside. What they
+share was taken as advice: several steps of almost black, very thin edges, two grays of text, color only in small signs, one bright button. No picture, icon, text or color was copied, and nothing was downloaded.
+The owner chose the look from a drawing that could be clicked.
+
+**Decision:**
+
+- **Everything is black, and there is one light:** the core of the mark. It marks the tab in front, runs from the middle below the toolbar while a page loads, and falls on the field of the start page. It is
+  drawn by the program (`glow`, `lamp` and `lit_edge` in `src/theme.rs`) and does not move by itself, so a still window needs no power.
+- **Its color says what kind of window this is:** ice white in the ordinary one, blue in Guarded, green in Banking, violet in Research, orange in a disposable one, and the chosen color in a Cell. There it also
+  goes around the whole page, and the name stands in words above the tabs and beside the address (rules 8 and 10). The colors of the presets are the old ones, only brighter. A test compares all of them and
+  their contrast. The drawn signs of D-084 are gone, because the light says the same and is seen everywhere.
+- **The tabs stand beside the page** (`src/window/column.rs`): pinned ones as tiles, all others below each other, with room for their names. The column can be as narrow as its icons. Bookmarks, history and the
+  other lists take the place of the tabs, so that opening one does not lay out the page anew.
+- **Toolbar and page are one card.** The address stands in the middle, without `https://`, because the lock says it. `http://` is shown.
+  If the name of a site is too long for the field, its beginning goes and its end stays, because the end says whose it is. Until now it was the other way round. A shield beside it shows how much was blocked, and what is known about the
+  site hangs from it with switches. Copying the address and reading later moved to the menus, and the home button is off at first, because they stood in the way of the address.
+- **Tabs above the page stay a choice,** and windows narrower than 760 points always have them there, because the address needs the room.
+- **The start page** has the mark, the greeting, one field, and **the last two sites as small pictures**. Suggestions open downwards as a part of the field. The first shortcut is added in the corner; the row of
+  shortcuts comes with it.
+- **Aegis never writes the pictures to a disk** (`src/window/shots.rs`). The graphics card copies the page while it draws it, at most every two seconds and never while the window is minimized, into four small pictures in its own memory. They end with the window, or
+  when the site is no longer in the history. Banking, Research, disposable windows and those without a history make none; neither does a window where "Last visited" is off.
+- **The font is Segoe UI Variable** of Windows 11, with letters drawn for large and small text. Windows 10 shows Segoe UI. The font with serifs of D-082 is gone.
+- **Everybody gets the new look once,** also those who have Aegis already, unless they chose other colors: what was usual is in every file and tells no choice. The window is black now even where Windows is light;
+  "Theme" in the settings changes that. **The old looks stay:** "Ash" (0.23 and 0.24) and "Classic", both with the tabs above the page.
+- **The logo has the colors of the new window,** on a black tile. Its shape did not change.
+
+**This changes** D-081 (calm frame, tabs above), D-082 (warm grays, serifs) and D-084 (names of the last sites, signs of the windows). D-081 had refused pictures of sites, because Aegis would have to keep or ask
+for them. It still asks nobody, and keeps them only in memory.
+
+**Alternatives:** pure black everywhere (edges and depth disappear, and white text on it is tiring); the address in the column (too narrow to see where one is); pictures saved in the profile (they show what
+somebody read, and would have to be encrypted); a page that shines through the frame (costs power in every picture).
+
+**Tests:** `every_window_has_a_light_of_its_own`, `only_ordinary_windows_with_a_history_keep_pictures`, `a_picture_shows_the_upper_part_without_stretching`, `pinned_tabs_lie_in_the_column_without_touching`,
+`the_card_reaches_the_edge_only_in_a_maximized_window`, `the_site_stands_out_in_an_address` (nothing that is not encrypted looks as if it were), `older_files_get_the_new_look_unless_the_user_chose_one`, contrast for every
+palette and accent, and `no_dead_controls_*`: it uses every control with the tabs beside the page, above it and with icons only, and opens, drags and closes tabs in both places.

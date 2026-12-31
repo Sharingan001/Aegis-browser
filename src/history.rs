@@ -419,6 +419,26 @@ mod tests {
         found.iter().map(|f| f.url.as_str()).collect()
     }
 
+    /// The window ends the small pictures of sites by this (`Browser::sort_shots`).
+    #[test]
+    fn what_is_cleared_is_no_last_site_any_more() {
+        let hosts = |history: &History| -> Vec<String> {
+            history.recent_sites(3).iter().map(Found::host).collect()
+        };
+        let mut history = sample();
+        assert_eq!(hosts(&history), ["b.example", "a.example", "old.example"]);
+        let mut before = history.version;
+        let mut clear = |history: &mut History, since| {
+            history.remove_since(since);
+            assert!(history.version > before, "nobody would notice");
+            before = history.version;
+        };
+        clear(&mut history, NOW - 3 * 3_600);
+        assert_eq!(hosts(&history), ["b.example", "old.example"]);
+        clear(&mut history, 0);
+        assert!(hosts(&history).is_empty());
+    }
+
     #[test]
     fn finds_by_words_time_and_order() {
         let history = sample();

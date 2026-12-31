@@ -72,31 +72,19 @@ const THEMES: [(Theme, &str); 3] = [
     (Theme::Light, "Light"),
 ];
 
-/// Looks that set several choices at once: name, theme, colors, accent and density.
-const LOOKS: [(&str, Theme, Palette, usize, Density); 5] = [
-    ("Aegis", Theme::System, Palette::Ash, 0, Density::Standard),
-    ("Daylight", Theme::Light, Palette::Ash, 0, Density::Standard),
-    (
-        "Classic",
-        Theme::System,
-        Palette::Graphite,
-        1,
-        Density::Standard,
-    ),
-    (
-        "Quiet",
-        Theme::Dark,
-        Palette::Carbon,
-        6,
-        Density::Comfortable,
-    ),
-    (
-        "Workbench",
-        Theme::Light,
-        Palette::Stone,
-        6,
-        Density::Compact,
-    ),
+/// A look that sets several choices at once: name, theme, colors, accent, density, and whether the
+/// tabs lie above the page.
+type Set = (&'static str, Theme, Palette, usize, Density, bool);
+
+#[rustfmt::skip]
+const LOOKS: [Set; 6] = [
+    ("Black", Theme::Dark, Palette::Black, 0, Density::Standard, false),
+    ("Daylight", Theme::Light, Palette::Black, 0, Density::Standard, false),
+    // The usual looks before 0.25.0 and 0.23.0.
+    ("Ash", Theme::System, Palette::Ash, 1, Density::Standard, true),
+    ("Classic", Theme::System, Palette::Graphite, 2, Density::Standard, true),
+    ("Quiet", Theme::Dark, Palette::Carbon, 7, Density::Comfortable, false),
+    ("Workbench", Theme::Light, Palette::Stone, 7, Density::Compact, true),
 ];
 
 /// How wide the picture of a palette is.
@@ -318,7 +306,7 @@ fn row(ui: &mut Ui, title: &str, about: &str, needs: f32, add: impl FnOnce(&mut 
 
 impl View<'_> {
     pub fn settings_page(&mut self, ui: &mut Ui) {
-        let wide = ui.available_width() >= 760.0;
+        let wide = ui.available_width() >= 700.0;
         ui.horizontal(|ui| {
             title(ui, "Settings");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -638,16 +626,29 @@ impl View<'_> {
 
     fn appearance(&mut self, rows: &mut Rows, new: &mut Settings, usual: &Settings) {
         rows.group("Colors");
+        rows.needs = 470.0;
         rows.item(
             "Look",
-            "Sets theme, colors, accent and density together.",
+            "Sets theme, colors, accent, density and the place of the tabs together.",
             |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                for (name, theme, palette, accent, density) in LOOKS.into_iter().rev() {
-                    let look = (theme, palette, ACCENTS[accent].1, density);
-                    let on = (new.theme, new.palette, new.accent, new.density) == look;
-                    if option(ui, on, name).clicked() {
-                        (new.theme, new.palette, new.accent, new.density) = look;
+                for (name, theme, palette, accent, density, above) in LOOKS.into_iter().rev() {
+                    let look = (theme, palette, ACCENTS[accent].1, density, above);
+                    let now = (
+                        new.theme,
+                        new.palette,
+                        new.accent,
+                        new.density,
+                        new.tabs_above,
+                    );
+                    if option(ui, now == look, name).clicked() {
+                        (
+                            new.theme,
+                            new.palette,
+                            new.accent,
+                            new.density,
+                            new.tabs_above,
+                        ) = look;
                     }
                 }
             },
@@ -753,7 +754,22 @@ impl View<'_> {
         );
         rows.group("Window");
         rows.choice(
-            "Width of tabs",
+            "Tabs",
+            "Beside the page, or above it. In small windows they are always above.",
+            &mut new.tabs_above,
+            &usual.tabs_above,
+            |ui, value| {
+                segments(ui, value, &[(false, "Beside"), (true, "Above")]);
+            },
+        );
+        rows.switch(
+            "Only icons beside the page",
+            "Without the names of the tabs, the page gets more room.",
+            &mut new.small_column,
+            usual.small_column,
+        );
+        rows.choice(
+            "Width of tabs above the page",
             "Tabs get narrower when there are many.",
             &mut new.tab_width,
             &usual.tab_width,
@@ -768,7 +784,7 @@ impl View<'_> {
         );
         rows.switch(
             "Icons of the sidebar",
-            "Shown beside the page even when the sidebar is closed. Hidden in small windows.",
+            "With tabs above the page. Shown even when the sidebar is closed, but not in small windows.",
             &mut new.side_rail,
             usual.side_rail,
         );
@@ -850,7 +866,7 @@ impl View<'_> {
             );
             rows.switch(
                 "Last visited",
-                "The names of the last two sites.",
+                "Small pictures of the last two sites. They stay in memory and end with the window. Banking and Research show none.",
                 &mut new.start_recent,
                 usual.start_recent,
             );

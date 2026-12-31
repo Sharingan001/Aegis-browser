@@ -265,7 +265,7 @@ const BANNER: i32 = 44;
 const LINE: i32 = 234;
 
 /// The left plate and the core of the mark (`src/theme.rs`). The right plate has the color of text.
-const MARK: [COLORREF; 2] = [COLORREF(0x0050_585b), COLORREF(0x007f_6224)];
+const MARK: [COLORREF; 2] = [COLORREF(0x005e_5555), COLORREF(0x007f_6224)];
 /// The right plate from its tip to its foot, outside and inside.
 const OUTER: [(i32, i32); 4] = [(80, 12), (115, 44), (145, 88), (147, 144)];
 const INNER: [(i32, i32); 4] = [(80, 69), (100, 86), (110, 114), (112, 144)];

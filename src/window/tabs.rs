@@ -1,4 +1,5 @@
-//! The tabs, in the place of a title bar, and the list of all tabs.
+//! The tabs above the page, in the place of a title bar, what they share with those of `column`,
+//! and the list of all tabs.
 
 use egui::{
     Align, Color32, Direction, Id, Layout, Popup, PopupCloseBehavior, RichText, Sense, StrokeKind,
@@ -25,7 +26,7 @@ const BETWEEN: f32 = 4.0;
 
 pub(super) const TAB_LIST: &str = "list of tabs";
 
-fn tab_id(tab: &Tab) -> Id {
+pub(super) fn tab_id(tab: &Tab) -> Id {
     Id::new(("tab", tab.view.id()))
 }
 
@@ -33,17 +34,39 @@ pub(super) fn tab_label(tab: &Tab) -> String {
     tab.title().unwrap_or_else(|| "New tab".into())
 }
 
+/// Brings the tab in front into sight, until it stands still at this `place` among the others.
+/// Not after that, so that the user can still scroll away from it.
+pub(super) fn keep_in_sight(tab: &egui::Response, place: Option<f32>, changes: bool) {
+    let last = Id::new("place of the tab in front");
+    let now = (tab.id, place);
+    let before: Option<(Id, Option<f32>)> = tab.ctx.data(|d| d.get_temp(last));
+    if changes || before != Some(now) {
+        tab.scroll_to_me(None);
+        tab.ctx.data_mut(|d| d.insert_temp(last, now));
+    }
+}
+
+/// The light beside the tab in front.
+pub(super) fn lit_bar(painter: &egui::Painter, tab: egui::Rect) {
+    let middle = tab.left_center() + vec2(1.25, 0.0);
+    let bar = egui::Rect::from_center_size(middle, vec2(2.5, 16.0));
+    let around = egui::Rect::from_center_size(middle, vec2(34.0, 38.0));
+    theme::glow(painter, around, colors().light, 0.34);
+    painter.rect_filled(bar, 1.25, colors().light);
+}
+
 /// A tab as it was drawn last. It stays a moment after it is closed.
 #[derive(Clone)]
 struct Drawn {
     id: Id,
     label: String,
-    x: f32,
-    width: f32,
+    /// From the corner of all tabs.
+    place: egui::Rect,
 }
 
-/// Minimize, maximize or close: as large as Windows draws them, and square.
-fn window_button(ui: &mut Ui, icon: char, name: &str) -> egui::Response {
+/// Minimize, maximize or close: as large as Windows draws them, and square but for the corner of
+/// the card.
+fn window_button(ui: &mut Ui, icon: char, name: &str, round: u8) -> egui::Response {
     let (area, button) = ui.allocate_exact_size(vec2(46.0, ui.available_height()), Sense::click());
     name_it(&button, WidgetType::Button, true, name);
     let over = motion::state(ui.ctx(), button.id, button.hovered());
@@ -53,11 +76,15 @@ fn window_button(ui: &mut Ui, icon: char, name: &str) -> egui::Response {
     } else {
         colors().overlay
     };
+    let corners = egui::CornerRadius {
+        ne: round,
+        ..egui::CornerRadius::ZERO
+    };
     let painter = ui.painter();
-    painter.rect_filled(area, 0.0, color.gamma_multiply(over));
+    painter.rect_filled(area, corners, color.gamma_multiply(over));
     if button.has_focus() {
         let edge = theme::line(colors().accent);
-        painter.rect_stroke(area, 0.0, edge, StrokeKind::Inside);
+        painter.rect_stroke(area, corners, edge, StrokeKind::Inside);
     }
     let middle = Layout::centered_and_justified(Direction::TopDown);
     let mut text = theme::icon(icon, 10.0);
@@ -69,40 +96,49 @@ fn window_button(ui: &mut Ui, icon: char, name: &str) -> egui::Response {
 }
 
 impl View<'_> {
-    /// Its empty part moves the window.
-    pub fn tabs(&mut self, ui: &mut Ui) {
+    /// Lets the user take hold of the window where nothing else is.
+    pub fn moves_window(&mut self, ui: &Ui, area: egui::Rect, name: &str) {
         // Not for the keyboard or a screen reader, which have the buttons beside it.
-        let sense = Sense::CLICK | Sense::DRAG;
-        let empty = ui.interact(ui.max_rect(), Id::new("title bar"), sense);
+        let empty = ui.interact(area, Id::new(name), Sense::CLICK | Sense::DRAG);
         if empty.double_clicked() {
             self.actions.push(Do::Maximize);
         } else if empty.drag_started_by(egui::PointerButton::Primary) {
             self.actions.push(Do::Move);
         }
+    }
+
+    /// Close, maximize and minimize, from the right. `round` is the corner that they lie in.
+    pub fn window_buttons(&mut self, ui: &mut Ui, round: u8) {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if window_button(ui, icon::CLOSE, "Close (Alt+F4)", round).clicked() {
+            self.actions.push(Do::Run(Action::Quit));
+        }
+        let (icon, name) = if self.maximized {
+            (icon::RESTORE, "Restore")
+        } else {
+            (icon::MAXIMIZE, "Maximize")
+        };
+        if window_button(ui, icon, name, 0).clicked() {
+            self.actions.push(Do::Maximize);
+        }
+        if window_button(ui, icon::MINIMIZE, "Minimize", 0).clicked() {
+            self.actions.push(Do::Minimize);
+        }
+    }
+
+    /// The tabs in the place of a title bar.
+    pub fn tabs(&mut self, ui: &mut Ui) {
+        self.moves_window(ui, ui.max_rect(), "title bar");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            if window_button(ui, icon::CLOSE, "Close (Alt+F4)").clicked() {
-                self.actions.push(Do::Run(Action::Quit));
-            }
-            let (icon, name) = if self.maximized {
-                (icon::RESTORE, "Restore")
-            } else {
-                (icon::MAXIMIZE, "Maximize")
-            };
-            if window_button(ui, icon, name).clicked() {
-                self.actions.push(Do::Maximize);
-            }
-            if window_button(ui, icon::MINIMIZE, "Minimize").clicked() {
-                self.actions.push(Do::Minimize);
-            }
+            self.window_buttons(ui, 0);
             // Always leaves a place to take hold of the window.
             ui.add_space(24.0);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 // The mark stands above the icons of the sidebar.
-                ui.add_space((size::RAIL - 20.0) / 2.0);
-                let (area, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                ui.add_space((size::RAIL - 22.0) / 2.0);
+                let (area, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
                 theme::logo(ui.painter(), area);
-                ui.add_space((size::RAIL - 20.0) / 2.0);
+                ui.add_space((size::RAIL - 22.0) / 2.0);
                 // Pages cannot see this name, so they cannot imitate it.
                 if let Some(name) = self.cell.name() {
                     let mark = white(name).background_color(self.accent());
@@ -182,7 +218,7 @@ impl View<'_> {
                 vec2(wide, size::TITLE_BAR),
             ));
         }
-        self.closing_tabs(ui, row.min, &places);
+        self.closing_tabs(ui, row.min, &places, false);
         // What lies behind the tab in front glides to the next one.
         if let Some(front) = places.get(self.active) {
             let id = id.with("front");
@@ -195,10 +231,9 @@ impl View<'_> {
             let across = egui::Rangef::new(row.min.x + at.min, row.min.x + at.max - BETWEEN);
             let mut area = egui::Rect::from_x_y_ranges(across, front.y_range());
             area = area.shrink2(vec2(0.0, ABOVE));
-            let (c, inside) = (colors(), StrokeKind::Inside);
             if area.is_positive() {
-                ui.painter()
-                    .rect(area, size::ROUND, c.raised, theme::line(c.edge), inside);
+                ui.painter().rect_filled(area, size::ROUND, colors().raised);
+                lit_bar(ui.painter(), area);
             }
         }
         // The dragged one comes last, so that it lies above the others.
@@ -208,15 +243,21 @@ impl View<'_> {
         }
     }
 
-    /// Draws tabs that are gone, until nothing is left of them.
-    fn closing_tabs(&self, ui: &Ui, corner: egui::Pos2, places: &[egui::Rect]) {
+    /// Draws tabs that are gone, until nothing is left of them. They shrink in the direction in
+    /// which the tabs follow each other.
+    pub(super) fn closing_tabs(
+        &self,
+        ui: &Ui,
+        corner: egui::Pos2,
+        places: &[egui::Rect],
+        down: bool,
+    ) {
         let ctx = ui.ctx();
         let (before, gone) = (Id::new("tabs before"), Id::new("tabs gone"));
         let now = self.tabs.iter().zip(places).map(|(tab, place)| Drawn {
             id: tab_id(tab),
             label: tab_label(tab),
-            x: place.min.x - corner.x,
-            width: place.width(),
+            place: place.translate(-corner.to_vec2()),
         });
         let now: Vec<Drawn> = now.collect();
         let last: Vec<Drawn> = ctx.data(|d| d.get_temp(before)).unwrap_or_default();
@@ -224,15 +265,22 @@ impl View<'_> {
         let closed = |old: &Drawn| now.iter().all(|tab| tab.id != old.id);
         leaving.extend(last.into_iter().filter(closed));
         for tab in &leaving {
-            let width = motion::glide(ctx, tab.id.with("leaving"), tab.width, 0.0);
-            let place = corner + vec2(tab.x, ABOVE);
-            let area = egui::Rect::from_min_size(place, vec2(width, size::TITLE_BAR - 2.0 * ABOVE));
-            let left = width / tab.width.max(1.0);
+            let mut area = tab.place.translate(corner.to_vec2());
+            if !down {
+                area = area.shrink2(vec2(0.0, ABOVE));
+            }
+            let whole = if down { area.height() } else { area.width() };
+            let size = motion::glide(ctx, tab.id.with("leaving"), whole, 0.0);
+            if down {
+                area.max.y = area.min.y + size;
+            } else {
+                area.max.x = area.min.x + size;
+            }
+            let left = size / whole.max(1.0);
             let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
             painter.rect_filled(area, size::ROUND, colors().surface.gamma_multiply(left));
-            let text = area.left_center() + vec2(34.0, 0.0);
             painter.text(
-                text,
+                area.left_center() + vec2(39.0, 0.0),
                 egui::Align2::LEFT_CENTER,
                 shorten(&tab.label, 40),
                 egui::FontId::proportional(13.0),
@@ -240,7 +288,7 @@ impl View<'_> {
             );
         }
         leaving.retain(|tab| {
-            motion::place(ctx, tab.id.with("leaving")).is_some_and(|width| width > 0.0)
+            motion::place(ctx, tab.id.with("leaving")).is_some_and(|size| size > 0.0)
         });
         ctx.data_mut(|d| {
             d.insert_temp(gone, leaving);
@@ -311,60 +359,22 @@ impl View<'_> {
             inside.min.x + 8.0
         };
         let mark =
-            egui::Rect::from_center_size(egui::pos2(middle, inside.center().y), vec2(16.0, 16.0));
+            egui::Rect::from_center_size(egui::pos2(middle, inside.center().y), vec2(17.0, 17.0));
         let color = c.quiet.lerp_to_gamma(c.text, front.max(over));
-        let centered = Layout::centered_and_justified(Direction::TopDown);
-        let loading = tab.page().is_none() && self.engine.is_loading(&tab.view);
-        if loading && motion::is_on(ui.ctx()) {
-            let spinner = egui::Spinner::new().color(c.accent);
-            spinner.paint_at(ui, mark.shrink(1.0));
-        } else if let Some(picture) = tab.icon.as_ref().filter(|_| tab.page().is_none()) {
-            let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-            ui.painter()
-                .image(picture.id(), mark, whole, Color32::WHITE);
-        } else {
-            let sign = tab.page().map_or(icon::GLOBE, Page::icon);
-            let sign = theme::icon(sign, size::ICON_SMALL).color(color);
-            write_in(ui, mark, centered, sign);
-        }
+        self.tab_sign(ui, index, mark, color);
         let mut closed = button.middle_clicked();
         // A pinned tab is closed with the keys or its menu, so not by mistake.
         if !pinned {
-            inside.min.x += 24.0;
+            inside.min.x += 25.0;
             let text = RichText::new(shorten(&label, 80)).size(13.0).color(color);
             write_in(ui, inside, Layout::left_to_right(Align::Center), text);
-            let end = egui::pos2(area.max.x - 16.0, area.center().y);
-            let close = ui.interact(
-                egui::Rect::from_center_size(end, vec2(20.0, 20.0)),
-                id.with("close"),
-                Sense::click(),
-            );
-            name_it(
-                &close,
-                WidgetType::Button,
-                true,
-                &format!("Close tab {label}"),
-            );
-            let on_it = close.hovered() || close.has_focus();
-            let on_it = motion::state(ui.ctx(), close.id, on_it);
-            let fill = c.overlay.gamma_multiply(on_it);
-            ui.painter().rect_filled(close.rect, 4.0, fill);
+            let end = egui::pos2(area.max.x - 17.0, area.center().y);
             let seen = 0.45 + 0.55 * front.max(over);
-            let cross = theme::icon(icon::CLOSE, 9.0).color(color.gamma_multiply(seen));
-            write_in(ui, close.rect, centered, cross);
-            closed |= close
-                .on_hover_text(self.named("Close tab", Action::CloseTab))
-                .clicked();
+            closed |= self.tab_cross(ui, id, end, &label, color, seen);
         }
-        // Only when it comes to the front, so that the user can still scroll away from it.
         if active {
-            let shown = Id::new("tab in front");
-            let before: Option<Id> = ui.data(|d| d.get_temp(shown));
-            // After a start there is no movement, but the tab may be far to the right.
-            if front < 1.0 || !settled || before != Some(id) {
-                button.scroll_to_me(None);
-                ui.data_mut(|d| d.insert_temp(shown, id));
-            }
+            let place = motion::place(ui.ctx(), id.with("x"));
+            keep_in_sight(&button, place, front < 1.0 || !settled);
         }
         if button.drag_started()
             && let Some(at) = ui.input(|i| i.pointer.press_origin())
@@ -383,12 +393,17 @@ impl View<'_> {
         }
     }
 
-    fn tab_menu(&mut self, ui: &mut Ui, index: usize) {
+    pub fn tab_menu(&mut self, ui: &mut Ui, index: usize) {
         ui.set_width(270.0);
         let tab = &self.tabs[index];
         let (pinned, bare) = (tab.pinned, tab.page().is_some());
         let site = tab.address().is_some();
         let count = self.tabs.len();
+        let rest = if self.tabs_above(ui.ctx()) {
+            "Close tabs to the right"
+        } else {
+            "Close tabs below"
+        };
         let keys = |action| keys_for(action, &self.settings.shortcuts);
         let mut offer = |ui: &mut Ui, on, text, keys, does: Do| {
             if menu_row(ui, on, text, keys) {
@@ -414,13 +429,13 @@ impl View<'_> {
         offer(ui, count > 1, "Close other tabs", "", others);
         let right = Do::CloseOthers(index, index);
         let more = index + 1 < count;
-        offer(ui, more, "Close tabs to the right", "", right);
+        offer(ui, more, rest, "", right);
         let on = !self.closed.is_empty();
         offer(ui, on, "Reopen closed tab", keys(undo), Do::Run(undo));
     }
 
     /// Every tab in a list, for when there are more than fit beside each other.
-    fn tab_list(&mut self, ui: &mut Ui) {
+    pub fn tab_list(&mut self, ui: &mut Ui) {
         let name = self.named("List all tabs", Action::TabList);
         let button = icon_button(ui, true, icon::DOWN, &name);
         let id = Id::new(TAB_LIST);

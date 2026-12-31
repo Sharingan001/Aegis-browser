@@ -66,6 +66,8 @@ pub(super) struct View<'a> {
     pub downloads_dir: &'a Path,
     /// Closed tabs of this session, the newest last.
     pub closed: &'a [LastTab],
+    /// Small pictures of the last sites, by their names. They are only in memory.
+    pub shots: &'a [(String, egui::TextureId)],
     pub actions: &'a mut Vec<Do>,
 }
 
@@ -79,27 +81,75 @@ pub(super) const CELL_COLORS: [(&str, Color32); 6] = [
     ("Brown", Color32::from_rgb(0x7a, 0x52, 0x2a)),
 ];
 
-/// The place of the page in `room`, in whole pixels, so that its text stays sharp. `left` is its
-/// distance from what stands beside it.
-fn card(mut room: egui::Rect, left: f32, maximized: bool, scale: f32) -> egui::Rect {
+/// The color of a window with other rules or cookies than the ordinary one.
+pub(crate) fn own_color(cell: &Cell, settings: &Settings) -> Option<Color32> {
+    let (red, green, blue) = match (&cell.kind, cell.preset.name) {
+        (Kind::Named(_), _) => {
+            return Some(CELL_COLORS[settings.cell_color % CELL_COLORS.len()].1);
+        }
+        (Kind::Disposable(_), _) => (0xa8, 0x4b, 0x1f),
+        (_, "standard") => return None,
+        (_, "banking") => (0x2b, 0x73, 0x4e),
+        (_, "guarded") => (0x2f, 0x68, 0x8f),
+        (_, "research_tor") => (0x76, 0x4d, 0x8c),
+        _ => (0x5b, 0x5e, 0x64),
+    };
+    Some(Color32::from_rgb(red, green, blue))
+}
+
+/// Narrower windows have their tabs above the page, because the address needs the room.
+pub(super) const ROOM: f32 = 760.0;
+
+/// Where the parts of the window are, for what is drawn above them.
+#[derive(Clone, Copy)]
+pub(super) struct Places {
+    /// The toolbar and the page.
+    pub card: egui::Rect,
+    /// What the card leaves for the page.
+    page: egui::Rect,
+    /// How wide the page of a site is now. It is wider than what is seen while the column moves.
+    wide: f32,
+    /// The button that tells about the site.
+    pub shield: egui::Rect,
+}
+
+impl Default for Places {
+    fn default() -> Self {
+        let nothing = egui::Rect::NOTHING;
+        Self {
+            card: nothing,
+            page: nothing,
+            wide: 0.0,
+            shield: nothing,
+        }
+    }
+}
+
+/// The same place in whole pixels, so that text and edges stay sharp.
+fn sharp(area: egui::Rect, scale: f32) -> egui::Rect {
+    let whole = |at: egui::Pos2| (at * scale).round() / scale;
+    egui::Rect::from_min_max(whole(area.min), whole(area.max.max(area.min)))
+}
+
+/// The place of the card in `room`. `left` and `top` are its distance from what stands there.
+fn card(mut room: egui::Rect, left: f32, top: f32, maximized: bool, scale: f32) -> egui::Rect {
     room.min.x += left;
     if !maximized {
+        room.min.y += top;
         room.max -= vec2(size::FRAME, size::FRAME);
     }
-    let whole = |at: egui::Pos2| (at * scale).round() / scale;
-    egui::Rect::from_min_max(whole(room.min), whole(room.max.max(room.min)))
+    sharp(room, scale)
 }
 
 impl View<'_> {
+    /// Dark enough for white text on it.
     pub fn accent(&self) -> Color32 {
-        match (&self.cell.kind, self.preset.name) {
-            (Kind::Named(_), _) => CELL_COLORS[self.settings.cell_color % CELL_COLORS.len()].1,
-            (Kind::Disposable(_), _) => Color32::from_rgb(0xa8, 0x4b, 0x1f),
-            (_, "banking") => Color32::from_rgb(0x2b, 0x73, 0x4e),
-            (_, "guarded") => Color32::from_rgb(0x2f, 0x68, 0x8f),
-            (_, "research_tor") => Color32::from_rgb(0x76, 0x4d, 0x8c),
-            _ => Color32::from_rgb(0x5b, 0x5e, 0x64),
-        }
+        own_color(&self.cell, &self.settings).unwrap_or(Color32::from_rgb(0x5b, 0x5e, 0x64))
+    }
+
+    /// Whether the tabs lie above the page, not beside it.
+    pub fn tabs_above(&self, ctx: &egui::Context) -> bool {
+        self.settings.tabs_above || ctx.content_rect().width() < ROOM
     }
 
     pub fn scope(&self) -> Scope {
@@ -131,33 +181,56 @@ impl View<'_> {
         chosen.unwrap_or(self.downloads_dir).to_owned()
     }
 
-    /// Draws everything around the page. Returns where the list of the sidebar goes, which
-    /// [`Self::sidebar`] draws above the page.
+    /// Draws everything around the page. Returns where the column of tabs or the list of the
+    /// sidebar goes, which [`Self::sidebar`] draws above the page.
     pub fn show(&mut self, ui: &mut Ui) -> egui::Rect {
-        let bar = |margin| Frame::NONE.fill(colors().base).inner_margin(margin);
+        let above = self.tabs_above(ui.ctx());
+        let scale = ui.pixels_per_point();
+        let mut side = egui::Rect::NOTHING;
+        let mut place = ui.available_rect_before_wrap();
+        let mut wide = place.width();
         if !self.full {
-            egui::Panel::top("tabs")
-                .frame(bar(Margin::ZERO))
+            ui.painter().rect_filled(place, 0.0, colors().base);
+            if above {
+                egui::Panel::top("tabs")
+                    .frame(Frame::NONE)
+                    .show_separator_line(false)
+                    .exact_size(size::TITLE_BAR)
+                    .show_inside(ui, |ui| self.tabs(ui));
+            }
+            side = self.sidebar_room(ui);
+            let room = ui.available_rect_before_wrap();
+            // What stands beside it keeps its own distance.
+            let alone = room.min.x < ui.ctx().content_rect().min.x + 1.0;
+            let left = if alone { size::FRAME } else { 0.0 };
+            let top = if above { 0.0 } else { size::FRAME };
+            let card = |room| card(room, left, top, self.maximized, scale);
+            place = card(room);
+            let mut most = room;
+            most.min.x -= self.pages.side.room;
+            wide = card(most).width();
+            if self.is_marked() {
+                theme::halo(ui.painter(), place);
+            }
+            let round = self.corners();
+            ui.painter().rect_filled(place, round, colors().page);
+        }
+        let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("card").max_rect(place));
+        ui.set_clip_rect(place);
+        if !self.full {
+            let bar = egui::Panel::top("toolbar")
+                .frame(Frame::NONE)
                 .show_separator_line(false)
-                .exact_size(size::TITLE_BAR)
-                .show_inside(ui, |ui| self.tabs(ui));
-            let toolbar = egui::Panel::top("toolbar")
-                .frame(bar(Margin {
-                    left: 6,
-                    right: 6,
-                    top: 2,
-                    bottom: 7,
-                }))
-                .show_separator_line(false)
-                .show_inside(ui, |ui| self.toolbar(ui));
-            let mut bars = toolbar.response.rect;
+                .exact_size(size::TOOLBAR)
+                .show_inside(ui, |ui| self.toolbar(ui, !above));
+            let mut bars = bar.response.rect;
             if self.settings.bookmarks_bar && self.cell.keeps_data() {
                 let below = egui::Panel::top("bookmarks")
-                    .frame(bar(Margin {
-                        left: 8,
-                        right: 8,
+                    .frame(Frame::NONE.inner_margin(Margin {
+                        left: 10,
+                        right: 10,
                         top: 0,
-                        bottom: 6,
+                        bottom: 8,
                     }))
                     .show_separator_line(false)
                     .show_inside(ui, |ui| self.bookmarks_bar(ui));
@@ -165,48 +238,47 @@ impl View<'_> {
             }
             self.progress(ui, bars);
         }
-        let side = if self.full {
-            egui::Rect::NOTHING
-        } else {
-            self.sidebar_room(ui)
-        };
         if self.dock {
             egui::Panel::bottom("developer tools")
-                .frame(bar(Margin::symmetric(12, 8)))
+                .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 8)))
                 .resizable(true)
                 .default_size(300.0)
                 .size_range(140.0..=(ui.available_height() * 0.8).max(150.0))
                 .show_inside(ui, |ui| self.dock(ui));
         }
+        self.pages.places.card = place;
+        self.pages.places.page = sharp(ui.available_rect_before_wrap(), scale);
+        self.pages.places.wide = wide;
         side
     }
 
-    /// Where the page lies: like a card in the frame that the toolbar and the sidebar form.
-    /// Where the window reaches the edge of the screen, the page does, too, so that its scroll
-    /// bar is found without looking. Returns the part that is seen, and all of a site, which can
-    /// reach out of the window while the sidebar moves.
-    pub fn page_room(&self, ui: &Ui) -> (egui::Rect, egui::Rect) {
-        let room = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(room, 0.0, colors().base);
-        if self.full {
-            return (room, room);
+    /// The corners of the card. Those at the edge of the screen are square, so that the scroll
+    /// bar and the button that closes the window are found without looking.
+    pub fn corners(&self) -> egui::CornerRadius {
+        let round = size::CARD as u8;
+        if self.maximized {
+            egui::CornerRadius {
+                nw: round,
+                sw: round,
+                ..egui::CornerRadius::ZERO
+            }
+        } else {
+            egui::CornerRadius::same(round)
         }
-        let side = &self.pages.side;
-        let mut whole = room;
-        whole.min.x -= side.room;
-        // The icons and the list of the sidebar keep their own distance.
-        let alone = whole.min.x < ui.ctx().content_rect().min.x + 1.0;
-        let left = if alone { size::FRAME } else { 0.0 };
-        let card = |room, left| card(room, left, self.maximized, ui.pixels_per_point());
-        let seen = card(room, left * (1.0 - side.shown));
-        if side.shown == 1.0 {
-            return (seen, seen);
-        }
-        let whole = card(whole, left).size();
-        (seen, egui::Rect::from_min_size(seen.min, whole))
     }
 
-    /// Takes away what reaches out of the frame on the right while the sidebar moves.
+    /// Where the page lies: in the card, below the toolbar. Returns the part that is seen, and
+    /// all of a site, which can reach out of the window while what stands beside it moves.
+    pub fn page_room(&self) -> (egui::Rect, egui::Rect) {
+        let Places { page, wide, .. } = self.pages.places;
+        let mut whole = page;
+        if self.pages.side.shown != 1.0 && !self.full {
+            whole.max.x = whole.min.x + wide;
+        }
+        (page, whole)
+    }
+
+    /// Takes away what reaches out of the card on the right while the column moves.
     pub fn trim(&self, ui: &Ui, seen: egui::Rect, whole: egui::Rect) {
         let window = ui.ctx().content_rect();
         if whole.max.x > seen.max.x && seen.max.x < window.max.x {
@@ -216,27 +288,24 @@ impl View<'_> {
         }
     }
 
-    /// The round corners and the edge of the page. In a window with other rules or cookies
-    /// than the ordinary one, the edge has its color.
+    /// The round corners and the edge of the card. In a window with other rules or cookies than
+    /// the ordinary one, its light goes around the whole page.
     pub fn page_edge(&self, ui: &Ui, page: egui::Rect) {
         if self.full {
             return;
         }
-        let round = size::ROUND_LARGE as u8;
-        let round = if self.maximized {
-            egui::CornerRadius {
-                nw: round,
-                ..egui::CornerRadius::ZERO
-            }
-        } else {
-            egui::CornerRadius::same(round)
-        };
+        let c = colors();
+        if !self.on_start_page() {
+            // No page can draw above this line.
+            ui.painter()
+                .hline(page.x_range(), page.top() - 0.5, theme::line(c.edge));
+        }
         let edge = if self.is_marked() {
-            egui::Stroke::new(2.0_f32, self.accent())
+            egui::Stroke::new(1.5_f32, c.page.lerp_to_gamma(c.light, 0.75))
         } else {
-            theme::line(colors().edge)
+            theme::line(c.edge)
         };
-        theme::card(ui.painter(), page, round, edge);
+        theme::card(ui.painter(), self.pages.places.card, self.corners(), edge);
     }
 
     /// What floats above the page: menus, suggestions, the find box and addresses of links.
@@ -299,7 +368,11 @@ impl View<'_> {
             .order(Order::Middle)
             .fixed_pos(page.min)
             .show(ui.ctx(), |ui| {
-                let round = if self.full { 0.0 } else { size::ROUND_LARGE };
+                let mut round = self.corners();
+                (round.nw, round.ne) = (0, 0);
+                if self.full {
+                    round = egui::CornerRadius::ZERO;
+                }
                 ui.painter().rect_filled(page, round, colors().page);
                 ui.set_min_size(page.size());
                 ui.set_max_size(page.size());
@@ -321,14 +394,23 @@ impl View<'_> {
     fn panel_window(&mut self, ui: &mut Ui, page: egui::Rect) {
         let shown = motion::open(ui.ctx(), "panel shown", self.panel.is_some());
         let window = ui.ctx().content_rect();
-        let below = egui::Rect::from_min_max(egui::pos2(window.left(), page.top()), window.max);
-        let shade = Color32::from_black_alpha((110.0 * shown) as u8);
+        let card = self.pages.places.card;
+        let below = egui::Rect::from_min_max(egui::pos2(card.left(), page.top()), card.max);
+        // What tells about the site hangs from its button, and the page stays as it is.
+        let aside = matches!(*self.panel, Some(Panel::Site { .. }));
+        if self.panel.is_some() {
+            self.pages.aside = aside;
+        }
+        let dark = if self.pages.aside { 0.0 } else { 130.0 };
+        let shade = Color32::from_black_alpha((dark * shown) as u8);
+        let mut round = self.corners();
+        (round.nw, round.ne) = (0, 0);
         let Some(panel) = &*self.panel else {
             // It is gone and holds nobody up. Only the light comes back slowly.
             if shown > 0.0 {
                 let above = egui::LayerId::new(Order::Middle, Id::new("light comes back"));
                 let painter = ui.ctx().layer_painter(above);
-                painter.rect_filled(below, 0.0, shade);
+                painter.rect_filled(below, round, shade);
             }
             return;
         };
@@ -339,19 +421,33 @@ impl View<'_> {
             .fixed_pos(below.min)
             .show(ui.ctx(), |ui| {
                 let (area, dim) = ui.allocate_exact_size(below.size(), egui::Sense::CLICK);
-                ui.painter().rect_filled(area, 0.0, shade);
+                ui.painter().rect_filled(area, round, shade);
                 dim
             });
         if dim.inner.clicked() && leaves {
             self.actions.push(Do::Dismiss);
         }
-        let width = (window.width() - 32.0).min(720.0) - 40.0;
         // Its buttons must stay in reach in a small window.
         let highest = below.height() * 0.85 - 28.0;
+        let button = self.pages.places.shield;
+        let right = if button.is_positive() {
+            (button.right() + 90.0).min(card.right() - 8.0)
+        } else {
+            card.right() - 8.0
+        };
+        let (pivot, at, most) = if aside {
+            let top = below.top() + 2.0 - 8.0 * (1.0 - shown);
+            (Align2::RIGHT_TOP, egui::pos2(right, top), 376.0)
+        } else {
+            let top = below.top() - 8.0 * shown;
+            let middle = egui::pos2(card.center().x, top);
+            (Align2::CENTER_TOP, middle, 720.0)
+        };
+        let width = (card.width() - 32.0).min(most) - 40.0;
         Area::new(Id::new("panel"))
             .order(Order::Foreground)
-            .pivot(Align2::CENTER_TOP)
-            .fixed_pos(egui::pos2(window.center().x, below.top() - 8.0 * shown))
+            .pivot(pivot)
+            .fixed_pos(at)
             .constrain_to(window)
             .show(ui.ctx(), |ui| {
                 ui.multiply_opacity(shown.max(0.05));
@@ -388,9 +484,12 @@ impl View<'_> {
             return;
         }
         let (text, does) = self.pages.toast.clone();
-        let top = ui.ctx().content_rect().top() + size::TITLE_BAR + 30.0;
-        // A panel is there already, and dims the page, so nobody takes this for a part of it.
-        let (pivot, y) = if self.panel.is_some() {
+        let top = self.pages.places.card.top() + size::TOOLBAR - 10.0;
+        // A panel is there already, and dims the page, or a list lies on the page and this lies
+        // partly on the list. So nobody takes it for a part of the page.
+        let window = ui.ctx().content_rect().width();
+        let covers = window < ROOM && self.open_list().is_some() && !self.full;
+        let (pivot, y) = if self.panel.is_some() || covers {
             (Align2::CENTER_BOTTOM, page.bottom() - 16.0)
         } else {
             let y = if self.full { page.top() + 16.0 } else { top };
@@ -433,12 +532,14 @@ impl View<'_> {
 
     fn find_box(&mut self, ui: &mut Ui, page: egui::Rect) {
         let shown = motion::open(ui.ctx(), "find shown", self.find.is_some());
+        // A message comes first, and the field stays in reach below it.
+        let lower = motion::open(ui.ctx(), "find below a message", self.notice.is_some());
         let Some(find) = &mut *self.find else { return };
         let mut close = false;
         Area::new(Id::new("find"))
             .order(Order::Foreground)
             .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(page.right_top() + vec2(-16.0, 16.0 * shown - 8.0))
+            .fixed_pos(page.right_top() + vec2(-16.0, 16.0 * shown - 8.0 + 34.0 * lower))
             .constrain_to(ui.ctx().content_rect())
             .show(ui.ctx(), |ui| {
                 ui.multiply_opacity(shown.max(0.05));
@@ -787,25 +888,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_page_reaches_the_edge_only_in_a_maximized_window() {
-        let room = egui::Rect::from_min_max(egui::pos2(44.0, 85.3), egui::pos2(1000.0, 700.0));
+    fn the_card_reaches_the_edge_only_in_a_maximized_window() {
+        let room = egui::Rect::from_min_max(egui::pos2(244.0, 0.3), egui::pos2(1000.0, 700.0));
         for scale in [1.0, 1.25, 1.5, 2.0] {
-            let page = card(room, 0.0, true, scale);
-            assert_eq!((page.min.x, page.max), (44.0, room.max), "{scale}");
-            let page = card(room, 0.0, false, scale);
-            let gap = room.max - page.max;
-            for gap in [gap.x, gap.y] {
+            let place = card(room, 0.0, size::FRAME, true, scale);
+            assert_eq!((place.min.x, place.max), (244.0, room.max), "{scale}");
+            assert!(place.min.y < 0.51, "{scale}: its buttons are at the edge");
+            let place = card(room, 0.0, size::FRAME, false, scale);
+            let gap = room.max - place.max;
+            for gap in [gap.x, gap.y, place.min.y - room.min.y] {
                 assert!((gap - size::FRAME).abs() < 0.51 / scale, "{scale}: {gap}");
             }
-            for edge in [page.min.x, page.min.y, page.max.x, page.max.y] {
+            for edge in [place.min.x, place.min.y, place.max.x, place.max.y] {
                 let pixel = edge * scale;
                 assert!((pixel - pixel.round()).abs() < 0.01, "{scale}: {edge}");
             }
-            let aside = card(room, size::FRAME, true, scale);
+            let aside = card(room, size::FRAME, 0.0, true, scale);
             assert!(aside.min.x > room.min.x, "{scale}");
         }
         // A window can be smaller than its frame.
         let none = egui::Rect::from_min_size(egui::pos2(0.0, 80.0), vec2(4.0, 2.0));
-        assert!(!card(none, size::FRAME, false, 1.0).is_negative());
+        assert!(!card(none, size::FRAME, size::FRAME, false, 1.0).is_negative());
     }
 }

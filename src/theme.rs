@@ -2,15 +2,17 @@
 //! `window/motion.rs`. The dark colors are those of `branding/palette.json`; all others and
 //! the accent are checked for contrast.
 //!
-//! The window is one calm frame in warm grays, and the page lies in it as a card. Depth comes
-//! from brightness and thin edges. The only color is the blue of the shield, for what is chosen
-//! or can be done. What floats above the page is glass ([`glass`], `window/glass.rs`).
+//! Everything is black, and there is one light: the core of the mark ([`Colors::light`]). Its color
+//! says what kind of window this is. It marks the tab in front, runs below the toolbar while a
+//! page loads, and falls on the field of the start page ([`glow`], [`lit_edge`]). Depth comes from
+//! brightness and thin edges. What floats above the page is glass ([`glass`], `window/glass.rs`).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::ecolor::Hsva;
+use egui::epaint::text::VariationCoords;
 use egui::{
     Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Mesh, Painter,
     Rect, RichText, Stroke, StrokeKind, TextStyle, Vec2, vec2,
@@ -35,8 +37,12 @@ pub struct Colors {
     pub text: Color32,
     pub quiet: Color32,
     pub accent: Color32,
-    /// Fills the one button that Aegis recommends. White text stays readable on it.
+    /// The light of this window. In the ordinary one it is the accent.
+    pub light: Color32,
+    /// Fills the one button that Aegis recommends, and switches that are on.
     pub primary: Color32,
+    /// Text and marks on it.
+    pub on_primary: Color32,
     /// Checkboxes and scroll bars, which have to stand out without text.
     pub solid: Color32,
     pub warning: Color32,
@@ -48,33 +54,37 @@ const fn rgb(hex: u32) -> Color32 {
 }
 
 const DARK: Colors = Colors {
-    base: rgb(0x1b1a18),
-    page: rgb(0x22211e),
-    surface: rgb(0x272623),
-    raised: rgb(0x32302d),
-    overlay: rgb(0x46433e),
-    edge: rgb(0x383632),
-    text: rgb(0xf5f3ef),
-    quiet: rgb(0xb5b1a8),
-    accent: rgb(0x86bcd6),
-    primary: rgb(0x2f6d8c),
-    solid: rgb(0x736f67),
+    base: rgb(0x050506),
+    page: rgb(0x0c0c0e),
+    surface: rgb(0x141417),
+    raised: rgb(0x1b1b1e),
+    overlay: rgb(0x2b2b30),
+    edge: rgb(0x202024),
+    text: rgb(0xf4f4f6),
+    quiet: rgb(0xa3a3ac),
+    accent: rgb(0xbee2f6),
+    light: rgb(0xbee2f6),
+    primary: rgb(0xf4f4f6),
+    on_primary: rgb(0x050506),
+    solid: rgb(0x6c6c76),
     warning: rgb(0xe0b252),
     error: rgb(0xea8a80),
 };
 
 const LIGHT: Colors = Colors {
-    base: rgb(0xecebe7),
-    page: rgb(0xf8f7f5),
-    surface: rgb(0xfefefd),
+    base: rgb(0xe9e9ec),
+    page: rgb(0xf7f7f8),
+    surface: rgb(0xfefefe),
     raised: rgb(0xffffff),
-    overlay: rgb(0xdddbd5),
-    edge: rgb(0xdfddd7),
-    text: rgb(0x1f1e1b),
-    quiet: rgb(0x5b5850),
+    overlay: rgb(0xdbdbe0),
+    edge: rgb(0xdedee3),
+    text: rgb(0x17171a),
+    quiet: rgb(0x55555e),
     accent: rgb(0x24627f),
-    primary: rgb(0x24627f),
-    solid: rgb(0x898580),
+    light: rgb(0x24627f),
+    primary: rgb(0x17171a),
+    on_primary: rgb(0xffffff),
+    solid: rgb(0x82828b),
     warning: rgb(0x85500b),
     error: rgb(0xaa2e25),
 };
@@ -88,22 +98,27 @@ const CORE: ((f32, f32), f32) = ((80.0, 123.0), 21.0);
 /// Sizes that several parts of the window share.
 pub mod size {
     /// Corners of buttons, fields and rows.
-    pub const ROUND: f32 = 8.0;
-    /// Corners of groups and menus, and of the page in its frame.
-    pub const ROUND_LARGE: f32 = 12.0;
+    pub const ROUND: f32 = 9.0;
+    /// Corners of groups, menus and the large field.
+    pub const ROUND_LARGE: f32 = 14.0;
+    /// Corners of the card that holds the toolbar and the page.
+    pub const CARD: f32 = 12.0;
     /// Corners of the address field.
-    pub const FIELD: f32 = 10.0;
-    /// The frame beside and below the page.
-    pub const FRAME: f32 = 6.0;
-    pub const TITLE_BAR: f32 = 42.0;
-    /// The icons beside the page, and the part that opens next to them.
+    pub const FIELD: f32 = 9.0;
+    /// The frame around the card.
+    pub const FRAME: f32 = 8.0;
+    /// The row of tabs above the card.
+    pub const TITLE_BAR: f32 = 46.0;
+    pub const TOOLBAR: f32 = 48.0;
+    /// The column of tabs beside the card, with names and without.
+    pub const COLUMN: f32 = 244.0;
+    pub const COLUMN_SMALL: f32 = 60.0;
+    /// With tabs above: the icons beside the card, and the list that opens next to them.
     pub const RAIL: f32 = 44.0;
     pub const SIDEBAR: f32 = 288.0;
     /// Icons in buttons, and beside a line of text.
     pub const ICON: f32 = 15.0;
     pub const ICON_SMALL: f32 = 12.0;
-    /// The signs of the kinds of windows.
-    pub const SIGN: f32 = 20.0;
     /// The widest that a page of text and settings gets.
     pub const PAGE: f32 = 780.0;
 }
@@ -116,7 +131,11 @@ type Shades = [u32; 7];
 fn shades(palette: Palette) -> Option<(Shades, Shades)> {
     #[rustfmt::skip]
     let shades = match palette {
-        Palette::Ash => return None,
+        Palette::Black => return None,
+        Palette::Ash => (
+            [0x1b1a18, 0x272623, 0x32302d, 0x46433e, 0xf5f3ef, 0xb5b1a8, 0x736f67],
+            [0xecebe7, 0xfefefd, 0xffffff, 0xdddbd5, 0x1f1e1b, 0x5b5850, 0x898580],
+        ),
         Palette::Graphite => (
             [0x121314, 0x1a1b1d, 0x242528, 0x35373b, 0xececed, 0xa3a5aa, 0x676a6f],
             [0xe9e9ea, 0xf5f5f6, 0xffffff, 0xd9dadc, 0x1b1c1e, 0x54565b, 0x82858b],
@@ -199,6 +218,8 @@ pub fn chosen(palette: Palette, dark: bool, accent: [u8; 3]) -> Colors {
             text,
             quiet,
             solid,
+            primary: rgb(if dark { 0x2f6d8c } else { 0x24627f }),
+            on_primary: Color32::WHITE,
             ..usual
         };
     }
@@ -208,11 +229,99 @@ pub fn chosen(palette: Palette, dark: bool, accent: [u8; 3]) -> Colors {
     let [r, g, b] = accent;
     let accent = Color32::from_rgb(r, g, b);
     let behind = [usual.base, usual.surface, usual.raised];
+    let light = readable(accent, &behind, !dark);
     Colors {
-        accent: readable(accent, &behind, !dark),
-        primary: readable(accent, &[Color32::WHITE], true),
+        accent: light,
+        light,
+        // Black has one light, so its buttons keep the color of the text.
+        primary: if palette == Palette::Black {
+            usual.primary
+        } else {
+            readable(accent, &[Color32::WHITE], true)
+        },
         ..usual
     }
+}
+
+/// The light of a window that has a color of its own, about as bright as that of the others.
+fn lit(color: Color32, c: Colors) -> Color32 {
+    let mut shade = Hsva::from(color);
+    shade.v = 0.82;
+    shade.s *= 0.95;
+    let behind = [c.base, c.page, c.surface, c.raised];
+    readable(shade.into(), &behind, !is_dark(c))
+}
+
+/// The light of a window with this color, or of the ordinary one.
+pub fn light_of(own: Option<Color32>) -> Color32 {
+    let c = colors();
+    own.map_or(c.accent, |own| lit(own, c))
+}
+
+/// Light that falls on a surface: brightest in the middle of `area`, and nothing at its edge.
+pub fn glow(painter: &Painter, area: Rect, color: Color32, strength: f32) {
+    const AROUND: u32 = 48;
+    const RINGS: u32 = 10;
+    // On a light window it would look like dirt.
+    let strength = strength * if is_dark(colors()) { 1.0 } else { 0.4 };
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(area.center(), color.gamma_multiply(strength));
+    for ring in 1..=RINGS {
+        let far = ring as f32 / RINGS as f32;
+        let fades = (1.0 - far * far).powi(3);
+        for step in 0..AROUND {
+            let turn = std::f32::consts::TAU * step as f32 / AROUND as f32;
+            let at = area.center() + vec2(turn.cos(), turn.sin()) * area.size() * far / 2.0;
+            mesh.colored_vertex(at, color.gamma_multiply(strength * fades));
+            let (here, next) = (step + 1, (step + 1) % AROUND + 1);
+            let outer = (ring - 1) * AROUND;
+            if ring == 1 {
+                mesh.add_triangle(0, here, next);
+            } else {
+                let inner = outer - AROUND;
+                mesh.add_triangle(inner + here, outer + here, outer + next);
+                mesh.add_triangle(inner + here, outer + next, inner + next);
+            }
+        }
+    }
+    painter.add(mesh);
+}
+
+/// A small light, as the sign of a kind of window.
+pub fn lamp(painter: &Painter, middle: egui::Pos2, color: Color32) {
+    let around = Rect::from_center_size(middle, vec2(26.0, 26.0));
+    glow(painter, around, color, 0.5);
+    painter.circle_filled(middle, 3.75, color);
+}
+
+/// A line of light that fades out at both ends.
+pub fn lit_edge(painter: &Painter, area: Rect, strength: f32) {
+    let light = colors().light.gamma_multiply(strength);
+    let mut mesh = Mesh::default();
+    for (step, color) in [Color32::TRANSPARENT, light, Color32::TRANSPARENT]
+        .into_iter()
+        .enumerate()
+    {
+        let x = egui::lerp(area.x_range(), step as f32 / 2.0);
+        mesh.colored_vertex(egui::pos2(x, area.min.y), color);
+        mesh.colored_vertex(egui::pos2(x, area.max.y), color);
+    }
+    for first in [0, 2] {
+        mesh.add_triangle(first, first + 1, first + 2);
+        mesh.add_triangle(first + 1, first + 2, first + 3);
+    }
+    painter.add(mesh);
+}
+
+/// The light around a window that has a color of its own, on the frame outside of the card.
+pub fn halo(painter: &Painter, area: Rect) {
+    let shadow = egui::Shadow {
+        offset: [0, 0],
+        blur: 34,
+        spread: 0,
+        color: colors().light.gamma_multiply(0.16),
+    };
+    painter.add(shadow.as_shape(area, size::CARD));
 }
 
 fn is_dark(c: Colors) -> bool {
@@ -248,7 +357,7 @@ pub fn shadow() -> egui::Shadow {
         offset: [0, 8],
         blur: 28,
         spread: 0,
-        color: Color32::from_black_alpha(if is_dark(colors()) { 110 } else { 34 }),
+        color: Color32::from_black_alpha(if is_dark(colors()) { 150 } else { 34 }),
     }
 }
 
@@ -317,7 +426,6 @@ pub mod icon {
     pub const HOME: char = '\u{e80f}';
     pub const LOCK: char = '\u{e72e}';
     pub const UNLOCKED: char = '\u{e785}';
-    pub const COPY: char = '\u{e8c8}';
     pub const CHECK: char = '\u{e73e}';
     pub const COMPUTER: char = '\u{e7f8}';
     pub const SIDEBAR: char = '\u{e90d}';
@@ -328,7 +436,6 @@ pub mod icon {
     pub const TOOLS: char = '\u{ec7a}';
     pub const CHEVRON: char = '\u{e76c}';
     pub const PERMISSIONS: char = '\u{e8d7}';
-    pub const BLOCKED: char = '\u{e733}';
 }
 
 /// An edge one point wide.
@@ -336,8 +443,7 @@ pub fn line(color: Color32) -> Stroke {
     Stroke::new(1.0_f32, color)
 }
 
-/// The font of the greeting and of the titles of Aegis's own pages, with serifs. Names of sites
-/// never use it: letters in them have to be easy to tell apart.
+/// The font of the greeting and of the titles of Aegis's own pages, drawn for large letters.
 pub fn headline(size: f32) -> FontId {
     FontId::new(size, family("headline"))
 }
@@ -372,22 +478,43 @@ pub fn fonts_here() -> Vec<&'static str> {
     known.map(|(name, ..)| *name).collect()
 }
 
+/// The font of Windows 11. One file has every weight, and letters for small and large text.
+const VARIABLE: &str = "SegUIVar.ttf";
+
 fn fonts(name: &str) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let folder = font_folder();
     let ordinary = fonts.families[&FontFamily::Proportional].clone();
     let known = FONTS.iter().find(|(known, ..)| *known == name);
     let (_, plain, bold) = known.unwrap_or(&FONTS[0]);
-    // The first file that exists is used. Without any, the built-in font takes over.
-    for (family, files) in [
-        (FontFamily::Proportional, &[*plain, "segoeui.ttf"][..]),
-        (family("strong"), &[*bold, "seguisb.ttf", "segoeui.ttf"]),
+    // The first file that exists is used. Without any, the built-in font takes over. The numbers
+    // are the weight and the size that the letters are drawn for.
+    for (family, files, weight, large) in [
+        (
+            FontFamily::Proportional,
+            &[*plain, "segoeui.ttf"][..],
+            400.0,
+            10.5,
+        ),
+        (
+            family("strong"),
+            &[*bold, "seguisb.ttf", "segoeui.ttf"],
+            600.0,
+            10.5,
+        ),
         (
             family("headline"),
-            &["constan.ttf", "georgia.ttf", "seguisb.ttf"],
+            &[*bold, "seguisb.ttf", "segoeui.ttf"],
+            600.0,
+            36.0,
         ),
-        (FontFamily::Monospace, &["consola.ttf"]),
-        (family("icons"), &["SegoeIcons.ttf", "segmdl2.ttf"]),
+        (FontFamily::Monospace, &["consola.ttf"], 400.0, 10.5),
+        (
+            family("icons"),
+            &["SegoeIcons.ttf", "segmdl2.ttf"],
+            400.0,
+            10.5,
+        ),
     ] {
         let mut names = ordinary.clone();
         let found = files.iter().find_map(|file| {
@@ -396,14 +523,18 @@ fn fonts(name: &str) -> FontDefinitions {
         });
         if let Some((file, data)) = found {
             let mut data = FontData::from_owned(data);
-            if file.starts_with("Segoe") || file == "segmdl2.ttf" {
+            if file.starts_with("SegoeIcons") || file == "segmdl2.ttf" {
                 // Letters lie a little lower in their line than icons do.
                 data.tweak.y_offset_factor = 0.06;
             } else if family == FontFamily::Monospace {
                 data.tweak.y_offset_factor = 0.14;
+            } else if file == VARIABLE {
+                data.tweak.coords = VariationCoords::new([("wght", weight), ("opsz", large)]);
             }
-            fonts.font_data.insert(file.into(), Arc::new(data));
-            names.insert(0, file.into());
+            // The same file can be there with another weight.
+            let name = format!("{file} {weight} {large}");
+            fonts.font_data.insert(name.clone(), Arc::new(data));
+            names.insert(0, name);
         }
         fonts.families.insert(family, names);
     }
@@ -411,13 +542,24 @@ fn fonts(name: &str) -> FontDefinitions {
 }
 
 /// Puts the user's choices in place, also before the first frame. `moving` is false where
-/// nothing may be animated, and `clear` where what floats is glass.
-pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool, clear: bool) {
+/// nothing may be animated, and `clear` where what floats is glass. `own` is the color of a window
+/// with other rules or cookies than the ordinary one.
+pub fn apply(
+    ctx: &Context,
+    settings: &Settings,
+    dark: bool,
+    moving: bool,
+    clear: bool,
+    own: Option<Color32>,
+) {
     // Reading the files takes a moment, and most changes are about something else.
     if FONT.replace(settings.font.clone()) != settings.font {
         ctx.set_fonts(fonts(&settings.font));
     }
-    let colors = chosen(settings.palette, dark, settings.accent);
+    let mut colors = chosen(settings.palette, dark, settings.accent);
+    if let Some(own) = own {
+        colors.light = lit(own, colors);
+    }
     COLORS.set(colors);
     ctx.set_zoom_factor(settings.text_size as f32 / 100.0);
     let theme = if dark {
@@ -469,7 +611,7 @@ pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool, clear
         visuals.hyperlink_color = colors.accent;
         visuals.warn_fg_color = colors.warning;
         visuals.error_fg_color = colors.error;
-        visuals.selection.bg_fill = colors.primary;
+        visuals.selection.bg_fill = marked(colors);
         visuals.selection.stroke = line(colors.accent);
         let widgets = &mut visuals.widgets;
         for (state, fill, edge) in [
@@ -501,13 +643,18 @@ fn along([a, b, c, d]: [(f32, f32); 4], way: f32) -> (Vec2, Vec2) {
     (point, to.normalized())
 }
 
+/// What lies behind text that is marked.
+fn marked(c: Colors) -> Color32 {
+    c.surface.lerp_to_gamma(c.accent, 0.3)
+}
+
 /// The left and the right plate of the mark, and its core. They are the colors of the text and
 /// the accent, so the mark fits the window in every palette. The light falls from the left.
 fn mark(c: Colors) -> [Color32; 3] {
     if is_dark(c) {
-        [c.text, c.quiet, c.accent]
+        [c.text, c.quiet, c.light]
     } else {
-        [c.quiet, c.text, c.accent]
+        [c.quiet, c.text, c.light]
     }
 }
 
@@ -550,96 +697,45 @@ pub fn logo(painter: &Painter, area: Rect) {
     painter.circle_filled(area.min + vec2(x, y) * scale, radius * scale, core);
 }
 
-/// What stands for a kind of window, as lines on a square of 24 units. The font of the icons has
-/// no set of signs for them: some are crowded at this size, and Windows 10 has only half of them.
-fn sign_lines(preset: &str) -> Vec<Vec<Vec2>> {
-    let round = |x: f32, y: f32, width: f32, height: f32| -> Vec<Vec2> {
-        let turn = |part: u8| f32::from(part) / 32.0 * std::f32::consts::TAU;
-        let at = |part| vec2(x + width * turn(part).cos(), y + height * turn(part).sin());
-        (0..=32).map(at).collect()
-    };
-    let bend = |curve| (0..=10_u8).map(move |part| along(curve, f32::from(part) / 10.0).0);
-    let line = |points: &[(f32, f32)]| points.iter().map(|&(x, y)| vec2(x, y)).collect();
-    // One half and the same half on the other side, back to where it began.
-    let both = |half: Vec<Vec2>| -> Vec<Vec2> {
-        let other = half.iter().rev().map(|at| vec2(24.0 - at.x, at.y));
-        half.iter().copied().chain(other).collect()
-    };
-    match preset {
-        // A shield with a keyhole.
-        "guarded" => {
-            let top = [(12.0, 2.9), (14.4, 4.7), (17.0, 5.6), (19.6, 5.7)];
-            let side = [(19.6, 11.4), (19.6, 16.0), (16.8, 19.3), (12.0, 21.1)];
-            vec![
-                both(bend(top).chain(bend(side)).collect()),
-                round(12.0, 10.6, 1.7, 1.7),
-                line(&[(12.0, 12.3), (12.0, 15.2)]),
-            ]
-        }
-        // A house with columns.
-        "banking" => vec![
-            line(&[(12.0, 3.4), (20.8, 8.8), (3.2, 8.8), (12.0, 3.4)]),
-            line(&[(6.5, 11.6), (6.5, 17.2)]),
-            line(&[(12.0, 11.6), (12.0, 17.2)]),
-            line(&[(17.5, 11.6), (17.5, 17.2)]),
-            line(&[(3.2, 20.2), (20.8, 20.2)]),
-        ],
-        // A flask, as in a laboratory.
-        "research_tor" => {
-            let foot = [(19.0, 18.0), (19.8, 19.6), (18.9, 20.8), (17.2, 20.8)];
-            let neck = line(&[(14.6, 3.2), (14.6, 9.4)]);
-            let half: Vec<Vec2> = neck.into_iter().chain(bend(foot)).collect();
-            vec![
-                both(half),
-                line(&[(8.0, 3.2), (16.0, 3.2)]),
-                line(&[(6.7, 14.8), (17.3, 14.8)]),
-            ]
-        }
-        // A globe.
-        _ => vec![
-            round(12.0, 12.0, 9.0, 9.0),
-            round(12.0, 12.0, 4.1, 9.0),
-            line(&[(3.6, 9.0), (20.4, 9.0)]),
-            line(&[(3.6, 15.0), (20.4, 15.0)]),
-        ],
-    }
-}
-
-/// Draws the sign for windows with this preset. Its lines are as wide as those of the icons.
-pub fn window_sign(painter: &Painter, middle: egui::Pos2, preset: &str, color: Color32) {
-    let scale = size::SIGN / 24.0;
-    let corner = middle - Vec2::splat(size::SIGN / 2.0);
-    for points in sign_lines(preset) {
-        let points = points.into_iter().map(|at| corner + at * scale).collect();
-        painter.line(points, line(color));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn every_window_has_a_sign_of_its_own() {
-        let mut seen: Vec<Vec<Vec<Vec2>>> = Vec::new();
-        for preset in crate::preset::PRESETS
-            .iter()
-            .filter(|p| p.blocked.is_none())
-        {
-            let lines = sign_lines(preset.name);
-            let points: Vec<Vec2> = lines.iter().flatten().copied().collect();
-            let (min, max) = points
-                .iter()
-                .fold((points[0], points[0]), |(min, max), at| {
-                    (min.min(*at), max.max(*at))
-                });
-            // In the middle of the square, all about as large, and the same on both sides.
-            assert!((min.x + max.x - 24.0).abs() < 0.1, "{}", preset.name);
-            assert!((min.y + max.y - 24.0).abs() < 0.5, "{}", preset.name);
-            assert!((16.5..=18.5).contains(&(max.y - min.y)), "{}", preset.name);
-            assert!(!seen.contains(&lines), "{}", preset.name);
-            seen.push(lines);
+    fn every_window_has_a_light_of_its_own() {
+        use crate::cell::Cell;
+        use crate::window::own_color;
+        let settings = Settings::default();
+        for dark in [true, false] {
+            let c = chosen(Palette::Black, dark, ACCENTS[0].1);
+            let mut seen = vec![c.light];
+            for id in [
+                "guarded",
+                "banking",
+                "research_tor",
+                "standard~",
+                "standard+Work",
+            ] {
+                let cell = Cell::parse(id).unwrap();
+                let light = lit(own_color(&cell, &settings).expect(id), c);
+                for back in [c.base, c.page, c.surface, c.raised] {
+                    assert!(contrast(light, back) >= 4.5, "{id}: {light:?} on {back:?}");
+                }
+                for other in &seen {
+                    let far = |a: u8, b: u8| u32::from(a.abs_diff(b));
+                    let far = far(light.r(), other.r())
+                        + far(light.g(), other.g())
+                        + far(light.b(), other.b());
+                    assert!(far >= 48, "{id}: {light:?} and {other:?} look the same");
+                }
+                seen.push(light);
+            }
         }
+        // The ordinary window has none, so nobody takes it for one of the others.
+        assert_eq!(
+            own_color(&Cell::parse("standard").unwrap(), &settings),
+            None
+        );
     }
 
     #[test]
@@ -668,8 +764,8 @@ mod tests {
                         "{palette:?} {dark} {back:?}"
                     );
                 }
-                assert!(contrast(Color32::WHITE, c.primary) >= 4.5, "{accent:?}");
-                for back in [c.overlay, c.solid] {
+                assert!(contrast(c.on_primary, c.primary) >= 4.5, "{accent:?}");
+                for back in [c.overlay, c.solid, marked(c)] {
                     let found = contrast(c.text, back);
                     assert!(found >= 4.5, "{palette:?} {dark} {back:?}: {found}");
                 }
@@ -755,8 +851,17 @@ mod tests {
         let brand = include_str!("../branding/palette.json");
         let c = DARK;
         for c in [
-            c.base, c.page, c.surface, c.raised, c.overlay, c.edge, c.solid, c.text, c.quiet,
-            c.accent, c.primary,
+            c.base,
+            c.page,
+            c.surface,
+            c.raised,
+            c.overlay,
+            c.edge,
+            c.solid,
+            c.text,
+            c.quiet,
+            c.accent,
+            c.on_primary,
         ] {
             let name = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
             assert!(brand.contains(&name), "{name}");

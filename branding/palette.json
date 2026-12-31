@@ -1,40 +1,41 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Aegis Visual Design & Color Palette Tokens",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "theme": {
-    "name": "Aegis Ash",
+    "name": "Aegis Black",
     "background": {
-      "base": "#1B1A18",
-      "page": "#22211E",
-      "surface": "#272623",
-      "raised": "#32302D",
-      "overlay": "#46433E"
+      "base": "#050506",
+      "page": "#0C0C0E",
+      "surface": "#141417",
+      "raised": "#1B1B1E",
+      "overlay": "#2B2B30"
     },
     "border": {
-      "subtle": "#383632",
-      "default": "#46433E",
-      "focus": "#86BCD6"
+      "subtle": "#202024",
+      "default": "#2B2B30",
+      "focus": "#BEE2F6"
     },
     "text": {
-      "primary": "#F5F3EF",
-      "secondary": "#B5B1A8",
-      "muted": "#736F67",
-      "accent": "#86BCD6"
+      "primary": "#F4F4F6",
+      "secondary": "#A3A3AC",
+      "muted": "#6C6C76",
+      "accent": "#BEE2F6"
     },
     "accent": {
-      "primary": "#2F6D8C",
-      "secondary": "#86BCD6"
+      "primary": "#F4F4F6",
+      "onPrimary": "#050506",
+      "light": "#BEE2F6"
     },
     "mark": {
-      "left": "#F5F3EF",
-      "right": "#B5B1A8",
-      "core": "#86BCD6",
-      "leftOnLight": "#5B5850",
-      "rightOnLight": "#1F1E1B",
+      "left": "#F4F4F6",
+      "right": "#A3A3AC",
+      "core": "#BEE2F6",
+      "leftOnLight": "#55555E",
+      "rightOnLight": "#17171A",
       "coreOnLight": "#24627F",
-      "tile": "#32302D",
-      "tileEdge": "#46433E"
+      "tile": "#141417",
+      "tileEdge": "#3A3A41"
     }
   },
   "axes": {

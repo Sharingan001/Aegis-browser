@@ -34,6 +34,7 @@ impl Theme {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Palette {
     #[default]
+    Black,
     Ash,
     #[serde(rename = "aegis")]
     Graphite,
@@ -48,7 +49,8 @@ pub enum Palette {
 }
 
 impl Palette {
-    pub const ALL: [(Self, &'static str); 6] = [
+    pub const ALL: [(Self, &'static str); 7] = [
+        (Self::Black, "Black"),
         (Self::Ash, "Ash"),
         (Self::Graphite, "Graphite"),
         (Self::Carbon, "Carbon"),
@@ -123,8 +125,9 @@ pub const RESOLVERS: [(&str, &str); 3] = [
     ("Quad9, without blocking", "https://9.9.9.10/dns-query"),
 ];
 
-pub const ACCENTS: [(&str, [u8; 3]); 7] = [
-    ("Shield", [0x86, 0xbc, 0xd6]),
+pub const ACCENTS: [(&str, [u8; 3]); 8] = [
+    ("Ice", [0xbe, 0xe2, 0xf6]),
+    ("Shield", SHIELD),
     ("Steel", STEEL),
     ("Sage", [0x8f, 0xbf, 0x9f]),
     ("Sand", [0xd6, 0xb3, 0x74]),
@@ -132,19 +135,26 @@ pub const ACCENTS: [(&str, [u8; 3]); 7] = [
     ("Sky", BEFORE),
     ("Silver", [0xb6, 0xb9, 0xbf]),
 ];
+/// The usual accent before 0.25.0.
+const SHIELD: [u8; 3] = [0x86, 0xbc, 0xd6];
 /// The usual accent before 0.23.0.
 const STEEL: [u8; 3] = [0x8c, 0xb1, 0xd2];
 /// The usual accent before 0.9.0.
 const BEFORE: [u8; 3] = [0x38, 0xbd, 0xf8];
 
 /// Fonts for the window, with their ordinary and their strong file.
-pub const FONTS: [(&str, &str, &str); 5] = [
-    ("Segoe UI", "segoeui.ttf", "seguisb.ttf"),
+pub const FONTS: [(&str, &str, &str); 6] = [
+    // Windows 10 lacks it and shows the next one.
+    ("Segoe UI Variable", "SegUIVar.ttf", "SegUIVar.ttf"),
+    (SEGOE, "segoeui.ttf", "seguisb.ttf"),
     ("Calibri", "calibri.ttf", "calibrib.ttf"),
     ("Verdana", "verdana.ttf", "verdanab.ttf"),
     ("Tahoma", "tahoma.ttf", "tahomabd.ttf"),
     ("Arial", "arial.ttf", "arialbd.ttf"),
 ];
+
+/// The usual font before 0.25.0.
+const SEGOE: &str = "Segoe UI";
 
 /// Parts of the engine that Servo has not finished. Name, title, and what to expect.
 pub const EXPERIMENTS: [(&str, &str, &str); 2] = [
@@ -164,7 +174,7 @@ pub const EXPERIMENTS: [(&str, &str, &str); 2] = [
 #[serde(default)]
 pub struct Settings {
     /// Counts changes of the usual look. Files before 0.9.0 lack it, those before 0.15.0 have 1,
-    /// those before 0.23.0 have 2, and those before 0.24.0 have 3.
+    /// those before 0.23.0 have 2, those before 0.24.0 have 3, and those before 0.25.0 have 4.
     #[serde(default)]
     pub look: u32,
     pub link_cleaner: bool,
@@ -200,6 +210,10 @@ pub struct Settings {
     /// Whether menus and panels let the page shine through.
     pub glass: Motion,
     pub tab_width: TabWidth,
+    /// Tabs lie above the page and not beside it. In small windows they always do.
+    pub tabs_above: bool,
+    /// The column of tabs beside the page shows only icons.
+    pub small_column: bool,
     pub home_button: bool,
     /// Shows the icons of the sidebar also while it is closed.
     pub side_rail: bool,
@@ -269,7 +283,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            look: 4,
+            look: 5,
             link_cleaner: true,
             link_cleaner_keep: KeepMap::new(),
             sweep_after_days: 14,
@@ -282,7 +296,7 @@ impl Default for Settings {
             cell_color: 0,
             check_updates: true,
             renew_lists: false,
-            theme: Theme::default(),
+            theme: Theme::Dark,
             palette: Palette::default(),
             accent: ACCENTS[0].1,
             text_size: 100,
@@ -291,7 +305,9 @@ impl Default for Settings {
             motion: Motion::default(),
             glass: Motion::On,
             tab_width: TabWidth::default(),
-            home_button: true,
+            tabs_above: false,
+            small_column: false,
+            home_button: false,
             side_rail: true,
             sidebar: String::new(),
             page_theme: Theme::default(),
@@ -362,6 +378,22 @@ impl Settings {
             // Bookmarks were usual on the start page, and no checks, so these tell no choice.
             self.start_bookmarks = usual.start_bookmarks;
             self.check_updates = usual.check_updates;
+        }
+        if self.look < 5 {
+            // The window was gray and followed Windows until the user chose.
+            if self.palette == Palette::Ash {
+                self.palette = usual.palette;
+            }
+            if self.accent == SHIELD {
+                self.accent = usual.accent;
+            }
+            if self.theme == Theme::System {
+                self.theme = usual.theme;
+            }
+            if self.font == SEGOE {
+                self.font = usual.font.clone();
+            }
+            self.home_button = usual.home_button;
         }
         self.look = usual.look;
         if FONTS.iter().all(|(name, ..)| *name != self.font) {
@@ -526,9 +558,18 @@ mod tests {
     fn older_files_get_the_new_look_unless_the_user_chose_one() {
         let read = |text: &str| serde_json::from_str::<Settings>(text).unwrap().repaired();
         let old = read(r#"{"accent": [56, 189, 248], "palette": "aegis"}"#);
-        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Ash));
+        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Black));
         let old = read(r#"{"look": 2, "palette": "aegis", "accent": [140, 177, 210]}"#);
-        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Ash));
+        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Black));
+        let old = r#"{"look": 4, "palette": "Ash", "accent": [134, 188, 214], "theme": "system", "font": "Segoe UI"}"#;
+        let old = read(old);
+        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Black));
+        assert_eq!((old.theme, old.font.as_str()), (Theme::Dark, FONTS[0].0));
+        // Chosen again since then, all of it stays.
+        let again = r#"{"look": 5, "palette": "Ash", "accent": [134, 188, 214], "theme": "system", "font": "Segoe UI"}"#;
+        let again = read(again);
+        assert_eq!((again.accent, again.palette), (SHIELD, Palette::Ash));
+        assert_eq!((again.theme, again.font.as_str()), (Theme::System, SEGOE));
         let chosen = read(r#"{"look": 3, "palette": "aegis", "accent": [140, 177, 210]}"#);
         assert_eq!((chosen.accent, chosen.palette), (STEEL, Palette::Graphite));
         assert_eq!(
@@ -548,11 +589,11 @@ mod tests {
         ] {
             assert_eq!(read(file).start_bookmarks, on, "{file}");
         }
-        // Window and pages now follow Windows, unless the user chose something else.
+        // The window is dark and pages follow Windows, unless the user chose something else.
         for (file, window, pages) in [
             (
                 r#"{"look": 1, "theme": "dark", "dark_pages": false}"#,
-                Theme::System,
+                Theme::Dark,
                 Theme::System,
             ),
             (
@@ -574,7 +615,7 @@ mod tests {
         }
         let odd =
             read(r#"{"font": "../x", "experiments": ["mathml", "columns"], "page_text": 900}"#);
-        assert_eq!(odd.font, "Segoe UI");
+        assert_eq!(odd.font, FONTS[0].0);
         assert_eq!(odd.experiments, ["mathml"]);
         assert_eq!(odd.page_text, 32);
     }

@@ -9,7 +9,7 @@ use url::Url;
 
 use super::view::{CELL_COLORS, View};
 use super::widgets::{
-    button, button_if, called, colored, option, primary, segments, tick, write_in,
+    button, button_if, called, colored, option, primary, row, segments, tick, toggle, write_in,
 };
 use super::{Clear, Do, Edited, Panel, ago, file_name, shorten};
 use crate::address::{site_of, sites_in};
@@ -26,9 +26,32 @@ use crate::profile::Kept;
 use crate::settings::Settings;
 use crate::shortcuts::keys_of;
 use crate::system::now;
-use crate::theme;
+use crate::theme::{self, icon};
 use crate::update::{self, Update};
 use crate::xray::{Finding, Severity};
+
+/// A switch with its name and what it does. Returns whether the user changed it.
+fn switch(ui: &mut Ui, on: &mut bool, title: &str, about: &str) -> bool {
+    let before = *on;
+    ui.add_space(4.0);
+    let width = ui.available_width() - 52.0;
+    let line = ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(title);
+            let about = RichText::new(about).size(12.5);
+            ui.label(about.color(theme::colors().quiet));
+        });
+    });
+    // In the middle of the text, at the right end.
+    let area = line.response.rect;
+    let at = egui::pos2(area.left() + width + 34.0, area.center().y);
+    let place = egui::Rect::from_center_size(at, vec2(36.0, 20.0));
+    let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt(title).max_rect(place));
+    toggle(ui, true, on, title);
+    *on != before
+}
 
 /// Takes over the settings with one change.
 fn change(settings: &Settings, change: &dyn Fn(&mut Settings)) -> Do {
@@ -169,47 +192,53 @@ impl View<'_> {
         buttons(ui, actions, None, "Close");
     }
 
+    /// What is known about the site, and what is different there. It hangs from the shield in the
+    /// toolbar.
     fn site_panel(&mut self, ui: &mut Ui, url: &Url) {
         let actions = &mut *self.actions;
         let site = site_of(url).unwrap_or_default();
-        ui.heading(site.as_str());
-        ui.label(match url.scheme() {
-                    "https" => {
-                        "The connection is encrypted: others on the network cannot read or change it. This says nothing about who runs the site."
-                    }
-                    _ if crate::address::is_onion(url) => "Tor encrypts the connection to this onion service.",
-                    _ if downloads::may_connect(url, true) => "This page is from this computer.",
-                    _ => {
-                        "The connection is not encrypted: others on the network can read and change what you see and send."
-                    }
-                });
-        ui.add_space(6.0);
+        let quiet = |text: &str| {
+            let text = RichText::new(text).size(13.0);
+            text.color(theme::colors().quiet)
+        };
+        ui.label(RichText::new(site.as_str()).font(theme::strong(16.0)));
+        ui.label(quiet(match url.scheme() {
+            "https" => {
+                "The connection is encrypted: others on the network cannot read or change it. This says nothing about who runs the site."
+            }
+            _ if crate::address::is_onion(url) => {
+                "Tor encrypts the connection to this onion service."
+            }
+            _ if downloads::may_connect(url, true) => "This page is from this computer.",
+            _ => {
+                "The connection is not encrypted: others on the network can read and change what you see and send."
+            }
+        }));
+        ui.add_space(4.0);
         let tab = self.tabs.get(self.active);
         let blocked = tab.map_or_else(Default::default, |t| self.engine.blocked(&t.view));
-        if !blocked.is_empty() {
-            let count: usize = blocked.values().sum();
-            let mut hosts: Vec<_> = blocked.iter().collect();
-            hosts.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
-            let hosts: Vec<_> = hosts.iter().map(|(h, n)| format!("{h} ({n})")).collect();
-            let (first, more) = hosts.split_at(hosts.len().min(8));
-            let more = match more.len() {
-                0 => String::new(),
-                n => format!(" and {n} more"),
-            };
-            ui.label(format!(
-                "Ads and trackers blocked on this page: {count}, from {}{more}.",
-                first.join(", ")
-            ));
-            ui.add_space(6.0);
-        }
+        let count: usize = blocked.values().sum();
+        let mut hosts: Vec<_> = blocked.iter().collect();
+        hosts.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+        let hosts: Vec<_> = hosts.iter().map(|(h, n)| format!("{h} ({n})")).collect();
+        let (first, more) = hosts.split_at(hosts.len().min(6));
+        let from = match (first.len(), more.len()) {
+            (0, _) => String::new(),
+            (_, 0) => format!("From {}.", first.join(", ")),
+            (_, n) => format!("From {} and {n} more.", first.join(", ")),
+        };
         // Only names that the settings accept.
         if sites_in(&site) == Ok(vec![site.clone()]) {
             if self.settings.block_ads {
                 let mut on = !self.settings.ads_allowed.contains(&site);
-                let text = format!(
-                    "Block ads and trackers on {site}. If something is missing on its pages, turn this off and reload the page."
-                );
-                if tick(ui, &mut on, text).changed() {
+                let about = match (on, count) {
+                    (false, _) => "Off on this site. Reload the page to see it without.".to_owned(),
+                    (_, 0) => "None on this page so far.".to_owned(),
+                    (_, n) => format!(
+                        "{n} blocked on this page. If something is missing, turn this off and reload."
+                    ),
+                };
+                if switch(ui, &mut on, "Block ads and trackers", &about) {
                     actions.push(change(&self.settings, &|s| {
                         s.ads_allowed.retain(|s| *s != site);
                         if !on {
@@ -217,15 +246,15 @@ impl View<'_> {
                         }
                     }));
                 }
+                if !from.is_empty() {
+                    ui.label(quiet(&from).size(12.0));
+                }
             } else {
-                ui.label("The ad blocker is off in the settings.");
+                ui.label(quiet("The ad blocker is off in the settings."));
             }
-            let list = &self.settings.cross_site_cookies;
-            let mut on = list.contains(&site);
-            let text = format!(
-                "Let other sites inside pages of {site} use cookies. Try this if a sign-in or payment field does not work, and reload the page."
-            );
-            if tick(ui, &mut on, text).changed() {
+            let mut on = self.settings.cross_site_cookies.contains(&site);
+            let about = "Inside pages of this site. Try it if a sign-in or payment field does not work, and reload.";
+            if switch(ui, &mut on, "Cookies of other sites", about) {
                 actions.push(change(&self.settings, &|s| {
                     s.cross_site_cookies.retain(|s| *s != site);
                     if on {
@@ -233,28 +262,36 @@ impl View<'_> {
                     }
                 }));
             }
+            // Aegis asks when a site wants it for the first time.
             if self.settings.near_allowed.contains(&site) {
-                let text =
-                    format!("Let {site} reach this computer and other devices on your network.");
-                if tick(ui, &mut true, text).changed() {
+                let about =
+                    "You let this site reach this computer and other devices on your network.";
+                if switch(ui, &mut true, "Reach your network", about) {
                     let without = |s: &mut Settings| s.near_allowed.retain(|s| *s != site);
                     actions.push(change(&self.settings, &without));
                 }
             }
         }
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            let clear = button(ui, "Clear cookies and storage");
-            let clear = clear.on_hover_text("You will be signed out of this site.");
-            if clear.clicked() {
-                actions.push(Do::Sweep(vec![site.clone()]));
-            }
-            if button(ui, "Warning signs").clicked() {
-                actions.push(Do::Dismiss);
-                actions.push(Do::Run(Action::Trust));
-            }
-        });
-        buttons(ui, actions, None, "Close");
+        ui.add_space(4.0);
+        ui.separator();
+        ui.spacing_mut().item_spacing.y = 1.0;
+        let space = vec2(ui.available_width(), 34.0);
+        let clear = row(
+            ui,
+            false,
+            Some(icon::DELETE),
+            "Clear cookies and storage",
+            "",
+            space,
+        );
+        let clear = clear.on_hover_text("You will be signed out of this site.");
+        if clear.clicked() {
+            actions.push(Do::Sweep(vec![site.clone()]));
+        }
+        if row(ui, false, Some(icon::WARNING), "Warning signs", "", space).clicked() {
+            actions.push(Do::Dismiss);
+            actions.push(Do::Run(Action::Trust));
+        }
     }
 
     fn about_panel(&mut self, ui: &mut Ui) {

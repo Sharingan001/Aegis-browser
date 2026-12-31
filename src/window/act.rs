@@ -231,6 +231,13 @@ impl Browser {
                 self.pages.cells = None;
                 self.change_settings(|s| s.sidebar = part);
             }
+            Do::Fold(small) => self.change_settings(|s| {
+                s.small_column = small;
+                // An open list needs the whole width.
+                if small {
+                    s.sidebar.clear();
+                }
+            }),
             Do::Section(section) => {
                 self.open_page(Page::Settings);
                 self.pages.section = section;
@@ -1124,6 +1131,12 @@ impl Browser {
                 self.page_has_keys = false;
                 self.pages.focus_tabs = true;
                 Popup::open_id(&self.egui.egui_ctx, egui::Id::new(TAB_LIST));
+            }
+            (Action::Sidebar, _) if !self.tabs_above() => {
+                let wide = self
+                    .engine()
+                    .with_profile(|p| !p.settings.small_column || !p.settings.sidebar.is_empty());
+                self.act(Do::Fold(wide));
             }
             (Action::Sidebar, _) => {
                 let open = self.engine().with_profile(|p| p.settings.sidebar.clone());

@@ -90,12 +90,13 @@ closes, except files you download.
 
 - **History, bookmarks and a reading list** with search, folders, and import and export of bookmarks from other browsers.
 - **Downloads** with progress, cancel, retry and filter. Nothing is requested before you agree.
-- **A sidebar** for all of these, closed tabs and Cells. It can be hidden.
-- **A start page** with your own shortcuts, picture and clock. It loads nothing from the internet.
+- **A column beside the page** with your tabs, and for all of these lists. It can be as narrow as its icons, or the tabs can lie above the page.
+- **One light** in a black window. Its color says what kind of window you are in, and it goes around the page in Guarded, Banking and Research.
+- **A start page** with the last two sites as small pictures, your own shortcuts, picture and clock. It loads nothing from the internet, and the pictures of sites are never saved.
 - **Tabs** that move with the pointer, reopen, duplicate, and come back at the next start if you want.
   Pinned tabs always come back. The address bar finds tabs that are already open.
 - **Default browser:** links in other programs open in Standard, if you choose Aegis in Windows.
-- **Settings** in 16 groups with search: six color themes, each dark and light, accent color, font, text size,
+- **Settings** in 16 groups with search: seven color themes, each dark and light, accent color, font, text size,
   density, animations, search engine, DNS server, cache, start page and shortcuts.
 - **Find in page, zoom for each site, pictures of a page, right-click menus, site icons and address suggestions.** Suggestions come from
   your own history and bookmarks.

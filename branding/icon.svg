@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="512" height="512">
 <title>Aegis</title>
-<rect x="1.5" y="1.5" width="157" height="157" rx="34.5" fill="#32302D" stroke="#46433E" stroke-width="3"/>
+<rect x="1.5" y="1.5" width="157" height="157" rx="34.5" fill="#141417" stroke="#3A3A41" stroke-width="3"/>
 <g transform="translate(80 80) scale(0.72) translate(-80 -79)">
-<path stroke="#B5B1A8" d="M80 14V68"/>
-<path fill="#F5F3EF" d="M80 12C45 44 15 88 13 144H48C50 114 60 86 80 69Z"/>
-<path fill="#B5B1A8" d="M80 12C115 44 145 88 147 144H112C110 114 100 86 80 69Z"/>
-<circle cx="80" cy="123" r="21" fill="#86BCD6"/>
+<path stroke="#A3A3AC" d="M80 14V68"/>
+<path fill="#F4F4F6" d="M80 12C45 44 15 88 13 144H48C50 114 60 86 80 69Z"/>
+<path fill="#A3A3AC" d="M80 12C115 44 145 88 147 144H112C110 114 100 86 80 69Z"/>
+<circle cx="80" cy="123" r="21" fill="#BEE2F6"/>
 </g>
 </svg>

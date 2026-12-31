@@ -50,6 +50,7 @@ use crate::xray::Finding;
 mod act;
 mod bar;
 mod beat;
+mod column;
 mod controls;
 mod dock;
 mod glass;
@@ -58,6 +59,7 @@ mod motion;
 mod pages;
 mod panels;
 mod prefs;
+mod shots;
 mod side;
 mod start;
 mod tabs;
@@ -69,7 +71,9 @@ use act::{blank, start};
 use bar::Field;
 pub use controls::{Report, check_controls};
 use pages::{Pages, Typed};
+use shots::Shots;
 use view::View;
+pub(crate) use view::own_color;
 
 const MAX_TABS: usize = 50;
 /// Closed tabs that can be opened again, and notices that can be read again.
@@ -142,7 +146,7 @@ impl Page {
 
     fn icon(self) -> char {
         match self {
-            Self::Start => icon::GLOBE,
+            Self::Start => icon::ADD,
             Self::Settings => icon::SETTINGS,
             Self::History => icon::HISTORY,
             Self::Bookmarks => icon::STAR,
@@ -535,6 +539,8 @@ enum Do {
     ClearCache,
     /// Opens this part of the sidebar, or closes it.
     Side(String),
+    /// Shows only icons in the column of tabs, or names, too.
+    Fold(bool),
     /// Opens the settings at this place.
     Section(pages::Section),
     /// Chooses the picture of the start page, or removes it.
@@ -586,6 +592,10 @@ struct Browser {
     downloads_dir: PathBuf,
     /// The settings that the running engine was started with.
     applied: Settings,
+    /// Small pictures of the last sites. Only those may have one, as of this version of the
+    /// history.
+    shots: Shots,
+    last_sites: (Option<u64>, Vec<String>),
     /// Whether menus and panels let the page shine through.
     glass: bool,
     /// Whether anything may be animated.
@@ -753,6 +763,8 @@ impl App {
             downloads_dir: self.downloads_dir.clone(),
             applied: settings.clone(),
             moving: false,
+            shots: Shots::default(),
+            last_sites: (None, Vec::new()),
             glass: false,
             saved_at: Instant::now(),
             again: Again::No,
@@ -1020,8 +1032,39 @@ impl Browser {
             dark,
             self.moving,
             self.glass,
+            own_color(self.engine().cell(), &settings),
         );
         self.window.request_redraw();
+    }
+
+    /// Whether the tabs lie above the page now.
+    fn tabs_above(&self) -> bool {
+        let wanted = self.engine().with_profile(|p| p.settings.tabs_above);
+        wanted || self.egui.egui_ctx.content_rect().width() < view::ROOM
+    }
+
+    /// Ends pictures of sites that are not among the last ones any more, such as after the
+    /// history was cleared. Returns the site in front, if it may have a picture.
+    fn sort_shots(&mut self, settings: &Settings) -> Option<String> {
+        let engine = self.engine();
+        let may = shots::allowed(engine.cell(), settings);
+        let version = engine.with_profile(|p| p.history.version);
+        let host = self.tab().filter(|t| t.page().is_none());
+        let host = host.and_then(Tab::url);
+        let host = host.and_then(|url| url.host_str().map(str::to_owned));
+        let host = host.map(|h| h.strip_prefix("www.").unwrap_or(&h).to_owned());
+        let version = may.then_some(version);
+        if version.is_none() || version != self.last_sites.0 {
+            let last = if may {
+                self.engine().with_profile(|p| p.history.recent_sites(3))
+            } else {
+                Vec::new()
+            };
+            let last: Vec<_> = last.iter().map(Found::host).collect();
+            self.shots.keep(&mut self.egui.painter, &last);
+            self.last_sites = (version, last);
+        }
+        host.filter(|host| self.last_sites.1.contains(host))
     }
 
     fn shut_down(&mut self) -> std::io::Result<()> {
@@ -1553,15 +1596,14 @@ impl Browser {
             return String::new();
         };
         if let Some(page) = tab.page() {
-            let title = page.title().map(str::to_lowercase);
-            return title.map_or(String::new(), |t| format!("aegis://{t}"));
+            return page.title().unwrap_or_default().to_owned();
         }
         let whole = whole_address(tab);
         // In a small window the rest would push the site out of sight.
         let small = self.egui.egui_ctx.content_rect().width() < 600.0;
         let full = self.engine().with_profile(|p| p.settings.full_address);
         if whole.is_empty() || (full && !small) {
-            return whole;
+            return bar::shown(&whole).to_owned();
         }
         let host = tab.url().and_then(|u| u.host_str().map(str::to_owned));
         host.unwrap_or(whole)
@@ -1633,6 +1675,23 @@ impl Browser {
                 ctx.request_repaint_after(dock::MEASURE_EVERY);
             }
         }
+        // A picture of the page for the start page, once it is there and stands still.
+        let front = self.sort_shots(&settings);
+        // A minimized window rests, and so does this.
+        let ready = !self.minimized
+            && self.pages.side.shown.fract() == 0.0
+            && self
+                .tab()
+                .is_some_and(|t| !self.is_loading(t) && !self.engine().has_crashed(&t.view));
+        let shot = match front.filter(|_| ready) {
+            Some(host) => self.shots.due(&mut self.egui.painter, &host),
+            None => Err(None),
+        };
+        if let Err(Some(left)) = shot {
+            ctx.request_repaint_after(left);
+        }
+        let shot = shot.ok();
+        let shots = self.shots.list();
         let mut actions = Vec::new();
         let mut page = egui::Rect::NOTHING;
         let mut side = egui::Rect::NOTHING;
@@ -1686,6 +1745,7 @@ impl Browser {
             shown_downloads: &self.shown_downloads,
             downloads_dir: &self.downloads_dir,
             closed: &self.closed,
+            shots: &shots,
             actions: &mut actions,
         };
         let clear = self.glass;
@@ -1694,7 +1754,7 @@ impl Browser {
             let rooms = clear.then(|| glass::reserve(&ctx));
             side = view.show(ui);
             let seen;
-            (seen, page) = view.page_room(ui);
+            (seen, page) = view.page_room();
             let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("page").max_rect(seen));
             match own {
                 Some(Page::Start) => view.start_page(ui),
@@ -1716,6 +1776,11 @@ impl Browser {
                             painter.gl(),
                             Rect::new(Point2D::new(at.left_px, below), *size),
                         );
+                        if let Some(shot) = shot {
+                            let top = below + size.height;
+                            let size = (size.width, size.height);
+                            shot.run(painter.gl(), at.left_px, top, size);
+                        }
                     })),
                 });
                 view.trim(ui, seen, page);

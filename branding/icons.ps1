@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $out = (80, 12), (115, 44), (145, 88), (147, 144)
 $in = (80, 69), (100, 86), (110, 114), (112, 144)
-$tile, $line, $left, $right, $core = '#32302D', '#46433E', '#F5F3EF', '#B5B1A8', '#86BCD6' |
+$tile, $line, $left, $right, $core = '#141417', '#3A3A41', '#F4F4F6', '#A3A3AC', '#BEE2F6' |
     ForEach-Object { [Drawing.ColorTranslator]::FromHtml($_) }
 
 # Draws eight times as large and makes it smaller, which gives smooth edges.

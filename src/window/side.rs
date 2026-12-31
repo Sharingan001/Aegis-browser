@@ -1,10 +1,11 @@
-//! The sidebar: icons beside the page, and next to them one list at a time. It pushes the page
-//! aside. A site moves along as it is and gets its new width only at one end of the way, because
-//! sites are laid out anew for every width.
+//! The lists beside the page, one at a time. They take the place of the tabs in the column. With
+//! tabs above the page, they lie next to a row of icons and push the page aside. A site moves along
+//! as it is and gets its new width only at one end of the way, because sites are laid out anew for
+//! every width.
 
 use egui::{Id, Layout, Rect, RichText, ScrollArea, Sense, Ui, vec2};
 
-use super::view::View;
+use super::view::{ROOM, View};
 use super::widgets::{
     Chosen, button, caption, chosen_color, empty, from_right, icon_button, icon_choice,
     icon_toggle, row, search_field,
@@ -18,8 +19,6 @@ use crate::system;
 use crate::system::now;
 use crate::theme::{self, colors, icon, size};
 
-/// Narrower windows show the list above the page, and no icons beside it.
-const ROOM: f32 = 760.0;
 const LINE: f32 = 30.0;
 /// As many visits as anybody scrolls through here. The history page has all of them.
 const VISITS: usize = 200;
@@ -61,26 +60,39 @@ pub(super) struct Sidebar {
 }
 
 impl View<'_> {
-    fn sides(&self) -> impl Iterator<Item = (Side, &'static str, char, &'static str)> + use<> {
+    pub(super) fn sides(
+        &self,
+    ) -> impl Iterator<Item = (Side, &'static str, char, &'static str)> + use<> {
         let keeps = self.cell.keeps_data();
         SIDES.into_iter().filter(move |(side, ..)| {
             keeps || !matches!(side, Side::Bookmarks | Side::Reading | Side::History)
         })
     }
 
-    /// Makes room for the icons and the open list. Returns where the list goes.
+    /// The list that is open now, with its title.
+    pub(super) fn open_list(&self) -> Option<(Side, &'static str)> {
+        let open = |(_, id, ..): &(Side, &str, char, &str)| *id == self.settings.sidebar;
+        self.sides()
+            .find(open)
+            .map(|(side, _, _, title)| (side, title))
+    }
+
+    /// Makes room for the column of tabs, or for the icons and the open list. Returns where the
+    /// column or the list goes.
     pub fn sidebar_room(&mut self, ui: &mut Ui) -> Rect {
+        if !self.tabs_above(ui.ctx()) {
+            return self.column_room(ui);
+        }
         let wide = ui.available_width() >= ROOM;
         if wide && self.settings.side_rail {
-            let frame = egui::Frame::NONE.fill(colors().base);
             egui::Panel::left("icons of the sidebar")
-                .frame(frame)
+                .frame(egui::Frame::NONE)
                 .show_separator_line(false)
                 .resizable(false)
                 .exact_size(size::RAIL)
                 .show_inside(ui, |ui| self.rail(ui));
         }
-        let open = self.sides().any(|(_, id, ..)| id == self.settings.sidebar);
+        let open = self.open_list().is_some();
         if open {
             self.pages.side.last.clone_from(&self.settings.sidebar);
         }
@@ -123,37 +135,46 @@ impl View<'_> {
                     let along = marked.y_range().shrink(7.0);
                     let across = egui::Rangef::new(area.min.x, area.min.x + 2.0);
                     let mark = Rect::from_x_y_ranges(across, along);
-                    ui.painter().rect_filled(mark, 1.0, colors().accent);
+                    ui.painter().rect_filled(mark, 1.0, colors().light);
                 }
             });
         });
         let bottom = Layout::bottom_up(egui::Align::Center);
         ui.with_layout(bottom, |ui| {
             ui.add_space(8.0);
-            let name = self.named("Settings", Action::Settings);
-            let tab = self.tabs.get(self.active);
-            let on = tab.is_some_and(|t| t.page() == Some(Page::Settings));
-            let first = motion::next(ui);
-            let gear = icon_toggle(ui, on, icon::SETTINGS, &name);
-            // It has eight teeth, so it looks the same before and after an eighth of a turn.
-            let turned = motion::slide(ui.ctx(), "gear", on || gear.hovered());
-            motion::turn(ui, first, turned / 8.0);
-            if gear.clicked() {
-                self.actions.push(Do::Run(Action::Settings));
-            }
+            self.gear(ui);
         });
     }
 
-    /// The open list, or the one that is on its way out.
+    /// The way to the settings.
+    pub(super) fn gear(&mut self, ui: &mut Ui) {
+        let name = self.named("Settings", Action::Settings);
+        let tab = self.tabs.get(self.active);
+        let on = tab.is_some_and(|t| t.page() == Some(Page::Settings));
+        let first = motion::next(ui);
+        let gear = icon_toggle(ui, on, icon::SETTINGS, &name);
+        // It has eight teeth, so it looks the same before and after an eighth of a turn.
+        let turned = motion::slide(ui.ctx(), "gear", on || gear.hovered());
+        motion::turn(ui, first, turned / 8.0);
+        if gear.clicked() {
+            self.actions.push(Do::Run(Action::Settings));
+        }
+    }
+
+    /// The column of tabs, or with tabs above the page the open list or the one that is on its
+    /// way out.
     pub fn sidebar(&mut self, ui: &mut Ui, area: Rect) {
+        if !area.is_positive() {
+            return;
+        }
+        if !self.tabs_above(ui.ctx()) {
+            return self.column(ui, area);
+        }
         let shown = area.width();
         let last = self.pages.side.last.clone();
         let Some((side, _, _, title)) = self.sides().find(|(_, id, ..)| *id == last) else {
             return;
         };
-        if shown <= 0.0 {
-            return;
-        }
         let c = colors();
         let width = size::SIDEBAR.min(shown.max(ui.ctx().content_rect().width() - 60.0));
         // It is always as wide as it will be, so that nothing in it is laid out anew.
@@ -173,6 +194,11 @@ impl View<'_> {
             let edge = theme::line(c.edge);
             ui.painter().vline(whole.max.x - 0.5, whole.y_range(), edge);
         }
+        self.side_list(ui, side, title);
+    }
+
+    /// One of the lists, with its name and the ways out of it.
+    pub(super) fn side_list(&mut self, ui: &mut Ui, side: Side, title: &'static str) {
         from_right(ui, LINE, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             if icon_button(ui, true, icon::CLOSE, "Close the sidebar").clicked() {

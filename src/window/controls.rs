@@ -15,7 +15,7 @@ use super::bar::Field;
 use super::dock::PARTS;
 use super::pages::{Pages, SECTIONS};
 use super::side::SIDES;
-use super::view::View;
+use super::view::{ROOM, View};
 use super::{Clear, Do, Edited, Find, Menu, Page, Panel, Suggestions, Tab};
 use crate::cell::Cell;
 use crate::downloads::{Record, State};
@@ -102,11 +102,12 @@ impl Stage<'_> {
             shown_downloads: &self.shown_downloads,
             downloads_dir: Path::new("C:\\downloads"),
             closed: &self.closed,
+            shots: &[],
             actions: &mut actions,
         };
         let output = self.ctx.clone().run_ui(input, |ui| {
             let side = view.show(ui);
-            let (page, _) = view.page_room(ui);
+            let (page, _) = view.page_room();
             let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("page").max_rect(page));
             match own {
                 Some(Page::Start) => view.start_page(ui),
@@ -152,7 +153,7 @@ impl Stage<'_> {
     fn fresh(&mut self) {
         self.ctx.memory_mut(|m| *m = Default::default());
         let settings = self.engine.with_profile(|p| p.settings.clone());
-        theme::apply(&self.ctx, &settings, true, false, true);
+        theme::apply(&self.ctx, &settings, true, false, true, None);
     }
 }
 
@@ -595,18 +596,28 @@ fn panels<'a>(engine: &'a Engine, webview: &'a WebView) -> Vec<(&'static str, Pa
 
 type PanelMaker<'a> = Box<dyn Fn() -> Panel + 'a>;
 
-/// Opens, closes and drags tabs with animations on, and measures each frame.
-fn check_motion(stage: &mut Stage) -> Result<(), String> {
+/// Opens, closes and drags tabs with animations on, and measures each frame. The tabs follow each
+/// other from left to right `above` the page, or from top to bottom beside it.
+fn check_motion(stage: &mut Stage, above: bool) -> Result<(), String> {
+    stage.engine.with_profile(|p| p.settings.tabs_above = above);
     stage.fresh();
     let settings = stage.engine.with_profile(|p| p.settings.clone());
-    theme::apply(&stage.ctx, &settings, true, true, true);
+    theme::apply(&stage.ctx, &settings, true, true, true, None);
     stage.step = 1.0 / 60.0;
+    // The place of a tab along its row, and how long it is there.
+    let along = |r: &Rect| if above { r.min.x } else { r.min.y };
+    let long = |r: &Rect| if above { r.width() } else { r.height() };
+    let here = |r: &Rect| {
+        if above {
+            r.max.y <= 60.0
+        } else {
+            r.max.x <= theme::size::COLUMN && r.width() > 150.0
+        }
+    };
     let places = |tree: &Tree| -> Vec<Rect> {
-        let tabs = tree.iter().filter(|(_, n)| {
-            n.role() == Role::Button
-                && n.toggled().is_some()
-                && n.bounds().is_some_and(|b| b.y1 <= 60.0)
-        });
+        let tabs = tree
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Button && n.toggled().is_some());
         let mut found: Vec<_> = tabs
             .filter_map(|(_, n)| n.bounds())
             .map(|b| {
@@ -615,8 +626,9 @@ fn check_motion(stage: &mut Stage) -> Result<(), String> {
                     Pos2::new(b.x1 as f32, b.y1 as f32),
                 )
             })
+            .filter(here)
             .collect();
-        found.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        found.sort_by(|a, b| along(a).total_cmp(&along(b)));
         found
     };
     let settle = |stage: &mut Stage| {
@@ -633,17 +645,17 @@ fn check_motion(stage: &mut Stage) -> Result<(), String> {
     // A new tab grows, frame by frame, and nothing jumps.
     let view = stage.engine.open(super::blank(), 1.0);
     stage.tabs.push(Tab::new(view, Some(Page::Start)));
-    let mut widths = Vec::new();
+    let mut sizes = Vec::new();
     for _ in 0..60 {
         let now = places(&stage.frame(Vec::new()).1);
-        widths.push(now.get(2).map_or(0.0, |r| r.width()));
+        sizes.push(now.get(2).map_or(0.0, long));
     }
-    let steps: Vec<_> = widths.windows(2).map(|w| w[1] - w[0]).collect();
-    let whole = widths[59];
+    let steps: Vec<_> = sizes.windows(2).map(|w| w[1] - w[0]).collect();
+    let whole = sizes[59];
     let grows = steps.iter().all(|s| (-0.01..whole * 0.5).contains(s));
     let moved = steps.iter().filter(|s| **s > 0.0).count();
-    if !grows || moved < 5 || whole < 80.0 {
-        return Err(format!("motion: a new tab does not grow: {widths:?}"));
+    if !grows || moved < 5 || whole < if above { 80.0 } else { 30.0 } {
+        return Err(format!("motion: a new tab does not grow: {sizes:?}"));
     }
     // The first tab is dragged over the second, and asks to change places once.
     let three = settle(stage);
@@ -657,9 +669,9 @@ fn check_motion(stage: &mut Stage) -> Result<(), String> {
     stage.frame(vec![Event::PointerMoved(from)]);
     stage.frame(vec![press(from, true)]);
     let mut moves = Vec::new();
-    let way = three[1].center().x - three[0].center().x;
+    let way = three[1].center() - three[0].center();
     for part in 1..=20 {
-        let at = from + vec2(way * part as f32 / 20.0, 0.0);
+        let at = from + way * part as f32 / 20.0;
         for does in stage.frame(vec![Event::PointerMoved(at)]).0 {
             if let Do::MoveTab(a, b) = does {
                 moves.push((a, b));
@@ -668,8 +680,7 @@ fn check_motion(stage: &mut Stage) -> Result<(), String> {
             }
         }
     }
-    let end = from + vec2(way, 0.0);
-    stage.frame(vec![press(end, false)]);
+    stage.frame(vec![press(from + way, false)]);
     let after = settle(stage);
     let same = |(a, b): (&Rect, &Rect)| a.min.distance(b.min) < 1.0;
     if moves != [(0, 1)] || !after.iter().zip(&three).all(same) {
@@ -680,9 +691,11 @@ fn check_motion(stage: &mut Stage) -> Result<(), String> {
     stage.tabs.remove(1);
     let gap = places(&stage.frame(Vec::new()).1);
     let closed = settle(stage);
-    let jumped = gap.len() != 2 || gap[1].min.x < three[1].min.x + 1.0;
+    let jumped = gap.len() != 2 || along(&gap[1]) < along(&three[1]) + 1.0;
     if jumped || !closed.iter().zip(&two).all(same) {
-        return Err(format!("motion: the gap closed from {gap:?} to {closed:?}"));
+        return Err(format!(
+            "motion: the gap closed from {gap:?} to {closed:?}, but there were {two:?} and {three:?}"
+        ));
     }
     let view = stage.engine.open(super::blank(), 1.0);
     stage.tabs[1] = Tab::new(view, Some(Page::Start));
@@ -701,7 +714,7 @@ pub fn check_controls(
     fill(engine);
     let ctx = egui::Context::default();
     let usual = engine.with_profile(|p| p.settings.clone());
-    theme::apply(&ctx, &usual, true, false, true);
+    theme::apply(&ctx, &usual, true, false, true, None);
     // Takes the fonts over, before the memory is emptied for the first control.
     let _ = ctx.run_ui(RawInput::default(), |_| {});
     ctx.enable_accesskit();
@@ -757,7 +770,10 @@ pub fn check_controls(
         stage.find = None;
         stage.menu = None;
         stage.suggestions.found.clear();
-        engine.with_profile(|p| p.settings.sidebar.clear());
+        engine.with_profile(|p| {
+            p.settings.sidebar.clear();
+            (p.settings.tabs_above, p.settings.small_column) = (false, false);
+        });
     };
     let on_page = |page: Page| {
         move |stage: &mut Stage| {
@@ -780,6 +796,20 @@ pub fn check_controls(
             }),
         },
     ];
+    scenes.push(Scene {
+        name: "tabs above the page".into(),
+        set: Box::new(move |stage| {
+            clean(stage);
+            engine.with_profile(|p| p.settings.tabs_above = true);
+        }),
+    });
+    scenes.push(Scene {
+        name: "only icons beside the page".into(),
+        set: Box::new(move |stage| {
+            clean(stage);
+            engine.with_profile(|p| p.settings.small_column = true);
+        }),
+    });
     for page in [Page::Start, Page::History, Page::Bookmarks, Page::Downloads] {
         if page.is_for(&cell) {
             scenes.push(Scene {
@@ -936,11 +966,16 @@ pub fn check_controls(
     }
     let mut report = Report::default();
     clean(&mut stage);
-    if let Err(e) = check_motion(&mut stage) {
-        report.mistakes.push(e);
+    for above in [true, false] {
+        // A small window has them above in any case.
+        if (above || width >= ROOM)
+            && let Err(e) = check_motion(&mut stage, above)
+        {
+            report.mistakes.push(e);
+        }
+        (stage.step, stage.active) = (0.4, 0);
+        stage.tabs.truncate(2);
     }
-    (stage.step, stage.active) = (0.4, 0);
-    stage.tabs.truncate(2);
     // The bars around the page are the same everywhere, so they are used once.
     let mut bars = HashSet::new();
     for scene in scenes {
