@@ -3,8 +3,8 @@
 //! readers, so that they are the same everywhere.
 
 use egui::{
-    Align, Button, Color32, ComboBox, Frame, Layout, Margin, Response, RichText, Sense, Stroke,
-    StrokeKind, TextEdit, Ui, WidgetInfo, WidgetText, WidgetType, vec2,
+    Align, Button, Color32, ComboBox, Frame, Id, Layout, Margin, Rect, Response, RichText, Sense,
+    Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, WidgetText, WidgetType, vec2,
 };
 
 use super::motion;
@@ -93,7 +93,7 @@ impl Look {
         }
     }
 
-    fn filled(color: Color32) -> Self {
+    pub fn filled(color: Color32) -> Self {
         Self {
             rest: color,
             over: color.lerp_to_gamma(Color32::WHITE, 0.12),
@@ -139,7 +139,61 @@ pub(super) fn faded(ui: &mut Ui, can: bool, button: Button, look: Look) -> Respo
         StrokeKind::Inside,
     );
     ui.painter().set(behind, surface);
+    motion::press(ui, behind, response.rect, held);
     response
+}
+
+/// The surface behind the one that is chosen among its neighbors. It glides from one to the
+/// next, so that the eye can follow. Make it before them, and draw it after them.
+pub(super) struct Chosen {
+    behind: egui::layers::ShapeIdx,
+    id: Id,
+    area: Option<Rect>,
+}
+
+impl Chosen {
+    pub fn new(ui: &Ui, id: Id) -> Self {
+        let behind = ui.painter().add(egui::Shape::Noop);
+        let area = None;
+        Self { behind, id, area }
+    }
+
+    /// Says where one of them is, and whether it is chosen.
+    pub fn see(&mut self, on: bool, area: Rect) {
+        if on {
+            self.area = Some(area);
+        }
+    }
+
+    /// Draws it in this color. Returns where it is now.
+    pub fn draw(self, ui: &Ui, color: Color32) -> Option<Rect> {
+        let ctx = ui.ctx();
+        let shown = motion::state(ctx, self.id, self.area.is_some());
+        // It moves among them, not over the screen, when all of them are scrolled.
+        let corner = ui.max_rect().min.to_vec2();
+        let last = self.id.with("last");
+        let goal = self.area.map(|area| area.translate(-corner));
+        let goal = goal.or_else(|| ctx.data(|d| d.get_temp(last)));
+        let (x, y) = (self.id.with("x"), self.id.with("y"));
+        let Some(goal) = goal.filter(|_| shown > 0.0) else {
+            motion::forget(ctx, x);
+            motion::forget(ctx, y);
+            return None;
+        };
+        ctx.data_mut(|d| d.insert_temp(last, goal));
+        let across = motion::follow(ctx, x, goal.x_range());
+        let along = motion::follow(ctx, y, goal.y_range());
+        let area = Rect::from_x_y_ranges(across, along).translate(corner);
+        let color = color.gamma_multiply(shown);
+        let surface = egui::epaint::RectShape::filled(area, size::ROUND, color);
+        ui.painter().set(self.behind, surface);
+        Some(area)
+    }
+}
+
+/// What lies behind something that is chosen.
+pub(super) fn chosen_color() -> Color32 {
+    colors().overlay.gamma_multiply(0.75)
 }
 
 pub(super) fn button(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
@@ -185,19 +239,29 @@ pub(super) fn icon_button_in(
 
 /// An icon that is on or off, such as one that opens a part of the window.
 pub(super) fn icon_toggle(ui: &mut Ui, on: bool, icon: char, name: &str) -> Response {
-    let c = colors();
     let mut look = Look::bare();
+    if on {
+        look.rest = chosen_color();
+    }
+    toggle_in(ui, on, icon, name, look)
+}
+
+/// An icon among others, of which one may be on. [`Chosen`] draws what lies behind it.
+pub(super) fn icon_choice(ui: &mut Ui, on: bool, icon: char, name: &str) -> Response {
+    toggle_in(ui, on, icon, name, Look::bare())
+}
+
+fn toggle_in(ui: &mut Ui, on: bool, icon: char, name: &str, look: Look) -> Response {
     let mut sign = theme::icon(icon, size::ICON);
     if on {
-        look.rest = c.overlay.gamma_multiply(0.75);
-        sign = sign.color(c.accent);
+        sign = sign.color(colors().accent);
     }
     let response = icon_button_in(ui, true, sign, name, look);
     say_chosen(&response, on);
     response
 }
 
-fn say_chosen(response: &Response, on: bool) {
+pub(super) fn say_chosen(response: &Response, on: bool) {
     response
         .ctx
         .accesskit_node_builder(response.id, |node| node.set_toggled(on.into()));
@@ -212,6 +276,34 @@ pub(super) fn row(
     note: impl Into<RichText>,
     space: egui::Vec2,
 ) -> Response {
+    let mut look = Look::bare();
+    if on {
+        look.rest = chosen_color();
+    }
+    row_in(ui, on, sign, name, note, space, look)
+}
+
+/// A line among others, of which one is chosen. [`Chosen`] draws what lies behind it.
+pub(super) fn choice_row(
+    ui: &mut Ui,
+    on: bool,
+    sign: char,
+    name: &str,
+    note: &str,
+    space: egui::Vec2,
+) -> Response {
+    row_in(ui, on, Some(sign), name, note, space, Look::bare())
+}
+
+fn row_in(
+    ui: &mut Ui,
+    on: bool,
+    sign: Option<char>,
+    name: &str,
+    note: impl Into<RichText>,
+    space: egui::Vec2,
+    look: Look,
+) -> Response {
     let c = colors();
     let note = note.into().small().color(c.quiet);
     let name = RichText::new(shorten(name, 160)).color(c.text);
@@ -223,10 +315,6 @@ pub(super) fn row(
         }
         None => Button::new(name),
     };
-    let mut look = Look::bare();
-    if on {
-        look.rest = c.overlay.gamma_multiply(0.75);
-    }
     let button = button.right_text(note).truncate().min_size(space);
     let padding = |style: &mut egui::Style| {
         style.spacing.button_padding = vec2(8.0, 3.0);
@@ -312,6 +400,10 @@ pub(super) fn option(ui: &mut Ui, on: bool, text: impl Into<WidgetText>) -> Resp
     let chosen = ui.next_auto_id().with("chosen");
     let way = motion::state(ui.ctx(), chosen, on);
     look.rest = Color32::TRANSPARENT.lerp_to_gamma(c.overlay, way);
+    option_in(ui, on, text, look)
+}
+
+fn option_in(ui: &mut Ui, on: bool, text: impl Into<WidgetText>, look: Look) -> Response {
     let response = faded(ui, true, Button::new(text.into()), look);
     say_chosen(&response, on);
     response
@@ -341,14 +433,23 @@ pub(super) fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, all: &[(
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.spacing_mut().interact_size.y -= 4.0;
             ui.spacing_mut().button_padding.y = 3.0;
+            let mut chosen = Chosen::new(ui, ui.unique_id().with("chosen"));
             let mut add = |(choice, name): &(T, &str)| {
-                pick(ui, value, *choice, name);
+                let on = *value == *choice;
+                let color = if on { c.text } else { c.quiet };
+                let text = RichText::new(*name).color(color);
+                let button = option_in(ui, on, text, Look::bare());
+                chosen.see(on, button.rect);
+                if button.clicked() {
+                    *value = *choice;
+                }
             };
             if backwards {
                 all.iter().rev().for_each(&mut add);
             } else {
                 all.iter().for_each(&mut add);
             }
+            chosen.draw(ui, c.overlay);
         });
 }
 

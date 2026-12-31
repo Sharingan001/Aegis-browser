@@ -231,6 +231,26 @@ impl History {
         pages
     }
 
+    /// The last page of each of the sites that were visited last.
+    pub fn recent_sites(&self, count: usize) -> Vec<Found> {
+        let mut sites: Vec<Found> = Vec::new();
+        for page in self.visits.iter().rev() {
+            if sites.len() == count {
+                break;
+            }
+            let found = Found {
+                ids: vec![page.id],
+                url: page.url.clone(),
+                title: page.title.clone(),
+                time: page.time,
+            };
+            if sites.iter().all(|s| s.host() != found.host()) {
+                sites.push(found);
+            }
+        }
+        sites
+    }
+
     /// For a spreadsheet.
     pub fn to_csv(&self, found: &[Found]) -> String {
         let mut text = String::from("time,title,address\r\n");
@@ -251,6 +271,14 @@ impl Found {
         } else {
             &self.title
         }
+    }
+
+    /// The name of the site as people say it: `youtube.com`, but `mail.example.com`.
+    pub fn host(&self) -> String {
+        let host = Url::parse(&self.url).ok();
+        let host = host.and_then(|url| url.host_str().map(str::to_owned));
+        let host = host.unwrap_or_else(|| self.url.clone());
+        host.strip_prefix("www.").unwrap_or(&host).to_owned()
     }
 
     pub fn site(&self) -> String {

@@ -305,6 +305,10 @@ const SCENARIOS: &[Scenario] = &[
     ("browsing_data_can_be_cleared", browsing_data_can_be_cleared),
     ("downloads_can_be_cancelled", downloads_can_be_cancelled),
     ("pages_have_menus_and_icons", pages_have_menus_and_icons),
+    (
+        "a_page_that_grows_keeps_its_color",
+        a_page_that_grows_keeps_its_color,
+    ),
     ("no_dead_controls_in_standard", |dir| {
         no_dead_controls("standard", 1000.0, dir)
     }),
@@ -2980,6 +2984,56 @@ fn shared_icons_are_drawn(dir: &Path) {
         b.js("String(document.createElementNS('http://www.w3.org/2000/svg', 'script') instanceof SVGScriptElement)"),
         text("true")
     );
+}
+
+/// Beside a dark page there was a white area until the page had been laid out anew (patch 83,
+/// D-084).
+fn a_page_that_grows_keeps_its_color(dir: &Path) {
+    let server = Server::start(|path| {
+        let style = match path {
+            "/red" => "html { background: #f00 }",
+            "/part" => "div { background: #f00; height: 300px }",
+            _ => "",
+        };
+        page(
+            "",
+            &format!("<title>ready</title><style>{style}</style><body><div>Words</div>"),
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    for (path, expected) in [
+        ("/red", [255, 0, 0, 255]),
+        ("/part", [255; 4]),
+        ("/plain", [255; 4]),
+        ("/red", [255, 0, 0, 255]),
+    ] {
+        b.engine.navigate(&b.tab, server.url("plain.test", path));
+        b.wait(path, |b| {
+            let url = b.tab.url();
+            url.is_some_and(|u| u.path() == path) && b.tab.load_status() == LoadStatus::Complete
+        });
+        b.wait_title("ready");
+        b.see(|_| ());
+        b.js("setTimeout(() => {
+                document.title = 'busy';
+                const end = performance.now() + 3000;
+                while (performance.now() < end);
+                document.title = 'done';
+            }, 0); 0");
+        b.wait_title("busy");
+        b.tab.resize(winit::dpi::PhysicalSize::new(1000, 700));
+        let all = DeviceIntRect::from_size(DeviceIntSize::new(1000, 700));
+        let mut seen = [0; 4];
+        b.wait("a larger picture", |b| {
+            seen = b.context.read_to_image(all).unwrap().get_pixel(980, 680).0;
+            seen[..3] != [0; 3]
+        });
+        // The page has had no time for it.
+        assert_eq!(b.tab.page_title().as_deref(), Some("busy"));
+        assert_eq!(seen, expected, "{path}");
+        b.wait_title("done");
+        b.tab.resize(winit::dpi::PhysicalSize::new(800, 600));
+    }
 }
 
 /// The styles of what is not shown are kept until something changes (patch 50, D-069). Edge gives

@@ -373,7 +373,8 @@ impl Browser {
     fn escape(&mut self) -> bool {
         self.window.request_redraw();
         // The interface closes its own menus and text fields.
-        if egui::Popup::is_any_open(&self.egui.egui_ctx) || self.editing {
+        let typing = self.editing || self.pages.start.editing;
+        if egui::Popup::is_any_open(&self.egui.egui_ctx) || typing {
             return false;
         }
         if self.menu.take().is_some() {

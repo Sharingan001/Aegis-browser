@@ -8,8 +8,9 @@ use egui::{
 use super::pages::confirm;
 use super::view::{CELL_COLORS, View};
 use super::widgets::{
-    Look, button, button_if, called, colored, combo, empty, faded, icon_button, list, numbers,
-    option, primary, search_field, segments, title, toggle, write_in,
+    Chosen, Look, button, button_if, called, choice_row, chosen_color, colored, combo, empty,
+    faded, icon_button, list, numbers, option, primary, say_chosen, search_field, segments, title,
+    toggle, write_in,
 };
 use super::{Do, ago, motion};
 use crate::address::sites_in;
@@ -385,12 +386,13 @@ impl View<'_> {
 
     fn sections(&mut self, ui: &mut Ui, searching: bool) {
         ui.spacing_mut().item_spacing.y = 2.0;
+        let mut chosen = Chosen::new(ui, egui::Id::new("section on screen"));
         for (section, sign, name) in SECTIONS {
             let on = self.pages.section == section && !searching;
             let space = vec2(ui.available_width().max(190.0), 30.0);
-            let line = super::widgets::row(ui, on, Some(sign), name, "", space);
-            line.ctx
-                .accesskit_node_builder(line.id, |node| node.set_toggled(on.into()));
+            let line = choice_row(ui, on, sign, name, "", space);
+            chosen.see(on, line.rect);
+            say_chosen(&line, on);
             if line.clicked() {
                 self.pages.section = section;
                 self.pages.search.clear();
@@ -399,6 +401,7 @@ impl View<'_> {
                 self.pages.cells = None;
             }
         }
+        chosen.draw(ui, chosen_color());
     }
 
     fn settings_rows(&mut self, ui: &mut Ui, searching: bool) {
@@ -411,12 +414,12 @@ impl View<'_> {
         } else {
             self.pages.section
         };
-        ScrollArea::vertical()
-            .id_salt(("settings", salt as usize, searching))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let below = motion::arrive(ui, "section", (salt as usize, searching));
-                ui.add_space(below);
+        let what = (salt as usize, searching);
+        let scroll = ScrollArea::vertical()
+            .id_salt(("settings", what))
+            .auto_shrink([false, false]);
+        motion::cascade(ui, "section", what, motion::RISE, |ui| {
+            scroll.show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(size::PAGE));
                 let mut rows = Rows {
                     ui,
@@ -445,6 +448,7 @@ impl View<'_> {
                     );
                 }
             });
+        });
         if new != self.settings {
             if ui.input(|i| i.pointer.any_down()) {
                 self.pages.draft = Some(new);
@@ -840,20 +844,20 @@ impl View<'_> {
             );
             rows.switch(
                 "Bookmarks on the start page",
-                "Your first six bookmarks.",
+                "Your first six bookmarks, as a list.",
                 &mut new.start_bookmarks,
                 usual.start_bookmarks,
             );
             rows.switch(
-                "Recently visited",
-                "Six pages from your history.",
+                "Last visited",
+                "The names of the last two sites.",
                 &mut new.start_recent,
                 usual.start_recent,
             );
         }
         rows.switch(
             "Other windows",
-            "Opens a window with another preset.",
+            "A menu in the search field that opens windows with other protection.",
             &mut new.start_presets,
             usual.start_presets,
         );
@@ -1646,7 +1650,7 @@ impl View<'_> {
                 "Check each time this window opens",
                 "GitHub then also sees when you use Aegis.",
                 &mut new.check_updates,
-                false,
+                true,
             );
         }
         rows.item(

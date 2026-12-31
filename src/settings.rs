@@ -164,7 +164,7 @@ pub const EXPERIMENTS: [(&str, &str, &str); 2] = [
 #[serde(default)]
 pub struct Settings {
     /// Counts changes of the usual look. Files before 0.9.0 lack it, those before 0.15.0 have 1,
-    /// and those before 0.23.0 have 2.
+    /// those before 0.23.0 have 2, and those before 0.24.0 have 3.
     #[serde(default)]
     pub look: u32,
     pub link_cleaner: bool,
@@ -185,7 +185,7 @@ pub struct Settings {
     pub cell_color: usize,
     /// Off until the user turns it on, because it contacts a server.
     pub check_updates: bool,
-    /// The same, for newer block lists.
+    /// For newer block lists. Off until the user turns it on.
     pub renew_lists: bool,
 
     pub theme: Theme,
@@ -269,7 +269,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            look: 3,
+            look: 4,
             link_cleaner: true,
             link_cleaner_keep: KeepMap::new(),
             sweep_after_days: 14,
@@ -305,7 +305,7 @@ impl Default for Settings {
             start_tiles: true,
             start_presets: true,
             start_recent: true,
-            start_bookmarks: true,
+            start_bookmarks: false,
             start_clock: false,
             start_background: Background::default(),
             tabs_beside: false,
@@ -357,6 +357,10 @@ impl Settings {
             if self.accent == STEEL {
                 self.accent = usual.accent;
             }
+        }
+        if self.look < 4 {
+            // Bookmarks were usual on the start page, so this does not tell a choice.
+            self.start_bookmarks = usual.start_bookmarks;
         }
         self.look = usual.look;
         if FONTS.iter().all(|(name, ..)| *name != self.font) {
@@ -537,6 +541,12 @@ mod tests {
             BEFORE
         );
         assert_eq!(read(r#"{"palette": "ember"}"#).palette, Palette::Stone);
+        for (file, on) in [
+            (r#"{"look": 3, "start_bookmarks": true}"#, false),
+            (r#"{"look": 4, "start_bookmarks": true}"#, true),
+        ] {
+            assert_eq!(read(file).start_bookmarks, on, "{file}");
+        }
         // Window and pages now follow Windows, unless the user chose something else.
         for (file, window, pages) in [
             (

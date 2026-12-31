@@ -2449,3 +2449,32 @@ reaches out of the window.
 **Alternatives:** nested arches, a folded A, two plates like a helmet, one soft letter (all less clear at 16 pixels, or like many other marks); a round shield with a Greek lambda (extremist groups use that sign); blue plates (did not fit the gray window).
 
 **Not checked:** registers of trademarks. The outline has something in common with other marks that are an arch or an A. Look for them before the logo is registered or used in advertising.
+
+## D-084 - 2026-12-31 - A quieter start page, one kind of movement, and no white areas
+
+**Asked by the owner:** only the last two visited sites and with short names; greeting and search field a little above the middle, and the field works by itself; something more professional than the four boxes with the presets; smooth
+movements everywhere; no white screen when the sidebar opens.
+
+**Decision:**
+
+- **The start page** has the greeting, one field, the last two sites with their host names only, and the shortcuts. The field lies a little above the middle at every size of the window. The list of bookmarks there is off, and the user can turn
+  it on. Files of settings from before get it off once.
+- **The field of the start page is a real one.** Until now a click went to the address bar. The same code draws both fields (`type_in` in `src/window/bar.rs`), so both have the same suggestions and the same rules for what is sent. New tabs begin in it.
+- **The four boxes are one small menu in the field,** with the name of this window's preset and one line on what each preset is for. The presets themselves did not change.
+  Each has a sign of its own: a globe, a shield with a keyhole, a bank, a flask. They are drawn (`window_sign` in `src/theme.rs`) on one grid and with the lines of the other icons, because the font of Windows has a crowded bank, and Windows 10 has
+  neither the shield nor the flask. No sign of the Tor project is used.
+- **Everything moves by one rule** (`src/window/motion.rs`): a spring without swinging. If the goal changes on the way, it goes on from where it is, at the speed it has. Lists come in from above to below, one after the other, all within a fraction of
+  a second. The surface behind what is chosen glides there, for tabs, lists, settings and the sidebar. What can be clicked has its place from the first frame, so no click misses. With "Animations" off, or if Windows shows none, nothing moves.
+- **The page moves with the sidebar** instead of jumping when it is open.
+
+**The white screen, two causes:**
+
+1. While the sidebar moved, the window showed a picture of the page. The page had been given its new size before, and with that its old picture was already deleted. So nothing of the page was there for a moment. The picture is taken after that now.
+2. When the page gets larger, it needs some time for its scripts and its layout. The new area was white until then, also beside a dark page and also when the window was made larger. **Patch 83** (`vendor/servo-paint/page_color.rs`) gives it the color
+   of the page. It uses only a color that the page paints first, over all of itself, without a clip and without transparency. So a finished page looks the same as before. The color changes in the same picture as the page.
+
+**Alternatives:** wait with the movement until the page is ready (slow pages would make the window slow); stretch the edge of the old picture (shows stripes); send the color with the list of the page (another library to change).
+
+**Tests:** `a_page_that_grows_keeps_its_color` keeps a page busy and makes it larger. `only_a_color_behind_the_whole_page_counts` and `a_color_counts_from_the_picture_that_shows_it` are about the rule for the color.
+`greeting_and_field_are_a_little_above_the_middle`, `nothing_jumps_when_the_goal_changes_on_the_way`, `what_comes_in_has_its_place_from_the_first_frame`, and `no_dead_controls_*`, which writes into both fields and refuses one that takes only the first letter.
+No test compares the pictures of the moving sidebar. It was filmed: before, the page was gone in one of the pictures; now in none of 99.

@@ -11,6 +11,7 @@ use egui::{Event, PointerButton, Pos2, RawInput, Rect, vec2};
 use servo::{AuthenticationRequest, ConsoleLogLevel, EmbedderControl, WebView};
 use url::Url;
 
+use super::bar::Field;
 use super::dock::PARTS;
 use super::pages::{Pages, SECTIONS};
 use super::side::SIDES;
@@ -105,7 +106,7 @@ impl Stage<'_> {
         };
         let output = self.ctx.clone().run_ui(input, |ui| {
             let side = view.show(ui);
-            let page = view.page_room(ui);
+            let (page, _) = view.page_room(ui);
             let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("page").max_rect(page));
             match own {
                 Some(Page::Start) => view.start_page(ui),
@@ -285,6 +286,13 @@ impl Scene<'_> {
             if is_field(node) {
                 let typed = stage.frame(vec![Event::Text("7".into())]).0;
                 after = stage.idle().1;
+                // What comes up while the user types must not take the keyboard away.
+                let once = value(&after);
+                stage.frame(vec![Event::Text("8".into())]);
+                let twice = value(&stage.idle().1);
+                if typed.is_empty() && once != value(&before) && once == twice {
+                    wrong("takes one letter only");
+                }
                 // A password is not told to screen readers, so its field looks empty.
                 let hidden = matches!(&stage.panel, Some(Panel::SignIn { password, .. }) if !password.is_empty());
                 if typed.is_empty() && !hidden && value(&before) == value(&after) {
@@ -724,6 +732,7 @@ pub fn check_controls(
         suggestions: Suggestions {
             found: Vec::new(),
             picked: None,
+            field: Field::default(),
             below: Rect::NOTHING,
         },
         notices: VecDeque::from([(now(), "A notice".to_owned())]),
@@ -835,6 +844,14 @@ pub fn check_controls(
                 current: 1,
                 count: 2,
             });
+        }),
+    });
+    let start = on_page(Page::Start);
+    scenes.push(Scene {
+        name: "start page with words".into(),
+        set: Box::new(move |stage| {
+            start(stage);
+            stage.pages.start.text = "words".into();
         }),
     });
     if cell.keeps_data() {

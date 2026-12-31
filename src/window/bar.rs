@@ -5,17 +5,17 @@ use std::sync::atomic::Ordering;
 
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::{
-    Align, Area, Button, Color32, Frame, Id, Key as EguiKey, Layout, Margin, Order, Popup,
-    PopupCloseBehavior, RichText, TextBuffer, TextEdit, Ui, vec2,
+    Align, Area, Button, Color32, FontId, Frame, Id, Key as EguiKey, Layout, Margin, Order, Popup,
+    PopupCloseBehavior, Response, RichText, TextBuffer, TextEdit, TextStyle, Ui, vec2,
 };
 use servo::WebView;
 
 use super::view::View;
 use super::widgets::{
-    Look, button, called, empty, faded, icon_button, icon_button_in, icon_toggle, menu_row, row,
-    white,
+    Chosen, Look, button, called, choice_row, chosen_color, empty, faded, icon_button,
+    icon_button_in, icon_toggle, menu_row, white,
 };
-use super::{Do, Tab, motion, shorten, whole_address};
+use super::{Do, Page, Tab, motion, shorten, whole_address};
 use crate::address::site_of;
 use crate::cell::Kind;
 use crate::downloads::{self, State};
@@ -25,9 +25,21 @@ use crate::preset::Preset;
 use crate::settings::{SEARCH, Settings};
 use crate::theme::{self, colors, icon, size};
 
+/// Where addresses and words are typed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum Field {
+    /// The address bar.
+    #[default]
+    Bar,
+    /// The middle of the start page.
+    Start,
+}
+
 pub(super) const DOWNLOADS: &str = "downloads of this session";
 /// How long the button says that the address was copied, in seconds.
 const COPIED: f64 = 1.5;
+/// How high a suggestion is.
+const ROW: f32 = 30.0;
 
 fn go_to(known: &Suggestion) -> Do {
     let url = known.url.clone();
@@ -56,9 +68,8 @@ fn engine_name(settings: &Settings) -> Option<&'static str> {
 
 /// Writes an address with its site in clear letters and the rest in quiet ones, because the
 /// site is what tells one page from another.
-fn painted(ui: &Ui, text: &str, plain: bool) -> LayoutJob {
+fn painted(font: &FontId, text: &str, plain: bool) -> LayoutJob {
     let c = colors();
-    let font = egui::TextStyle::Body.resolve(ui.style());
     let look = |color| TextFormat::simple(font.clone(), color);
     let mut job = LayoutJob::default();
     let host = text.find("://").map(|at| at + 3).filter(|_| !plain);
@@ -184,7 +195,9 @@ impl View<'_> {
                 .max_height(highest)
                 // Or it keeps the height of its first frame.
                 .min_scrolled_height(highest)
-                .show(ui, |ui| self.main_menu_rows(ui));
+                .show(ui, |ui| {
+                    motion::cascade(ui, "menu", (), motion::RISE, |ui| self.main_menu_rows(ui));
+                });
         });
     }
 
@@ -329,7 +342,7 @@ impl View<'_> {
                 ui.multiply_opacity(shown.max(0.05));
                 let width = (ui.ctx().content_rect().width() - 40.0).min(400.0);
                 ui.set_width(width);
-                self.downloads(ui);
+                motion::cascade(ui, DOWNLOADS, (), motion::RISE, |ui| self.downloads(ui));
             });
     }
 
@@ -412,7 +425,11 @@ impl View<'_> {
                     self.actions.push(Do::Run(Action::ZoomReset));
                 }
             }
-            self.address_field(ui);
+            let font = TextStyle::Body.resolve(ui.style());
+            let field = self.type_in(ui, Field::Bar, font);
+            if self.suggestions.field == Field::Bar {
+                self.suggestions.below = field.rect;
+            }
         });
     }
 
@@ -553,9 +570,29 @@ impl View<'_> {
         }
     }
 
-    fn address_field(&mut self, ui: &mut Ui) {
+    /// A field for an address or for words, with known pages, the arrow keys, Enter and a menu.
+    /// Both fields are this one, so that they do the same.
+    pub fn type_in(&mut self, ui: &mut Ui, place: Field, font: FontId) -> Response {
+        let site = self.has_site();
+        let on_start = self.on_start_page();
+        let mut hint = hint(self.preset, &self.settings);
+        let (text, editing, focus) = match place {
+            Field::Bar => {
+                if on_start && !self.preset.is_banking() {
+                    // The larger field says the rest.
+                    hint = "Search or enter an address".into();
+                }
+                (&mut *self.address, &mut *self.editing, self.focus_address)
+            }
+            Field::Start => {
+                let start = &mut self.pages.start;
+                let focus = std::mem::take(&mut start.focus);
+                (&mut start.text, &mut start.editing, focus)
+            }
+        };
         // Taken before the field sees them, because there they would move the cursor.
-        if *self.editing && !self.suggestions.found.is_empty() {
+        let here = self.suggestions.field == place;
+        if *editing && here && !self.suggestions.found.is_empty() {
             let count = self.suggestions.found.len();
             let step = |i: &mut egui::InputState| {
                 let down = i.consume_key(egui::Modifiers::NONE, EguiKey::ArrowDown);
@@ -571,100 +608,134 @@ impl View<'_> {
             };
             self.suggestions.picked = next.checked_sub(1);
         }
-        let hint = hint(self.preset, &self.settings);
-        let plain = *self.editing;
+        let plain = *editing;
         let mut layout = |ui: &Ui, text: &dyn TextBuffer, _: f32| -> Arc<egui::Galley> {
-            let job = painted(ui, text.as_str(), plain);
+            let job = painted(&font, text.as_str(), plain);
             ui.fonts_mut(|f| f.layout_job(job))
         };
         let field = ui.add_sized(
             ui.available_size(),
-            TextEdit::singleline(self.address)
+            TextEdit::singleline(text)
+                // Buttons beside it come and go, and it must stay the same field for the keyboard.
+                .id(Id::new(("typing", place)))
+                .font(font.clone())
                 .frame(Frame::NONE)
                 .vertical_align(Align::Center)
                 .layouter(&mut layout)
-                .hint_text(hint),
+                .hint_text(RichText::new(hint).font(font.clone())),
         );
-        let field = called(field, "Address");
-        let site = self.has_site();
+        let field = called(
+            field,
+            match place {
+                Field::Bar => "Address",
+                Field::Start => "Search or address",
+            },
+        );
         field.context_menu(|ui| {
             egui::containers::menu::menu_style(ui.style_mut());
             ui.set_width(200.0);
             for (can, text, does) in [
                 (site, "Copy the address", Do::Run(Action::CopyAddress)),
-                (true, "Paste", Do::Paste(false)),
-                (true, "Paste and go", Do::Paste(true)),
+                (true, "Paste", Do::Paste(place, false)),
+                (true, "Paste and go", Do::Paste(place, true)),
             ] {
+                // Nothing there has an address to copy.
+                if place == Field::Start && !can {
+                    continue;
+                }
                 if menu_row(ui, can, text, "") {
                     self.actions.push(does);
                     ui.close();
                 }
             }
         });
-        self.suggestions.below = field.rect;
         if field.changed() {
+            self.suggestions.field = place;
             let others = self.tabs.iter().enumerate();
             let others = others.filter(|(index, _)| *index != self.active);
             let open: Vec<_> = others
                 .filter_map(|(_, tab)| Some((tab.address()?, tab.title().unwrap_or_default())))
                 .collect();
             self.suggestions.look(
-                self.address,
+                text,
                 &open,
                 self.engine,
                 self.settings.suggestions && self.cell.keeps_data(),
             );
         }
-        if self.focus_address {
+        if focus {
             field.request_focus();
             *self.page_has_keys = false;
         }
-        if field.gained_focus() || self.focus_address {
+        if field.gained_focus() || focus {
             // Until now it may have shown the site only.
-            if !*self.editing
+            if place == Field::Bar
+                && !*editing
                 && let Some(tab) = self.tabs.get(self.active)
             {
-                *self.address = whole_address(tab);
+                *text = whole_address(tab);
             }
-            *self.editing = true;
+            *editing = true;
             if let Some(mut state) = TextEdit::load_state(ui.ctx(), field.id) {
-                let end = CCursor::new(self.address.chars().count());
+                let end = CCursor::new(text.chars().count());
                 let all = CCursorRange::two(CCursor::new(0), end);
                 state.cursor.set_char_range(Some(all));
                 state.store(ui.ctx(), field.id);
             }
         }
         if field.lost_focus() {
-            *self.editing = false;
+            *editing = false;
             if ui.input(|i| i.key_pressed(EguiKey::Enter)) {
-                let picked = self.suggestions.picked.take();
+                let picked = self.suggestions.picked.take().filter(|_| here);
                 let known = picked.and_then(|p| self.suggestions.found.get(p));
-                self.actions.push(match known {
-                    Some(known) => go_to(known),
-                    None => Do::Go(self.address.clone()),
-                });
+                match known {
+                    Some(known) => self.actions.push(go_to(known)),
+                    // On the start page, Enter in an empty field is no question.
+                    None if place == Field::Start && text.trim().is_empty() => {}
+                    None => self.actions.push(Do::Go(text.clone())),
+                }
                 self.suggestions.found.clear();
             }
         }
         if *self.page_has_keys && field.has_focus() {
             field.surrender_focus();
         }
+        field
     }
 
-    /// What Enter does with the words in the address field, and known pages for them.
+    pub fn on_start_page(&self) -> bool {
+        let tab = self.tabs.get(self.active);
+        tab.is_some_and(|tab| tab.page() == Some(Page::Start))
+    }
+
+    /// What Enter does with the words in a field, and known pages for them.
     pub fn suggestions(&mut self, ui: &mut Ui) {
+        let content = ui.ctx().content_rect();
+        let (typed, editing) = match self.suggestions.field {
+            Field::Bar => (&*self.address, *self.editing),
+            Field::Start => {
+                let start = &self.pages.start;
+                (&start.text, start.editing && self.on_start_page())
+            }
+        };
+        let typed = typed.trim().to_owned();
+        // As many as there is room for below the field. The first row says what Enter does.
+        let rows = (content.bottom() - self.suggestions.below.bottom() - 30.0) / (ROW + 1.0);
+        self.suggestions.found.truncate((rows as usize).max(2) - 1);
         let some = !self.suggestions.found.is_empty();
         let shown = motion::open(ui.ctx(), "suggestions shown", some);
         if !some {
             return;
         }
         let below = self.suggestions.below;
-        let width = below
-            .width()
-            .max(320.0)
-            .min(ui.ctx().content_rect().width() - 24.0);
+        let width = below.width().max(320.0).min(content.width() - 24.0);
+        // Its frame is as wide as the large field, and the words of the small one stand below it.
+        let around = match self.suggestions.field {
+            Field::Bar => 0.0,
+            Field::Start => 2.0 * f32::from(ui.spacing().menu_margin.left) + 2.0,
+        };
+        let width = width - around;
         let mut chosen = None;
-        let typed = self.address.trim().to_owned();
         let goes = crate::address::parse_address(&typed, None).is_some();
         let first = match engine_name(&self.settings) {
             _ if goes => format!("Go to {typed}"),
@@ -674,20 +745,23 @@ impl View<'_> {
         Area::new(Id::new("suggestions"))
             .order(Order::Foreground)
             .fixed_pos(egui::pos2(below.left(), below.bottom() + 8.0 * shown))
-            .constrain_to(ui.ctx().content_rect())
+            .constrain_to(content)
             .show(ui.ctx(), |ui| {
                 ui.multiply_opacity(shown.max(0.05));
                 Frame::menu(ui.style()).show(ui, |ui| {
                     ui.set_width(width);
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    let space = vec2(width, 30.0);
+                    let space = vec2(width, ROW);
+                    let mut now = Chosen::new(ui, Id::new("picked suggestion"));
                     let sign = if goes { icon::GLOBE } else { icon::SEARCH };
                     let none = self.suggestions.picked.is_none();
                     // Without a search engine, words lead nowhere.
-                    if (goes || !self.settings.search.is_empty())
-                        && row(ui, none, Some(sign), &first, "Enter", space).clicked()
-                    {
-                        chosen = Some(Do::Go(typed.clone()));
+                    if goes || !self.settings.search.is_empty() {
+                        let line = choice_row(ui, none, sign, &first, "Enter", space);
+                        now.see(none, line.rect);
+                        if line.clicked() {
+                            chosen = Some(Do::Go(typed.clone()));
+                        }
                     }
                     for (index, known) in self.suggestions.found.iter().enumerate() {
                         let on = self.suggestions.picked == Some(index);
@@ -706,17 +780,19 @@ impl View<'_> {
                         let site = url::Url::parse(&known.url).ok();
                         let site = site.and_then(|u| site_of(&u)).unwrap_or_default();
                         let note = if note.is_empty() { site.as_str() } else { note };
-                        let line = row(ui, on, Some(sign), title, note, space);
+                        let line = choice_row(ui, on, sign, title, note, space);
+                        now.see(on, line.rect);
                         if line.on_hover_text(shorten(&known.url, 200)).clicked() {
                             chosen = Some(go_to(known));
                         }
                     }
+                    now.draw(ui, chosen_color());
                 });
             });
         if let Some(does) = chosen {
             self.actions.push(does);
             self.suggestions.found.clear();
-        } else if !*self.editing && !ui.input(|i| i.pointer.any_down()) {
+        } else if !editing && !ui.input(|i| i.pointer.any_down()) {
             // The field lost the keyboard to something else than a row here.
             self.suggestions.found.clear();
         }
@@ -746,7 +822,8 @@ mod tests {
                 ("aegis://settings", false),
                 ("words", false),
             ] {
-                let job = painted(ui, text, plain);
+                let font = TextStyle::Body.resolve(ui.style());
+                let job = painted(&font, text, plain);
                 assert_eq!(job.text, text);
                 let clear = job
                     .sections

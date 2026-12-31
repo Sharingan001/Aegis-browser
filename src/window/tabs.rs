@@ -144,7 +144,7 @@ impl View<'_> {
         let whole = PINNED * pins as f32 + width * (count - pins) as f32;
         let id = Id::new("tab row");
         // Right after the start, everything is in its place at once.
-        let first = ctx.data(|d| d.get_temp::<f32>(id)).is_none();
+        let first = motion::place(&ctx, id).is_none();
         let space = vec2(motion::glide(&ctx, id, whole, whole), size::TITLE_BAR);
         let (row, _) = ui.allocate_exact_size(space, Sense::hover());
         let mut dragged = None;
@@ -170,7 +170,7 @@ impl View<'_> {
                 dragged = Some(index);
                 let last = start + width * (among - 1) as f32;
                 x = (pointer.x - grab - row.min.x).clamp(start, last);
-                ctx.data_mut(|d| d.insert_temp(id.with("x"), x));
+                motion::put(&ctx, id.with("x"), x);
                 let to = from + ((x - start + width / 2.0) / width) as usize;
                 if to != index {
                     self.actions.push(Do::MoveTab(index, to));
@@ -183,10 +183,28 @@ impl View<'_> {
             ));
         }
         self.closing_tabs(ui, row.min, &places);
+        // What lies behind the tab in front glides to the next one.
+        if let Some(front) = places.get(self.active) {
+            let id = id.with("front");
+            let (x, held) = (front.x_range(), dragged == Some(self.active));
+            let goal = egui::Rangef::new(x.min - row.min.x, x.max - row.min.x);
+            if held {
+                motion::hold(&ctx, id, goal);
+            }
+            let at = motion::follow(&ctx, id, goal);
+            let across = egui::Rangef::new(row.min.x + at.min, row.min.x + at.max - BETWEEN);
+            let mut area = egui::Rect::from_x_y_ranges(across, front.y_range());
+            area = area.shrink2(vec2(0.0, ABOVE));
+            let (c, inside) = (colors(), StrokeKind::Inside);
+            if area.is_positive() {
+                ui.painter()
+                    .rect(area, size::ROUND, c.raised, theme::line(c.edge), inside);
+            }
+        }
         // The dragged one comes last, so that it lies above the others.
         for index in (0..count).filter(|i| Some(*i) != dragged).chain(dragged) {
             let width = if index < pins { PINNED } else { width };
-            self.one_tab(ui, index, places[index], width);
+            self.one_tab(ui, index, places[index], width, Some(index) == dragged);
         }
     }
 
@@ -221,16 +239,24 @@ impl View<'_> {
                 colors().quiet.gamma_multiply(left),
             );
         }
-        let width = |d: &egui::util::IdTypeMap, tab: &Drawn| d.get_temp(tab.id.with("leaving"));
+        leaving.retain(|tab| {
+            motion::place(ctx, tab.id.with("leaving")).is_some_and(|width| width > 0.0)
+        });
         ctx.data_mut(|d| {
-            leaving.retain(|tab| width(d, tab).is_some_and(|w: f32| w > 0.0));
             d.insert_temp(gone, leaving);
             d.insert_temp(before, now);
         });
     }
 
     /// Draws a tab in `area`, which is on its way to being `width` wide.
-    fn one_tab(&mut self, ui: &mut Ui, index: usize, mut area: egui::Rect, width: f32) {
+    fn one_tab(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        mut area: egui::Rect,
+        width: f32,
+        dragged: bool,
+    ) {
         let c = colors();
         let tab = &self.tabs[index];
         let active = index == self.active;
@@ -253,14 +279,16 @@ impl View<'_> {
         button.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, active, &label));
         let front = motion::state(ui.ctx(), id.with("front"), active);
         let over = motion::state(ui.ctx(), id.with("over"), button.contains_pointer());
-        let fill = c
-            .base
-            .lerp_to_gamma(c.surface, over)
-            .lerp_to_gamma(c.raised, front);
-        let edge = if button.has_focus() {
-            c.accent
+        // A dragged one covers the others.
+        let fill = if dragged {
+            c.raised
         } else {
-            c.edge.gamma_multiply(front)
+            c.surface.gamma_multiply(over * (1.0 - front))
+        };
+        let edge = match (button.has_focus(), dragged) {
+            (true, _) => c.accent,
+            (_, true) => c.edge,
+            _ => Color32::TRANSPARENT,
         };
         let edge = theme::line(edge);
         ui.painter()
@@ -410,6 +438,7 @@ impl View<'_> {
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .gap(6.0 * shown - 4.0)
             .show(|ui| {
+                ui.multiply_opacity(shown.max(0.05));
                 ui.set_width(340.0);
                 let (text, focus) = (&mut self.pages.tab_search, &mut self.pages.focus_tabs);
                 search_field(ui, text, focus, "Search your tabs", 400.0);
@@ -418,7 +447,11 @@ impl View<'_> {
                 egui::ScrollArea::vertical()
                     .max_height(highest)
                     .min_scrolled_height(highest)
-                    .show(ui, |ui| self.tab_list_rows(ui));
+                    .show(ui, |ui| {
+                        motion::cascade(ui, TAB_LIST, (), motion::RISE, |ui| {
+                            self.tab_list_rows(ui)
+                        });
+                    });
             });
     }
 

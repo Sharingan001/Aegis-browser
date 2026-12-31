@@ -66,8 +66,9 @@ mod view;
 mod widgets;
 
 use act::{blank, start};
+use bar::Field;
 pub use controls::{Report, check_controls};
-use pages::Pages;
+use pages::{Pages, Typed};
 use view::View;
 
 const MAX_TABS: usize = 50;
@@ -229,11 +230,18 @@ struct Menu {
     at: egui::Pos2,
 }
 
-/// Known pages for what is being typed in the address bar.
+/// Draws the page on the window at a place in pixels, and the size of the page.
+type Picture = (
+    Box<dyn Fn(&egui_glow::glow::Context, euclid::default::Rect<i32>) + Send + Sync>,
+    euclid::default::Size2D<i32>,
+);
+
+/// Known pages for what is being typed.
 struct Suggestions {
     found: Vec<Suggestion>,
     picked: Option<usize>,
-    /// Where the address field is.
+    /// What they belong to, and where it is.
+    field: Field,
     below: egui::Rect,
 }
 
@@ -522,8 +530,8 @@ enum Do {
     Element(usize, String),
     Profiler,
     Copy(String),
-    /// Puts the text of the clipboard in the address bar, and may go there.
-    Paste(bool),
+    /// Puts the text of the clipboard in this field, and may go there.
+    Paste(Field, bool),
     ClearCache,
     /// Opens this part of the sidebar, or closes it.
     Side(String),
@@ -729,6 +737,7 @@ impl App {
             suggestions: Suggestions {
                 found: Vec::new(),
                 picked: None,
+                field: Field::default(),
                 below: egui::Rect::NOTHING,
             },
             panel: None,
@@ -778,7 +787,7 @@ impl App {
             let scale = browser.window.scale_factor() as f32;
             let view = browser.engine().open(first, scale);
             browser.add_tab(Tab::new(view, Some(Page::Start)), false);
-            browser.focus_address = empty;
+            browser.pages.start.focus = empty;
         }
         Ok(browser)
     }
@@ -1036,7 +1045,7 @@ impl Browser {
         self.tabs.insert(at, tab);
         if !behind {
             self.show_tab(at);
-            self.focus_address = empty;
+            self.pages.start.focus = empty;
         }
     }
 
@@ -1058,11 +1067,12 @@ impl Browser {
     fn add_arrived(&mut self, view: WebView) {
         let unused = self.tabs.len() == 1
             && (!self.editing || self.address.is_empty())
+            && self.pages.start.text.is_empty()
             && self
                 .tab()
                 .is_some_and(|t| t.page() == Some(Page::Start) && self.engine().is_unused(&t.view));
         self.add_tab(Tab::new(view, Some(Page::Start)), false);
-        self.focus_address = false;
+        self.pages.start.focus = false;
         if unused {
             self.close_tab(0);
         }
@@ -1085,6 +1095,7 @@ impl Browser {
             }
         }
         self.editing = false;
+        self.pages.start = Typed::default();
         self.wheel = (0.0, 0.0);
         self.menu = None;
         self.find = None;
@@ -1583,6 +1594,7 @@ impl Browser {
         let own = self.tab().and_then(Tab::page);
         // Nobody can see what they type into a page behind one of Aegis's own.
         self.page_has_keys &= own.is_none();
+        self.pages.start.editing &= own == Some(Page::Start);
         self.glide();
         if !self.editing {
             self.address = self.shown_address();
@@ -1615,11 +1627,10 @@ impl Browser {
         let mut actions = Vec::new();
         let mut page = egui::Rect::NOTHING;
         let mut side = egui::Rect::NOTHING;
-        let blit = self
-            .page_context
-            .render_to_parent_callback()
-            .filter(|_| own.is_none())
-            .map(Arc::new);
+        // The page may get another size below, and with it another picture. So what is drawn is
+        // known only once that has happened. The old picture is gone then.
+        let picture: Arc<Mutex<Option<Picture>>> = Arc::default();
+        let shows = own.is_none().then(|| picture.clone());
         let signs = self
             .tab()
             .map_or(Vec::new(), |t| self.engine().signs(&t.view));
@@ -1673,33 +1684,38 @@ impl Browser {
             let ctx = ui.ctx().clone();
             let rooms = clear.then(|| glass::reserve(&ctx));
             side = view.show(ui);
-            page = view.page_room(ui);
-            let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("page").max_rect(page));
+            let seen;
+            (seen, page) = view.page_room(ui);
+            let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("page").max_rect(seen));
             match own {
                 Some(Page::Start) => view.start_page(ui),
                 Some(own) => view.own_page(ui, own),
                 None => {}
             }
-            if let Some(blit) = blit.clone() {
+            if let Some(picture) = shows.clone() {
                 ui.painter().add(egui::PaintCallback {
                     rect: page,
                     callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
-                        let clip = info.viewport_in_pixels();
+                        let Ok(picture) = picture.lock() else { return };
+                        let Some((blit, size)) = &*picture else {
+                            return;
+                        };
+                        // Never larger or smaller than it is, or its text would not be sharp.
+                        let at = info.viewport_in_pixels();
+                        let below = info.screen_size_px[1] as i32 - at.top_px - size.height;
                         blit(
                             painter.gl(),
-                            Rect::new(
-                                Point2D::new(clip.left_px, clip.from_bottom_px),
-                                Size2D::new(clip.width_px, clip.height_px),
-                            ),
+                            Rect::new(Point2D::new(at.left_px, below), *size),
                         );
                     })),
                 });
+                view.trim(ui, seen, page);
             }
-            view.page_edge(ui, page);
+            view.page_edge(ui, seen);
             view.sidebar(ui, side);
-            view.show_above(ui, page, own.is_none());
+            view.show_above(ui, seen, own.is_none());
             if hint.is_some() {
-                view.full_screen_hint(ui, page);
+                view.full_screen_hint(ui, seen);
             }
             if let Some(rooms) = rooms {
                 glass::fill(&ctx, rooms);
@@ -1710,15 +1726,19 @@ impl Browser {
         let scale = ctx.pixels_per_point();
         self.page = Rect::new(
             Point2D::new(page.left() * scale, page.top() * scale).round(),
-            Size2D::new(
-                (page.width() * scale).floor(),
-                (page.height() * scale).floor(),
-            ),
+            Size2D::new(page.width() * scale, page.height() * scale).round(),
         );
         self.fit_page();
         self.set_up_ime();
         if let Some(tab) = self.tab() {
             tab.view.paint();
+        }
+        if let (Some(blit), Ok(mut picture)) = (
+            self.page_context.render_to_parent_callback(),
+            picture.lock(),
+        ) {
+            let size = self.page_context.size();
+            *picture = Some((blit, Size2D::new(size.width as i32, size.height as i32)));
         }
         let _ = self.window_context.make_current();
         self.window_context.prepare_for_rendering();

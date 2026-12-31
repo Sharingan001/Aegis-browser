@@ -102,6 +102,8 @@ pub mod size {
     /// Icons in buttons, and beside a line of text.
     pub const ICON: f32 = 15.0;
     pub const ICON_SMALL: f32 = 12.0;
+    /// The signs of the kinds of windows.
+    pub const SIGN: f32 = 20.0;
     /// The widest that a page of text and settings gets.
     pub const PAGE: f32 = 780.0;
 }
@@ -294,8 +296,6 @@ pub mod icon {
     pub const RESTORE: char = '\u{e923}';
     pub const GLOBE: char = '\u{e774}';
     pub const SHIELD: char = '\u{ea18}';
-    pub const BANK: char = '\u{e825}';
-    pub const ROUTE: char = '\u{e968}';
     pub const UP: char = '\u{e70e}';
     pub const DOWN: char = '\u{e70d}';
     pub const STAR: char = '\u{e734}';
@@ -550,9 +550,97 @@ pub fn logo(painter: &Painter, area: Rect) {
     painter.circle_filled(area.min + vec2(x, y) * scale, radius * scale, core);
 }
 
+/// What stands for a kind of window, as lines on a square of 24 units. The font of the icons has
+/// no set of signs for them: some are crowded at this size, and Windows 10 has only half of them.
+fn sign_lines(preset: &str) -> Vec<Vec<Vec2>> {
+    let round = |x: f32, y: f32, width: f32, height: f32| -> Vec<Vec2> {
+        let turn = |part: u8| f32::from(part) / 32.0 * std::f32::consts::TAU;
+        let at = |part| vec2(x + width * turn(part).cos(), y + height * turn(part).sin());
+        (0..=32).map(at).collect()
+    };
+    let bend = |curve| (0..=10_u8).map(move |part| along(curve, f32::from(part) / 10.0).0);
+    let line = |points: &[(f32, f32)]| points.iter().map(|&(x, y)| vec2(x, y)).collect();
+    // One half and the same half on the other side, back to where it began.
+    let both = |half: Vec<Vec2>| -> Vec<Vec2> {
+        let other = half.iter().rev().map(|at| vec2(24.0 - at.x, at.y));
+        half.iter().copied().chain(other).collect()
+    };
+    match preset {
+        // A shield with a keyhole.
+        "guarded" => {
+            let top = [(12.0, 2.9), (14.4, 4.7), (17.0, 5.6), (19.6, 5.7)];
+            let side = [(19.6, 11.4), (19.6, 16.0), (16.8, 19.3), (12.0, 21.1)];
+            vec![
+                both(bend(top).chain(bend(side)).collect()),
+                round(12.0, 10.6, 1.7, 1.7),
+                line(&[(12.0, 12.3), (12.0, 15.2)]),
+            ]
+        }
+        // A house with columns.
+        "banking" => vec![
+            line(&[(12.0, 3.4), (20.8, 8.8), (3.2, 8.8), (12.0, 3.4)]),
+            line(&[(6.5, 11.6), (6.5, 17.2)]),
+            line(&[(12.0, 11.6), (12.0, 17.2)]),
+            line(&[(17.5, 11.6), (17.5, 17.2)]),
+            line(&[(3.2, 20.2), (20.8, 20.2)]),
+        ],
+        // A flask, as in a laboratory.
+        "research_tor" => {
+            let foot = [(19.0, 18.0), (19.8, 19.6), (18.9, 20.8), (17.2, 20.8)];
+            let neck = line(&[(14.6, 3.2), (14.6, 9.4)]);
+            let half: Vec<Vec2> = neck.into_iter().chain(bend(foot)).collect();
+            vec![
+                both(half),
+                line(&[(8.0, 3.2), (16.0, 3.2)]),
+                line(&[(6.7, 14.8), (17.3, 14.8)]),
+            ]
+        }
+        // A globe.
+        _ => vec![
+            round(12.0, 12.0, 9.0, 9.0),
+            round(12.0, 12.0, 4.1, 9.0),
+            line(&[(3.6, 9.0), (20.4, 9.0)]),
+            line(&[(3.6, 15.0), (20.4, 15.0)]),
+        ],
+    }
+}
+
+/// Draws the sign for windows with this preset. Its lines are as wide as those of the icons.
+pub fn window_sign(painter: &Painter, middle: egui::Pos2, preset: &str, color: Color32) {
+    let scale = size::SIGN / 24.0;
+    let corner = middle - Vec2::splat(size::SIGN / 2.0);
+    for points in sign_lines(preset) {
+        let points = points.into_iter().map(|at| corner + at * scale).collect();
+        painter.line(points, line(color));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_window_has_a_sign_of_its_own() {
+        let mut seen: Vec<Vec<Vec<Vec2>>> = Vec::new();
+        for preset in crate::preset::PRESETS
+            .iter()
+            .filter(|p| p.blocked.is_none())
+        {
+            let lines = sign_lines(preset.name);
+            let points: Vec<Vec2> = lines.iter().flatten().copied().collect();
+            let (min, max) = points
+                .iter()
+                .fold((points[0], points[0]), |(min, max), at| {
+                    (min.min(*at), max.max(*at))
+                });
+            // In the middle of the square, all about as large, and the same on both sides.
+            assert!((min.x + max.x - 24.0).abs() < 0.1, "{}", preset.name);
+            assert!((min.y + max.y - 24.0).abs() < 0.5, "{}", preset.name);
+            assert!((16.5..=18.5).contains(&(max.y - min.y)), "{}", preset.name);
+            assert!(!seen.contains(&lines), "{}", preset.name);
+            seen.push(lines);
+        }
+    }
 
     #[test]
     fn colors_are_readable_in_every_palette_with_every_accent() {

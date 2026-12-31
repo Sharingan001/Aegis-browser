@@ -12,8 +12,9 @@ use url::Url;
 use winit::dpi::PhysicalSize;
 use winit::window::Fullscreen;
 
-use super::bar::DOWNLOADS;
+use super::bar::{DOWNLOADS, Field};
 use super::dock::Part;
+use super::pages::Typed;
 use super::start::MAX_TILES;
 use super::tabs::TAB_LIST;
 use super::{Again, Browser, Clear, Do, Find, Full, MAX_TABS, Page, Panel, Tab};
@@ -221,7 +222,7 @@ impl Browser {
             }
             Do::Profiler => self.toggle_profiler(),
             Do::Copy(text) => self.engine().copy(text),
-            Do::Paste(go) => self.paste(go),
+            Do::Paste(field, go) => self.paste(field, go),
             Do::ClearCache => {
                 self.engine().clear_cache();
                 self.tell("The cache is empty.");
@@ -499,7 +500,7 @@ impl Browser {
         }
     }
 
-    fn paste(&mut self, go: bool) {
+    fn paste(&mut self, field: Field, go: bool) {
         let text = self.egui.egui_winit.clipboard_text().unwrap_or_default();
         // An address has one line. Others may come from what was copied around it.
         let line = text.lines().map(str::trim).find(|line| !line.is_empty());
@@ -508,6 +509,8 @@ impl Browser {
             self.tell("There is no text to paste.");
         } else if go {
             self.go(&line);
+        } else if field == Field::Start {
+            (self.pages.start.text, self.pages.start.focus) = (line, true);
         } else {
             self.address = line;
             self.editing = true;
@@ -534,8 +537,13 @@ impl Browser {
                 self.drop_warning(&view);
                 self.engine().navigate(&view, url);
                 self.page_has_keys = true;
+                self.pages.start = Typed::default();
             }
-            _ => self.tell("Enter a web address, such as example.com."),
+            _ => {
+                // What was typed on the start page is still there, so it can be corrected.
+                self.pages.start.focus = !self.pages.start.text.is_empty();
+                self.tell("Enter a web address, such as example.com.");
+            }
         }
     }
 
@@ -566,7 +574,7 @@ impl Browser {
                 self.engine().navigate(&view, blank());
             }
         }
-        self.focus_address = true;
+        self.pages.start.focus = true;
         self.update_title();
     }
 

@@ -1,14 +1,15 @@
-//! The sidebar: icons beside the page, and next to them one list at a time. It slides over
-//! the page, and the page makes room only once it has arrived, because pages are laid out
-//! anew for every width.
+//! The sidebar: icons beside the page, and next to them one list at a time. It pushes the page
+//! aside. A site moves along as it is and gets its new width only at one end of the way, because
+//! sites are laid out anew for every width.
 
 use egui::{Id, Layout, Rect, RichText, ScrollArea, Sense, Ui, vec2};
 
 use super::view::View;
 use super::widgets::{
-    button, caption, empty, from_right, icon_button, icon_toggle, row, search_field,
+    Chosen, button, caption, chosen_color, empty, from_right, icon_button, icon_choice,
+    icon_toggle, row, search_field,
 };
-use super::{Do, ago, motion, shorten};
+use super::{Do, Page, ago, motion, shorten};
 use crate::bookmarks::{Bookmark, folders};
 use crate::cell;
 use crate::history::{Filter, Found};
@@ -50,6 +51,9 @@ pub(super) const SIDES: [(Side, &str, char, &str); 7] = [
 pub(super) struct Sidebar {
     /// The list that was open last, by its name.
     pub last: String,
+    /// How much of the open list is there beside the page, from 0 to 1, and how wide that is.
+    pub shown: f32,
+    pub room: f32,
     search: String,
     /// The visits on screen, and what they were made from.
     visits: Vec<Found>,
@@ -80,11 +84,13 @@ impl View<'_> {
         if open {
             self.pages.side.last.clone_from(&self.settings.sidebar);
         }
-        let shown = motion::open(ui.ctx(), "sidebar", open);
+        let shown = motion::slide(ui.ctx(), "sidebar", open);
         let mut area = ui.available_rect_before_wrap();
-        let width = size::SIDEBAR.min(area.width() - 60.0);
-        area.max.x = area.min.x + width * shown;
-        if open && wide && shown == 1.0 {
+        let width = size::SIDEBAR.min(area.width() - 60.0) * shown;
+        area.max.x = area.min.x + width;
+        let side = &mut self.pages.side;
+        (side.shown, side.room) = if wide { (shown, width) } else { (0.0, 0.0) };
+        if side.room > 0.0 {
             egui::Panel::left("sidebar")
                 .frame(egui::Frame::NONE)
                 .show_separator_line(false)
@@ -100,31 +106,39 @@ impl View<'_> {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.vertical_centered(|ui| {
             ui.add_space(4.0);
-            for (_, id, sign, title) in self.sides() {
-                let on = self.settings.sidebar == id;
-                let button = icon_toggle(ui, on, sign, title);
-                // A mark at the edge that grows for the list that is open.
-                let way = motion::state(ui.ctx(), button.id.with("mark"), on);
-                if way > 0.0 {
-                    let half = 8.0 * way;
-                    let middle = button.rect.center().y;
-                    let mark = Rect::from_min_max(
-                        egui::pos2(area.min.x, middle - half),
-                        egui::pos2(area.min.x + 2.0, middle + half),
-                    );
+            motion::cascade(ui, "icons", (), motion::FROM_LEFT, |ui| {
+                let mut chosen = Chosen::new(ui, Id::new("open list"));
+                for (_, id, sign, title) in self.sides() {
+                    let on = self.settings.sidebar == id;
+                    let button = icon_choice(ui, on, sign, title);
+                    chosen.see(on, button.rect);
+                    if button.clicked() {
+                        let next = if on { "" } else { id };
+                        self.actions.push(Do::Side(next.into()));
+                    }
+                }
+                // With it goes a mark at the edge.
+                let marked = chosen.draw(ui, chosen_color());
+                if let Some(marked) = marked.filter(|_| !self.settings.sidebar.is_empty()) {
+                    let along = marked.y_range().shrink(7.0);
+                    let across = egui::Rangef::new(area.min.x, area.min.x + 2.0);
+                    let mark = Rect::from_x_y_ranges(across, along);
                     ui.painter().rect_filled(mark, 1.0, colors().accent);
                 }
-                if button.clicked() {
-                    let next = if on { "" } else { id };
-                    self.actions.push(Do::Side(next.into()));
-                }
-            }
+            });
         });
         let bottom = Layout::bottom_up(egui::Align::Center);
         ui.with_layout(bottom, |ui| {
             ui.add_space(8.0);
             let name = self.named("Settings", Action::Settings);
-            if icon_button(ui, true, icon::SETTINGS, &name).clicked() {
+            let tab = self.tabs.get(self.active);
+            let on = tab.is_some_and(|t| t.page() == Some(Page::Settings));
+            let first = motion::next(ui);
+            let gear = icon_toggle(ui, on, icon::SETTINGS, &name);
+            // It has eight teeth, so it looks the same before and after an eighth of a turn.
+            let turned = motion::slide(ui.ctx(), "gear", on || gear.hovered());
+            motion::turn(ui, first, turned / 8.0);
+            if gear.clicked() {
                 self.actions.push(Do::Run(Action::Settings));
             }
         });
@@ -155,7 +169,7 @@ impl View<'_> {
         ui.interact(whole, ui.id().with("behind"), Sense::CLICK | Sense::DRAG);
         ui.painter().rect_filled(whole, 0.0, c.base);
         // Only where it lies on the page. Beside it, the page has an edge of its own.
-        if shown < width || ui.ctx().content_rect().width() < ROOM {
+        if ui.ctx().content_rect().width() < ROOM {
             let edge = theme::line(c.edge);
             ui.painter().vline(whole.max.x - 0.5, whole.y_range(), edge);
         }
@@ -181,28 +195,29 @@ impl View<'_> {
                 ui.add(egui::Label::new(title).truncate().selectable(false));
             });
         });
-        let below = motion::arrive(ui, "list of the sidebar", title);
-        ui.add_space(6.0 + below);
-        if matches!(side, Side::Bookmarks | Side::History) {
-            let text = &mut self.pages.side.search;
-            search_field(ui, text, &mut false, "Search here", 400.0);
-            ui.add_space(6.0);
-        }
-        ScrollArea::vertical()
-            .id_salt(title)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                match side {
-                    Side::Bookmarks => self.side_bookmarks(ui),
-                    Side::Reading => self.side_reading(ui),
-                    Side::History => self.side_history(ui),
-                    Side::Downloads => self.side_downloads(ui),
-                    Side::Closed => self.side_closed(ui),
-                    Side::Cells => self.side_cells(ui),
-                    Side::Tools => self.side_tools(ui),
-                }
-            });
+        ui.add_space(6.0);
+        motion::cascade(ui, "list", title, motion::FROM_LEFT, |ui| {
+            if matches!(side, Side::Bookmarks | Side::History) {
+                let text = &mut self.pages.side.search;
+                search_field(ui, text, &mut false, "Search here", 400.0);
+                ui.add_space(6.0);
+            }
+            ScrollArea::vertical()
+                .id_salt(title)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    match side {
+                        Side::Bookmarks => self.side_bookmarks(ui),
+                        Side::Reading => self.side_reading(ui),
+                        Side::History => self.side_history(ui),
+                        Side::Downloads => self.side_downloads(ui),
+                        Side::Closed => self.side_closed(ui),
+                        Side::Cells => self.side_cells(ui),
+                        Side::Tools => self.side_tools(ui),
+                    }
+                });
+        });
     }
 
     /// A page to open: in this tab, or with the middle button in a new one.

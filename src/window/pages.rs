@@ -50,6 +50,8 @@ pub(super) struct Pages {
     downloads: Kind,
     pub dock: Dock,
     pub side: Sidebar,
+    /// What is typed in the middle of the start page.
+    pub start: Typed,
     /// The search in the list of all tabs.
     pub tab_search: String,
     pub focus_tabs: bool,
@@ -59,6 +61,14 @@ pub(super) struct Pages {
     pub toast: (String, Option<&'static str>),
     /// Behind the start page.
     pub picture: Option<egui::TextureHandle>,
+}
+
+#[derive(Default)]
+pub(super) struct Typed {
+    pub text: String,
+    pub editing: bool,
+    /// The keyboard goes there with the next frame.
+    pub focus: bool,
 }
 
 /// Which downloads the page shows.
@@ -122,15 +132,14 @@ impl View<'_> {
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 let tab = self.view().map(WebView::id);
-                let below = motion::arrive(ui, "page", (tab, page as usize));
-                ui.add_space(below);
-                match page {
+                let what = (tab, page as usize);
+                motion::cascade(ui, "page", what, motion::RISE, |ui| match page {
                     Page::Settings => self.settings_page(ui),
                     Page::History => self.history_page(ui),
                     Page::Bookmarks => self.bookmarks_page(ui),
                     Page::Downloads => self.downloads_page(ui),
                     Page::Start => {}
-                }
+                });
             });
     }
 

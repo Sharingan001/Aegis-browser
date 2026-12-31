@@ -192,8 +192,7 @@ impl View<'_> {
             });
         });
         ui.separator();
-        let below = motion::arrive(ui, "tool", self.pages.dock.part as usize);
-        ui.add_space(below);
+        motion::arrive(ui, "tool", self.pages.dock.part as usize);
         let tab = self.tabs.get(self.active);
         let site = tab.filter(|t| t.page().is_none()).map(|t| t.view.clone());
         if let Some(site) = &site {

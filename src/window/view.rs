@@ -79,12 +79,10 @@ pub(super) const CELL_COLORS: [(&str, Color32); 6] = [
     ("Brown", Color32::from_rgb(0x7a, 0x52, 0x2a)),
 ];
 
-/// The place of the page in `room`, in whole pixels, so that its text stays sharp. `alone` says
-/// that nothing of the sidebar stands beside it.
-fn card(mut room: egui::Rect, alone: bool, maximized: bool, scale: f32) -> egui::Rect {
-    if alone {
-        room.min.x += size::FRAME;
-    }
+/// The place of the page in `room`, in whole pixels, so that its text stays sharp. `left` is its
+/// distance from what stands beside it.
+fn card(mut room: egui::Rect, left: f32, maximized: bool, scale: f32) -> egui::Rect {
+    room.min.x += left;
     if !maximized {
         room.max -= vec2(size::FRAME, size::FRAME);
     }
@@ -185,16 +183,37 @@ impl View<'_> {
 
     /// Where the page lies: like a card in the frame that the toolbar and the sidebar form.
     /// Where the window reaches the edge of the screen, the page does, too, so that its scroll
-    /// bar is found without looking.
-    pub fn page_room(&self, ui: &Ui) -> egui::Rect {
+    /// bar is found without looking. Returns the part that is seen, and all of a site, which can
+    /// reach out of the window while the sidebar moves.
+    pub fn page_room(&self, ui: &Ui) -> (egui::Rect, egui::Rect) {
         let room = ui.available_rect_before_wrap();
         ui.painter().rect_filled(room, 0.0, colors().base);
         if self.full {
-            return room;
+            return (room, room);
         }
+        let side = &self.pages.side;
+        let mut whole = room;
+        whole.min.x -= side.room;
         // The icons and the list of the sidebar keep their own distance.
-        let alone = room.min.x == ui.ctx().content_rect().min.x;
-        card(room, alone, self.maximized, ui.pixels_per_point())
+        let alone = whole.min.x < ui.ctx().content_rect().min.x + 1.0;
+        let left = if alone { size::FRAME } else { 0.0 };
+        let card = |room, left| card(room, left, self.maximized, ui.pixels_per_point());
+        let seen = card(room, left * (1.0 - side.shown));
+        if side.shown == 1.0 {
+            return (seen, seen);
+        }
+        let whole = card(whole, left).size();
+        (seen, egui::Rect::from_min_size(seen.min, whole))
+    }
+
+    /// Takes away what reaches out of the frame on the right while the sidebar moves.
+    pub fn trim(&self, ui: &Ui, seen: egui::Rect, whole: egui::Rect) {
+        let window = ui.ctx().content_rect();
+        if whole.max.x > seen.max.x && seen.max.x < window.max.x {
+            let mut rest = whole;
+            (rest.min.x, rest.max.x) = (seen.max.x, window.max.x);
+            ui.painter().rect_filled(rest, 0.0, colors().base);
+        }
     }
 
     /// The round corners and the edge of the page. In a window with other rules or cookies
@@ -348,8 +367,8 @@ impl View<'_> {
                             .show(ui, |ui| {
                                 // Without the scroll bar, which would come and go as lines wrap.
                                 ui.set_width(width - 12.0);
-                                motion::arrive(ui, "what the panel shows", what);
-                                self.panel(ui);
+                                let name = "what the panel shows";
+                                motion::cascade(ui, name, what, motion::RISE, |ui| self.panel(ui));
                             });
                     });
             });
@@ -771,9 +790,9 @@ mod tests {
     fn the_page_reaches_the_edge_only_in_a_maximized_window() {
         let room = egui::Rect::from_min_max(egui::pos2(44.0, 85.3), egui::pos2(1000.0, 700.0));
         for scale in [1.0, 1.25, 1.5, 2.0] {
-            let page = card(room, false, true, scale);
+            let page = card(room, 0.0, true, scale);
             assert_eq!((page.min.x, page.max), (44.0, room.max), "{scale}");
-            let page = card(room, false, false, scale);
+            let page = card(room, 0.0, false, scale);
             let gap = room.max - page.max;
             for gap in [gap.x, gap.y] {
                 assert!((gap - size::FRAME).abs() < 0.51 / scale, "{scale}: {gap}");
@@ -782,10 +801,11 @@ mod tests {
                 let pixel = edge * scale;
                 assert!((pixel - pixel.round()).abs() < 0.01, "{scale}: {edge}");
             }
-            assert!(card(room, true, true, scale).min.x > room.min.x, "{scale}");
+            let aside = card(room, size::FRAME, true, scale);
+            assert!(aside.min.x > room.min.x, "{scale}");
         }
         // A window can be smaller than its frame.
         let none = egui::Rect::from_min_size(egui::pos2(0.0, 80.0), vec2(4.0, 2.0));
-        assert!(!card(none, true, false, 1.0).is_negative());
+        assert!(!card(none, size::FRAME, false, 1.0).is_negative());
     }
 }
