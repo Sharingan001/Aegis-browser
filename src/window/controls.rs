@@ -682,17 +682,26 @@ fn check_motion(stage: &mut Stage, above: bool) -> Result<(), String> {
     }
     stage.frame(vec![press(from + way, false)]);
     let after = settle(stage);
-    let same = |(a, b): (&Rect, &Rect)| a.min.distance(b.min) < 1.0;
-    if moves != [(0, 1)] || !after.iter().zip(&three).all(same) {
-        return Err(format!("motion: dragging gave {moves:?} and {after:?}"));
-    }
+    // Back to their order, also for what is tested after a mistake here.
     stage.tabs.swap(0, 1);
+    // From the first tab, because a row that is too long can lie a little further along. How wide
+    // it is depends on the fonts of the computer.
+    let same = |a: &[Rect], b: &[Rect]| {
+        let from = |all: &[Rect], index: usize| all[index].min - all[0].min;
+        let mut both = 0..a.len().min(b.len());
+        both.all(|index| (from(a, index) - from(b, index)).length() < 1.0)
+    };
+    if moves != [(0, 1)] || after.len() != 3 || !same(&after, &three) {
+        return Err(format!(
+            "motion: dragging gave {moves:?}, and {after:?} from {three:?}"
+        ));
+    }
     // The others close the gap of a tab that is gone.
     stage.tabs.remove(1);
     let gap = places(&stage.frame(Vec::new()).1);
     let closed = settle(stage);
     let jumped = gap.len() != 2 || along(&gap[1]) < along(&three[1]) + 1.0;
-    if jumped || !closed.iter().zip(&two).all(same) {
+    if jumped || closed.len() != 2 || !same(&closed, &two) {
         return Err(format!(
             "motion: the gap closed from {gap:?} to {closed:?}, but there were {two:?} and {three:?}"
         ));
