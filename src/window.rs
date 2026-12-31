@@ -7,6 +7,7 @@ use std::fmt::Debug;
 use std::mem;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,7 +26,9 @@ use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
-use winit::platform::windows::{CornerPreference, IconExtWindows, WindowAttributesExtWindows};
+use winit::platform::windows::{
+    CornerPreference, EventLoopBuilderExtWindows, IconExtWindows, WindowAttributesExtWindows,
+};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{CursorIcon, Icon, ResizeDirection, UserAttentionType, Window, WindowId};
 
@@ -65,6 +68,7 @@ mod start;
 mod tabs;
 mod times;
 mod view;
+mod wheel;
 mod widgets;
 
 use act::{blank, start};
@@ -162,6 +166,8 @@ impl Page {
 }
 
 struct Tab {
+    /// Stays the same when a tab that rested gets a new view.
+    id: u64,
     view: WebView,
     /// What the user opened in place of a site. It shows only while the tab is empty. A tab
     /// that a page opened never has one, because pages may write in it.
@@ -171,16 +177,21 @@ struct Tab {
     icon: Option<egui::TextureHandle>,
     /// Pinned tabs come before all others.
     pinned: bool,
+    /// Since when it is not in front, or when it was last asked whether it can rest.
+    left: Option<Instant>,
 }
 
 impl Tab {
     fn new(view: WebView, own: Option<Page>) -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(0);
         Self {
+            id: LAST.fetch_add(1, Ordering::Relaxed),
             view,
             own,
             sleeping: None,
             icon: None,
             pinned: false,
+            left: None,
         }
     }
 
@@ -615,6 +626,7 @@ struct Browser {
     /// What is left of the last turns of the wheel, and when some of it was sent.
     wheel: (f64, f64),
     wheel_at: Instant,
+    movement: wheel::Movement,
     /// When the interface has to be drawn again without an event, such as for a tooltip.
     draw_at: Arc<Mutex<Option<Instant>>>,
     drawn: Instant,
@@ -647,7 +659,9 @@ pub fn run(
     first: Url,
     downloads_dir: PathBuf,
 ) -> Result<(), Box<dyn Error>> {
-    let event_loop = EventLoop::with_user_event().build()?;
+    let event_loop = EventLoop::with_user_event()
+        .with_msg_hook(wheel::see_message)
+        .build()?;
     let mut app = App {
         cell,
         profile: Some(profile),
@@ -777,6 +791,7 @@ impl App {
             border: None,
             wheel: (0.0, 0.0),
             wheel_at: Instant::now(),
+            movement: wheel::Movement::default(),
             draw_at,
             drawn: Instant::now(),
             modifiers: ModifiersState::empty(),
@@ -846,6 +861,7 @@ impl ApplicationHandler<Wake> for App {
                 let next = browser.engine().next_work();
                 at = at.into_iter().chain(next).min();
             }
+            at = at.into_iter().chain(browser.rest_tabs()).min();
             if browser.engine().with_profile(|p| p.history.unsaved) {
                 let save_at = browser.saved_at + SAVE_EVERY;
                 if save_at <= Instant::now() {
@@ -1032,8 +1048,12 @@ impl Browser {
                 Motion::On => true,
                 Motion::Off => false,
             };
+        // Aegis's own pages and lists go as far as those of sites.
+        let step = wheel::points_each_step();
+        let ctx = &self.egui.egui_ctx;
+        ctx.options_mut(|o| o.input_options.line_scroll_speed = step);
         theme::apply(
-            &self.egui.egui_ctx,
+            ctx,
             &settings,
             dark,
             self.moving,
@@ -1095,7 +1115,9 @@ impl Browser {
             at = at.min((self.active + 1).max(pins));
         }
         let empty = tab.page() == Some(Page::Start);
+        let mut tab = tab;
         if behind {
+            tab.left = Some(Instant::now());
             tab.view.hide();
         }
         self.tabs.insert(at, tab);
@@ -1117,6 +1139,72 @@ impl Browser {
             tab.view.hide();
             self.tabs.push(tab);
         }
+    }
+
+    /// Asks tabs that nobody looked at for long whether they can give their memory back. Returns
+    /// when the next one is due.
+    fn rest_tabs(&mut self) -> Option<Instant> {
+        let minutes = self.engine().with_profile(|p| p.settings.rest_tabs);
+        let after = Duration::from_secs(60 * u64::from(minutes));
+        if after.is_zero() {
+            return None;
+        }
+        let now = Instant::now();
+        let mut due = Vec::new();
+        let mut next = None;
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            let rests = tab.sleeping.is_some() || tab.page().is_some() || tab.pinned;
+            let Some(left) = tab.left.filter(|_| !rests) else {
+                continue;
+            };
+            let mut at = left + after;
+            if at <= now {
+                due.push(index);
+                // What it holds now can be sent or stopped later.
+                tab.left = Some(now);
+                at = now + after;
+            }
+            next = Some(next.map_or(at, |next: Instant| next.min(at)));
+        }
+        for index in due {
+            let view = &self.tabs[index].view;
+            // A question about this page may wait for the user.
+            if self.panel.is_none() && self.waiting.is_empty() && !self.engine().has_crashed(view) {
+                self.engine().may_rest(view);
+            }
+        }
+        next
+    }
+
+    /// Ends the page of a tab in the back. Its name and picture stay, and it loads when the user
+    /// opens it.
+    fn rest_tab(&mut self, view: WebViewId) {
+        let scale = self.window.scale_factor() as f32;
+        let tab = self.tabs.iter().position(|t| t.view.id() == view);
+        let Some(index) = tab.filter(|i| *i != self.active) else {
+            return;
+        };
+        let tab = &self.tabs[index];
+        let Some(url) = tab
+            .address()
+            .filter(|_| !tab.pinned && tab.sleeping.is_none())
+        else {
+            return;
+        };
+        let title = tab.title().unwrap_or_default();
+        let empty = self.engine().open(blank(), scale);
+        empty.hide();
+        let tab = &mut self.tabs[index];
+        let old = mem::replace(&mut tab.view, empty);
+        tab.own = Some(Page::Start);
+        tab.sleeping = Some(LastTab {
+            url,
+            title,
+            pinned: false,
+        });
+        self.engine().closed(&old);
+        self.drop_warning(&old);
+        self.window.request_redraw();
     }
 
     /// Adds a page from another window. It takes the place of an unused tab.
@@ -1141,11 +1229,13 @@ impl Browser {
             self.panel = None;
             self.next_question();
         }
-        for (i, tab) in self.tabs.iter().enumerate() {
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
             if i == self.active {
+                tab.left = None;
                 tab.view.show();
                 tab.view.set_focused(true);
             } else {
+                tab.left.get_or_insert_with(Instant::now);
                 tab.view.set_focused(false);
                 tab.view.hide();
             }
@@ -1379,6 +1469,7 @@ impl Browser {
                 }
                 Event::Picture(picture) => self.save_picture(picture),
                 Event::Elements(..) | Event::Element(..) | Event::Source(..) => {}
+                Event::Rests(view) => self.rest_tab(view),
                 Event::Notice(text) => self.tell(text),
                 Event::Downloaded(id, _) => self.say_downloaded(id),
                 Event::Arrived(arrival) => {

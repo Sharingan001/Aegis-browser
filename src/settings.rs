@@ -245,6 +245,8 @@ pub struct Settings {
     pub tabs_beside: bool,
     /// Links that open a new tab bring it to the front.
     pub links_front: bool,
+    /// A tab that nobody looked at for so many minutes gives its memory back. Zero for never.
+    pub rest_tabs: u32,
     /// Asks before several tabs close at once.
     pub ask_close: bool,
     /// The window closes with its last tab.
@@ -326,6 +328,7 @@ impl Default for Settings {
             start_background: Background::default(),
             tabs_beside: false,
             links_front: false,
+            rest_tabs: 60,
             ask_close: false,
             last_tab_closes: true,
             search: SEARCH[0].1.into(),
@@ -407,6 +410,7 @@ impl Settings {
         self.sweep_after_days = self.sweep_after_days.clamp(1, 365);
         self.history_days = self.history_days.clamp(1, 3650);
         self.notice_seconds = self.notice_seconds.min(60);
+        self.rest_tabs = self.rest_tabs.min(1440);
         if !self.search.is_empty() && search_url(&self.search, "a").is_none() {
             self.search = usual.search;
         }

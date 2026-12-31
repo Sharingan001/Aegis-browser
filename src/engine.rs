@@ -22,11 +22,12 @@ use serde_json::{Value, json};
 use servo::user_contents::UserStyleSheet;
 use servo::{
     AuthenticationRequest, ClipboardDelegate, ConsoleLogLevel, CookieSource,
-    CreateNewWebViewRequest, DeviceIntRect, EmbedderControl, EmbedderControlId, EventLoopWaker,
-    InputMethodType, JSValue, LoadStatus, NavigationRequest, Opts, PermissionRequest, PrefValue,
-    Preferences, RenderingContext, ScreenGeometry, Servo, ServoBuilder, ServoDelegate, StorageType,
-    StringRequest, Theme, UserContentManager, UserScript, WebResourceLoad, WebResourceRequest,
-    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WebViewId,
+    CreateNewWebViewRequest, DeviceIntRect, DevicePoint, EmbedderControl, EmbedderControlId,
+    EventLoopWaker, InputMethodType, JSValue, LoadStatus, NavigationRequest, Opts,
+    PermissionRequest, PrefValue, Preferences, RenderingContext, ScreenGeometry, Servo,
+    ServoBuilder, ServoDelegate, StorageType, StringRequest, Theme, UserContentManager, UserScript,
+    WebResourceLoad, WebResourceRequest, WebResourceResponse, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId,
 };
 use url::Url;
 
@@ -78,6 +79,8 @@ pub enum Event {
     Picture(Result<image::RgbaImage, String>),
     Element(WebViewId, Option<Box<Element>>),
     Source(WebViewId, String),
+    /// A page answered [`Engine::may_rest`]: it can load again without losing anything.
+    Rests(WebViewId),
     Notice(String),
     Downloaded(usize, Result<Saved, String>),
     Xray(Url, Result<Vec<Finding>, String>),
@@ -134,6 +137,9 @@ struct Watch {
     /// Hosts of ads and trackers, and a number for each address stopped there. The engine can
     /// ask for one twice, first in advance.
     blocked: BTreeMap<String, HashSet<u64>>,
+    /// The page is the answer to a form that was sent. Asking for its address again would show
+    /// something else.
+    sent: bool,
 }
 
 impl Watch {
@@ -483,8 +489,8 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     prefs.fonts_default_size = settings.page_text.into();
     prefs.fonts_default_monospace_size = u64::from(settings.page_text) * 13 / 16;
     prefs.network_http_cache_disabled = !settings.cache;
-    // Unfinished code is no place to bank.
-    let tries = |name: &str| !preset.is_banking() && settings.experiments.iter().any(|e| e == name);
+    let wanted = |name: &str| settings.experiments.iter().any(|e| e == name);
+    let tries = |name| preset.may_experiment() && wanted(name);
     prefs.dom_web_animations_enabled = tries("animations");
     prefs.mathml_core_enabled = tries("mathml");
     prefs
@@ -681,6 +687,7 @@ impl Rules {
                 site,
                 forwarded: watch.forwarded.take(),
                 blocked: blocked.unwrap_or_default(),
+                sent: watch.sent,
                 ..Watch::default()
             };
         } else if let Some(blocked) = blocked {
@@ -824,6 +831,14 @@ impl Rules {
 
 /// Whether a request only takes the tab somewhere. A link may lead into the network, as in every
 /// browser, but a form could give orders there.
+/// Ends what two fingers enlarged. The size that the user chose for the site stays.
+pub fn not_magnified(webview: &WebView) {
+    if webview.pinch_zoom() > 1.0 {
+        // The engine keeps it at 1 or more.
+        webview.adjust_pinch_zoom(0.0, DevicePoint::zero());
+    }
+}
+
 fn is_visit(request: &WebResourceRequest) -> bool {
     request.is_for_main_frame && matches!(request.method, Method::GET | Method::HEAD)
 }
@@ -1235,6 +1250,9 @@ impl WebViewDelegate for Rules {
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         self.progressed(&webview);
+        if status == LoadStatus::Started {
+            not_magnified(&webview);
+        }
         if status == LoadStatus::HeadParsed {
             let mut hiding = self.hiding.borrow_mut();
             hiding.retain(|h| h.webview != webview);
@@ -1331,6 +1349,7 @@ impl WebViewDelegate for Rules {
                 let mut watches = self.watches.borrow_mut();
                 let watch = watches.entry(webview.id()).or_default();
                 watch.next = Some(url);
+                watch.sent = !is_visit(load.request());
                 watch.blocked.clear();
                 drop(watches);
                 return self.load_checked(webview, load);
@@ -2304,6 +2323,20 @@ impl Engine {
             }
         });
         self.save_lists();
+    }
+
+    /// Asks a page whether it can give its memory back and load again later. Ends in
+    /// [`Event::Rests`], or in nothing if the user would lose something.
+    pub fn may_rest(&self, webview: &WebView) {
+        let sent = |watch: &Watch| watch.sent;
+        let watches = self.rules.watches.borrow();
+        let sent = watches.get(&webview.id()).is_some_and(sent);
+        drop(watches);
+        if !sent && !self.is_loading(webview) {
+            self.question(webview, diagnostics::LOSES.into(), |id, answer| {
+                (answer == "nothing").then_some(Event::Rests(id))
+            });
+        }
     }
 
     /// Asks a page for its timing and storage. Ends in [`Event::Inspected`].

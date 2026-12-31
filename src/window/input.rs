@@ -16,13 +16,10 @@ use winit::keyboard::{
 };
 use winit::window::{CursorIcon, ResizeDirection};
 
+use super::wheel::{add_turn, magnified, with_control};
 use super::{Browser, Do, Tab};
 use crate::palette::{Action, COMMANDS};
 use crate::shortcuts;
-
-const LINE_HEIGHT: f64 = 76.0;
-/// Seconds in which a turn of the wheel covers most of its way.
-const WHEEL_TIME: f64 = 0.06;
 
 impl Browser {
     /// The place of the mouse, as the interface counts it.
@@ -73,7 +70,7 @@ impl Browser {
         let passed = self.wheel_at.elapsed().as_secs_f64();
         self.wheel_at = Instant::now();
         let part = if self.moving {
-            1.0 - (-passed / WHEEL_TIME).exp()
+            self.movement.part(passed)
         } else {
             1.0
         };
@@ -81,6 +78,38 @@ impl Browser {
         let (dx, dy) = (step(x), step(y));
         self.wheel = (x - dx, y - dy);
         self.send_wheel(dx, dy);
+        self.window.request_redraw();
+    }
+
+    /// Steps of the wheel, or parts of them from a touchpad.
+    fn turn(&mut self, x: f64, y: f64) {
+        let tor = self.engine().preset().uses_tor();
+        let (dx, dy) = self.movement.step(Instant::now(), x, y, tor);
+        if with_control() || self.modifiers.control_key() {
+            self.wheel = (0.0, 0.0);
+            // Two fingers that move apart enlarge the page like a glass, and a wheel lays it out
+            // anew in another size.
+            if self.movement.fine {
+                if let Some(tab) = self.tab() {
+                    let at = self.point_in_page();
+                    tab.view.adjust_pinch_zoom(magnified(y), at);
+                }
+                self.window.request_redraw();
+            } else if y != 0.0 {
+                self.act(Do::Run(if y > 0.0 {
+                    Action::ZoomIn
+                } else {
+                    Action::ZoomOut
+                }));
+            }
+            return;
+        }
+        if self.wheel == (0.0, 0.0) {
+            self.wheel_at = Instant::now();
+        }
+        let scale = self.window.scale_factor();
+        self.wheel.0 = add_turn(self.wheel.0, dx * scale);
+        self.wheel.1 = add_turn(self.wheel.1, dy * scale);
         self.window.request_redraw();
     }
 
@@ -187,20 +216,8 @@ impl Browser {
             }
             WindowEvent::MouseWheel { delta, .. } if self.over_page() => {
                 match delta {
-                    MouseScrollDelta::LineDelta(_, y) if self.modifiers.control_key() => {
-                        self.act(Do::Run(if *y > 0.0 {
-                            Action::ZoomIn
-                        } else {
-                            Action::ZoomOut
-                        }));
-                    }
                     MouseScrollDelta::LineDelta(x, y) => {
-                        if self.wheel == (0.0, 0.0) {
-                            self.wheel_at = Instant::now();
-                        }
-                        self.wheel.0 = add_turn(self.wheel.0, f64::from(*x) * LINE_HEIGHT);
-                        self.wheel.1 = add_turn(self.wheel.1, f64::from(*y) * LINE_HEIGHT);
-                        self.window.request_redraw();
+                        self.turn(f64::from(*x), f64::from(*y));
                     }
                     MouseScrollDelta::PixelDelta(p) => self.send_wheel(p.x, p.y),
                 }
@@ -426,11 +443,6 @@ fn border((x, y): (f32, f32), size: (f32, f32), scale: f32) -> Option<ResizeDire
     })
 }
 
-/// Turning the wheel the other way stops the page first, instead of only slowing it.
-fn add_turn(left: f64, turn: f64) -> f64 {
-    if left * turn < 0.0 { turn } else { left + turn }
-}
-
 fn point(position: PhysicalPosition<f64>) -> DevicePoint {
     DevicePoint::new(position.x as f32, position.y as f32)
 }
@@ -501,12 +513,5 @@ mod tests {
         assert_eq!(at(500.0, 799.0), Some(South));
         assert_eq!(at(20.0, 1.0), Some(NorthWest));
         assert_eq!(at(999.0, 780.0), Some(SouthEast));
-    }
-
-    #[test]
-    fn turning_the_wheel_back_stops_the_page_first() {
-        assert_eq!(add_turn(100.0, 76.0), 176.0);
-        assert_eq!(add_turn(100.0, -76.0), -76.0);
-        assert_eq!(add_turn(0.0, 76.0), 76.0);
     }
 }

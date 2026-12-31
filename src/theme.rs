@@ -431,16 +431,11 @@ pub mod icon {
     pub const SETTINGS: char = '\u{e713}';
     pub const HISTORY: char = '\u{e81c}';
     pub const DOWNLOAD: char = '\u{e896}';
-    pub const CODE: char = '\u{e943}';
-    pub const LOOK: char = '\u{e790}';
-    pub const KEYBOARD: char = '\u{e765}';
     pub const FOLDER: char = '\u{e8b7}';
     pub const DELETE: char = '\u{e74d}';
-    pub const COOKIES: char = '\u{e8f1}';
     pub const WINDOWS: char = '\u{e737}';
     pub const INFO: char = '\u{e946}';
     pub const UNDO: char = '\u{e7a7}';
-    pub const BELL: char = '\u{ea8f}';
     pub const EDIT: char = '\u{e70f}';
     pub const HOME: char = '\u{e80f}';
     pub const LOCK: char = '\u{e72e}';
@@ -451,8 +446,6 @@ pub mod icon {
     pub const READ_LATER: char = '\u{e736}';
     pub const OPEN: char = '\u{e8a7}';
     pub const WARNING: char = '\u{e7ba}';
-    pub const PEOPLE: char = '\u{e716}';
-    pub const TOOLS: char = '\u{ec7a}';
     pub const CHEVRON: char = '\u{e76c}';
     pub const PERMISSIONS: char = '\u{e8d7}';
 }

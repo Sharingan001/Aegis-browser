@@ -169,6 +169,11 @@ const SCENARIOS: &[Scenario] = &[
     ("visible_parts_are_noticed", visible_parts_are_noticed),
     ("layers_lie_in_order", layers_lie_in_order),
     ("scroll_bars_work", scroll_bars_work),
+    (
+        "tabs_rest_only_if_nothing_is_lost",
+        tabs_rest_only_if_nothing_is_lost,
+    ),
+    ("two_fingers_enlarge_a_page", two_fingers_enlarge_a_page),
     ("busy_pages_go_on_scrolling", busy_pages_go_on_scrolling),
     ("sound_and_video_play", sound_and_video_play),
     ("films_in_pieces_play", films_in_pieces_play),
@@ -706,6 +711,7 @@ struct Browser {
     elements: Vec<Elements>,
     element: Vec<Option<Box<Element>>>,
     sources: Vec<String>,
+    rests: usize,
     controls: Vec<EmbedderControl>,
     icons: usize,
     pictures: Vec<(u32, u32)>,
@@ -799,6 +805,7 @@ impl Browser {
             elements: Vec::new(),
             element: Vec::new(),
             sources: Vec::new(),
+            rests: 0,
             controls: Vec::new(),
             icons: 0,
             pictures: Vec::new(),
@@ -836,6 +843,7 @@ impl Browser {
                 Event::Elements(_, found) => self.elements.push(*found),
                 Event::Element(_, found) => self.element.push(found),
                 Event::Source(_, text) => self.sources.push(text),
+                Event::Rests(_) => self.rests += 1,
                 // The place where an input method would write is nothing to answer.
                 Event::Control(_, EmbedderControl::InputMethod(_)) => {}
                 Event::Control(_, control) => self.controls.push(control),
@@ -4663,6 +4671,42 @@ fn busy_pages_go_on_scrolling(dir: &Path) {
     b.settle();
     assert_eq!(b.js("String(scrollY)"), text("410"));
 }
+
+/// Two fingers on a touchpad enlarge a page like a glass, without laying it out anew, and the next
+/// page has its usual size again (D-089).
+fn two_fingers_enlarge_a_page(dir: &Path) {
+    let server = Server::start(|path| {
+        let title = if path == "/next" { "next" } else { "start" };
+        page(
+            "",
+            &format!(
+                "<title>{title}</title><style>body {{ margin: 0; background: blue }}
+                div {{ width: 100px; height: 100px; background: red }}</style><div></div>"
+            ),
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    let beside = |b: &mut Browser| b.see(|at| at(150, 150));
+    assert_eq!(beside(&mut b), [0, 0, 255, 255]);
+    let width = b.js("String(innerWidth)");
+    b.tab.adjust_pinch_zoom(2.0, DevicePoint::zero());
+    b.wait("the page to be larger", |b| beside(b) == [255, 0, 0, 255]);
+    assert_eq!(b.tab.pinch_zoom(), 2.0);
+    assert_eq!(b.js("String(innerWidth)"), width);
+    assert_eq!(b.tab.page_zoom(), 1.0);
+    // It never gets smaller than it is.
+    b.tab.adjust_pinch_zoom(0.1, DevicePoint::zero());
+    b.wait("the page as it was", |b| beside(b) == [0, 0, 255, 255]);
+    b.tab.adjust_pinch_zoom(3.0, DevicePoint::zero());
+    b.wait("the page to be larger", |b| beside(b) == [255, 0, 0, 255]);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/next"));
+    b.wait_title("next");
+    b.wait("the usual size", |b| beside(b) == [0, 0, 255, 255]);
+    assert_eq!(b.tab.pinch_zoom(), 1.0);
+}
+
 /// Long texts end with "…" where they are cut, as on GitHub, or after some lines, as on Reddit
 /// (patches 26 and 27, D-061).
 fn long_texts_end_with_dots(dir: &Path) {
@@ -5084,6 +5128,66 @@ fn films_in_pieces_play(dir: &Path) {
         ),
         text("closed,0,NaN,InvalidStateError")
     );
+}
+
+/// A tab that nobody looks at gives its memory back only if the user loses nothing by it (D-090).
+fn tabs_rest_only_if_nothing_is_lost(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>start</title><form method=post action=/sent><input id=name value=usual>
+            <input id=box type=checkbox checked><textarea id=long>usual</textarea>
+            <input type=hidden value=x></form><div id=text contenteditable></div>
+            <iframe id=frame srcdoc='<input>'></iframe><audio id=film></audio>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    let open = |b: &mut Browser| {
+        b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+        b.wait("the page", |b| {
+            b.js("location.pathname + (window.film ? '' : '?')") == text("/")
+                && !b.engine.is_loading(&b.tab)
+        });
+    };
+    let rests = |b: &mut Browser| {
+        b.rests = 0;
+        b.engine.may_rest(&b.tab);
+        // The page answers in the order in which it was asked.
+        b.js("0");
+        b.rests == 1
+    };
+    open(&mut b);
+    assert!(rests(&mut b), "a page that nobody used");
+    b.js("document.title = 'start'; scrollTo(0, 5); 0");
+    assert!(rests(&mut b), "a page that changed itself");
+    for (use_it, undo) in [
+        (
+            "document.getElementById('name').value = 'typed'",
+            "document.getElementById('name').value = 'usual'",
+        ),
+        ("box.checked = false", "box.checked = true"),
+        ("long.value = 'typed'", "long.value = 'usual'"),
+        ("text.textContent = 'typed'", "text.textContent = ''"),
+        ("frame.focus()", "frame.blur()"),
+        ("onbeforeunload = () => 'wait'", "onbeforeunload = null"),
+        (
+            "Object.defineProperty(film, 'paused', { value: false, configurable: true })",
+            "delete film.paused",
+        ),
+    ] {
+        b.js(&format!("{use_it}; 0"));
+        assert!(!rests(&mut b), "{use_it}");
+        b.js(&format!("{undo}; 0"));
+        assert!(rests(&mut b), "{undo}");
+    }
+    // Asking for the answer to a form again would show something else, or send it twice.
+    b.js("document.forms[0].submit(); 0");
+    b.wait("its answer", |b| {
+        b.js("location.pathname") == text("/sent") && !b.engine.is_loading(&b.tab)
+    });
+    assert!(!rests(&mut b), "the answer to a form");
+    open(&mut b);
+    assert!(rests(&mut b), "the page after it");
 }
 
 /// A film with sound plays, jumps and ends, but makes no sound before the user has clicked (D-052).

@@ -95,6 +95,7 @@ closes, except files you download.
 - **A start page** with the last two sites as small pictures, your own shortcuts, picture and clock. It loads nothing from the internet, and the pictures of sites are never saved.
 - **Tabs** that move with the pointer, reopen, duplicate, and come back at the next start if you want.
   Pinned tabs always come back. The address bar finds tabs that are already open.
+- **Unused tabs rest:** after an hour they give their memory back, and load again when you open them. Never with typed text, sound or a pin.
 - **Default browser:** links in other programs open in Standard, if you choose Aegis in Windows.
 - **Settings** in 16 groups with search: seven color themes, each dark and light, accent color, font, text size,
   density, animations, search engine, DNS server, cache, start page and shortcuts.

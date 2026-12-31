@@ -23,11 +23,7 @@ const EVERY: Duration = Duration::from_millis(500);
 /// Whether a window may keep pictures of what the user visits. Only what stands in the history
 /// anyway, and never in windows for a bank or for Tor.
 pub(super) fn allowed(cell: &Cell, settings: &Settings) -> bool {
-    let preset = cell.preset;
-    cell.keeps_data()
-        && matches!(preset.name, "standard" | "guarded")
-        && preset.keeps_history(settings)
-        && settings.start_recent
+    cell.preset.keeps_pictures(cell.keeps_data(), settings)
 }
 
 struct Shot {

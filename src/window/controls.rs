@@ -304,7 +304,7 @@ impl Scene<'_> {
             }
             report.tested.push(title);
             // Each section of the settings has a scene of its own.
-            let section = SECTIONS.iter().any(|(_, _, section)| *section == name);
+            let section = SECTIONS.iter().any(|(_, section)| *section == name);
             let opened =
                 did.is_empty() && !section && !is_field(node) && node.role() != Role::ColorWell;
             let more = after
@@ -736,7 +736,7 @@ pub fn check_controls(
         time: 1.0,
         step: 0.4,
         // High enough that nothing has to be scrolled into view.
-        size: vec2(width, 6000.0),
+        size: vec2(width, 9000.0),
         applied,
         tabs: vec![
             Tab::new(webview.clone(), None),
@@ -839,7 +839,7 @@ pub fn check_controls(
             });
         }
     }
-    for (section, _, name) in SECTIONS {
+    for (section, name) in SECTIONS {
         scenes.push(Scene {
             name: format!("Settings, {name}"),
             set: Box::new(move |stage| {

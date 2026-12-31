@@ -142,6 +142,20 @@ pub fn address_towards(ip: IpAddr) -> Option<IpAddr> {
     }
 }
 
+/// How far the wheel goes with each step, as the user chose it in Windows: letters to the side, and
+/// lines up or down. `u32::MAX` means a whole page.
+pub fn lines_each_step() -> (u32, u32) {
+    const SPI_GETWHEELSCROLLLINES: u32 = 0x0068;
+    const SPI_GETWHEELSCROLLCHARS: u32 = 0x006c;
+    let read = |what| {
+        let mut count = 3;
+        // SAFETY: Windows writes one number to where the pointer leads.
+        unsafe { SystemParametersInfoW(what, 0, &mut count, 0) };
+        count.cast_unsigned()
+    };
+    (read(SPI_GETWHEELSCROLLCHARS), read(SPI_GETWHEELSCROLLLINES))
+}
+
 /// Whether the user left "Animation effects" on in the settings of Windows.
 pub fn animations() -> bool {
     const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;

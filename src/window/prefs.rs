@@ -2,15 +2,17 @@
 //! restart.
 
 use egui::{
-    Align, Button, Color32, Frame, Layout, Margin, RichText, ScrollArea, Sense, TextEdit, Ui, vec2,
+    Align, Button, Color32, Frame, Layout, Margin, RichText, ScrollArea, Sense, TextEdit,
+    TextStyle, Ui, vec2,
 };
 
+use super::column::lit_bar;
 use super::pages::confirm;
 use super::view::{CELL_COLORS, View};
 use super::widgets::{
-    Chosen, Look, button, button_if, called, choice_row, chosen_color, colored, combo, empty,
-    faded, icon_button, list, numbers, option, primary, say_chosen, search_field, segments, title,
-    toggle, turn_by, write_in,
+    Chosen, Look, button, button_if, called, colored, combo, empty, faded, icon_button, list,
+    name_it, numbers, option, primary, say_chosen, search_field, segments, title, toggle, turn_by,
+    write_in,
 };
 use super::{Do, ago, motion};
 use crate::address::sites_in;
@@ -47,23 +49,26 @@ pub(super) enum Section {
     About,
 }
 
-pub(super) const SECTIONS: [(Section, char, &str); 16] = [
-    (Section::General, icon::SETTINGS, "General"),
-    (Section::Appearance, icon::LOOK, "Appearance"),
-    (Section::Start, icon::HOME, "Start page"),
-    (Section::Tabs, icon::WINDOWS, "Tabs"),
-    (Section::Search, icon::SEARCH, "Search and address bar"),
-    (Section::Privacy, icon::SHIELD, "Privacy and security"),
-    (Section::Permissions, icon::PERMISSIONS, "Site permissions"),
-    (Section::Sites, icon::COOKIES, "Site data"),
-    (Section::Downloads, icon::DOWNLOAD, "Downloads"),
-    (Section::Cells, icon::PEOPLE, "Cells"),
-    (Section::Shortcuts, icon::KEYBOARD, "Keyboard"),
-    (Section::Notices, icon::BELL, "Notices"),
-    (Section::Data, icon::FOLDER, "Your data"),
-    (Section::Advanced, icon::TOOLS, "Advanced"),
-    (Section::Developer, icon::CODE, "Developer"),
-    (Section::About, icon::INFO, "About"),
+/// With a space before those that begin something else.
+const BREAKS: [Section; 3] = [Section::Privacy, Section::Shortcuts, Section::Advanced];
+
+pub(super) const SECTIONS: [(Section, &str); 16] = [
+    (Section::General, "General"),
+    (Section::Appearance, "Appearance"),
+    (Section::Start, "Start page"),
+    (Section::Tabs, "Tabs"),
+    (Section::Search, "Search and address bar"),
+    (Section::Privacy, "Privacy and security"),
+    (Section::Permissions, "Site permissions"),
+    (Section::Sites, "Site data"),
+    (Section::Downloads, "Downloads"),
+    (Section::Cells, "Cells"),
+    (Section::Shortcuts, "Keyboard"),
+    (Section::Notices, "Notices"),
+    (Section::Data, "Your data"),
+    (Section::Advanced, "Advanced"),
+    (Section::Developer, "Developer"),
+    (Section::About, "About"),
 ];
 
 const THEMES: [(Theme, &str); 3] = [
@@ -89,6 +94,164 @@ const LOOKS: [Set; 6] = [
 
 /// How wide the picture of a palette is.
 const SWATCH: f32 = 62.0;
+/// The names of the sections, and the space between them and the settings.
+const SIDE: f32 = 216.0;
+const BESIDE: f32 = 52.0;
+/// How far the light of the pointer reaches: along a line, and to the next ones.
+const ALONG: f32 = 320.0;
+const ACROSS: f32 = 78.0;
+
+/// Settings are read and compared, so they are larger than the rest and have more air.
+fn larger(ui: &mut Ui) {
+    let style = ui.style_mut();
+    for (name, size) in [
+        (TextStyle::Small, 13.25),
+        (TextStyle::Body, 15.5),
+        (TextStyle::Button, 14.5),
+    ] {
+        if let Some(font) = style.text_styles.get_mut(&name) {
+            font.size = size;
+        }
+    }
+    style.spacing.interact_size.y += 6.0;
+    style.spacing.button_padding += vec2(2.0, 1.0);
+}
+
+/// A thin line across the settings. The light of the window runs along it with the pointer.
+fn thin_line(ui: &Ui, y: f32) {
+    let across = ui.max_rect().x_range();
+    ui.painter().hline(across, y, theme::line(colors().edge));
+    let near = ui.rect_contains_pointer(ui.clip_rect());
+    let Some(at) = ui.ctx().pointer_latest_pos().filter(|_| near) else {
+        return;
+    };
+    let strength = 1.0 - (at.y - y).abs() / ACROSS;
+    if strength > 0.0 {
+        let place = egui::Rangef::new(at.x - ALONG / 2.0, at.x + ALONG / 2.0);
+        let seen = ui
+            .clip_rect()
+            .intersect(ui.max_rect().expand2(vec2(0.0, 2.0)));
+        let line = egui::Rect::from_x_y_ranges(place, y - 0.5..=y + 0.75);
+        theme::lit_edge(&ui.painter().with_clip_rect(seen), line, strength * 0.9);
+    }
+}
+
+/// The window in small, as the choices make it. The tabs move to their place in it.
+fn picture(ui: &mut Ui, new: &Settings) {
+    let c = colors();
+    let wide = ui.available_width();
+    let (area, _) = ui.allocate_exact_size(vec2(wide, 236.0), Sense::hover());
+    let ctx = ui.ctx();
+    let above = motion::slide(ctx, "picture: tabs above", new.tabs_above);
+    let small = motion::slide(ctx, "picture: only icons", new.small_column);
+    let lerp = |a: f32, b: f32, way: f32| a + (b - a) * way;
+    let rect = |x: f32, y: f32, w: f32, h: f32| {
+        egui::Rect::from_min_size(area.min + vec2(x, y), vec2(w, h))
+    };
+    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    painter.rect(
+        area,
+        14.0,
+        c.base,
+        theme::line(c.edge),
+        egui::StrokeKind::Inside,
+    );
+    let column = lerp(152.0, 42.0, small);
+    let card = rect(
+        lerp(column, 34.0, above),
+        lerp(9.0, 36.0, above),
+        area.width() - lerp(column, 34.0, above) - 9.0,
+        area.height() - lerp(9.0, 36.0, above) - 9.0,
+    );
+    painter.rect(
+        card,
+        9.0,
+        c.page,
+        theme::line(c.edge),
+        egui::StrokeKind::Inside,
+    );
+    theme::logo(&painter, rect(10.0, 10.0, 15.0, 15.0));
+    let bar = |place: egui::Rect, color: Color32| {
+        painter.rect_filled(place, place.height() / 2.0, color);
+    };
+    for index in 0..3 {
+        let next = index as f32;
+        let beside = rect(9.0, 36.0 + 27.0 * next, lerp(134.0, 24.0, small), 23.0);
+        let row = rect(34.0 + 124.0 * next, 7.0, 118.0, 23.0);
+        let tab = egui::Rect::from_min_max(
+            beside.min.lerp(row.min, above),
+            beside.max.lerp(row.max, above),
+        );
+        let front = index == 1;
+        if front {
+            painter.rect_filled(tab, 6.0, c.raised);
+            let below = egui::Rect::from_x_y_ranges(tab.x_range(), card.top()..=card.top() + 1.5);
+            theme::lit_edge(&painter, below, above);
+            let side = egui::Rect::from_center_size(tab.left_center(), vec2(2.0, 11.0));
+            painter.rect_filled(side, 1.0, c.light.gamma_multiply(1.0 - above));
+        }
+        let color = if front { c.text } else { c.quiet };
+        let sign =
+            egui::Rect::from_center_size(tab.left_center() + vec2(12.0, 0.0), vec2(9.0, 9.0));
+        painter.rect_filled(sign, 3.0, color.gamma_multiply(0.85));
+        let words = (tab.width() - 40.0).min(if front { 62.0 } else { 48.0 });
+        if words > 6.0 {
+            let words =
+                egui::Rect::from_min_size(sign.right_center() + vec2(8.0, -2.0), vec2(words, 4.0));
+            bar(words, color.gamma_multiply(0.7));
+        }
+    }
+    let inside = |x: f32, y: f32, w: f32, h: f32| {
+        egui::Rect::from_min_size(card.min + vec2(x, y), vec2(w, h))
+    };
+    let address = (card.width() * 0.42).min(260.0);
+    let field = inside((card.width() - address) / 2.0, 8.0, address, 19.0);
+    painter.rect_filled(field, 6.0, c.surface);
+    bar(
+        egui::Rect::from_center_size(field.center(), vec2(address * 0.4, 4.0)),
+        c.quiet,
+    );
+    let under = card.top() + 35.0;
+    painter.hline(card.x_range(), under, theme::line(c.edge));
+    // The letters show the font, and the button the color of what Aegis recommends.
+    let text = |x: f32, y: f32, words: &str, font: egui::FontId, color: Color32| {
+        painter.text(
+            card.min + vec2(x, y),
+            egui::Align2::LEFT_TOP,
+            words,
+            font,
+            color,
+        );
+    };
+    text(30.0, 54.0, "Aa", theme::headline(46.0), c.text);
+    let plain = egui::FontId::proportional(14.0);
+    text(
+        118.0,
+        64.0,
+        "Text in this font",
+        theme::strong(17.0),
+        c.text,
+    );
+    text(118.0, 88.0, "Smaller text below it", plain, c.quiet);
+    let button = inside(118.0, 118.0, 92.0, 27.0);
+    painter.rect_filled(button, 7.0, c.primary);
+    bar(
+        egui::Rect::from_center_size(button.center(), vec2(44.0, 4.0)),
+        c.on_primary,
+    );
+    let other = inside(218.0, 118.0, 92.0, 27.0);
+    painter.rect(
+        other,
+        7.0,
+        c.raised,
+        theme::line(c.edge),
+        egui::StrokeKind::Inside,
+    );
+    bar(
+        egui::Rect::from_center_size(other.center(), vec2(44.0, 4.0)),
+        c.text,
+    );
+}
 
 /// A small window in the colors of `palette`, with its name below.
 fn swatch(
@@ -145,44 +308,52 @@ struct Rows<'a> {
     /// The section and the group, shown before the next row that matches.
     heading: Option<&'static str>,
     group: Option<&'static str>,
-    /// The surface of the group that is being drawn, and where it begins.
-    open: Option<(egui::layers::ShapeIdx, f32)>,
+    /// Rows of the group were drawn already.
+    open: bool,
     any: bool,
+    /// The name of the section was drawn last.
+    fresh: bool,
     /// How wide the controls of the next row are, where they need more than usual.
     needs: f32,
+    /// Above and below each row. Less where there are very many.
+    air: i8,
 }
 
 impl Rows<'_> {
     fn section(&mut self, title: &'static str) {
         self.end();
         self.section = title;
+        self.air = 17;
         self.heading = Some(title);
         self.group = None;
     }
 
-    /// Begins a surface of its own, with a name above it.
+    /// Begins a group with a name of its own.
     fn group(&mut self, title: &'static str) {
         self.end();
         self.group = Some(title);
     }
 
-    /// Draws the surface behind the rows since the last group began.
+    /// Draws the line below the last row of a group.
     fn end(&mut self) {
-        let Some((behind, top)) = self.open.take() else {
+        if std::mem::take(&mut self.open) {
+            thin_line(self.ui, self.ui.cursor().min.y);
+        }
+    }
+
+    /// The name of the section, before the first thing in it.
+    fn head(&mut self) {
+        let Some(heading) = self.heading.take() else {
             return;
         };
-        let mut area = self.ui.max_rect();
-        area.min.y = top;
-        area.max.y = self.ui.cursor().min.y;
-        let c = colors();
-        let surface = egui::epaint::RectShape::new(
-            area,
-            size::ROUND_LARGE,
-            c.surface,
-            theme::line(c.edge),
-            egui::StrokeKind::Inside,
-        );
-        self.ui.painter().set(behind, surface);
+        // Among what was found, each section is one of several.
+        let size = if self.words.is_empty() { 30.0 } else { 24.0 };
+        self.ui.add_space(if self.any { 52.0 } else { 0.0 });
+        self.ui
+            .label(RichText::new(heading).font(theme::headline(size)));
+        self.ui.add_space(14.0);
+        self.any = true;
+        self.fresh = true;
     }
 
     fn matches(&self, title: &str, about: &str) -> bool {
@@ -197,30 +368,20 @@ impl Rows<'_> {
         if !self.matches(title, about) {
             return;
         }
+        self.ui.spacing_mut().item_spacing.y = 0.0;
+        self.head();
         let ui = &mut *self.ui;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        if self.open.is_none() {
-            if let Some(heading) = self.heading.take() {
-                ui.add_space(if self.any { 28.0 } else { 0.0 });
-                ui.heading(heading);
-                ui.add_space(if self.group.is_some() { 2.0 } else { 10.0 });
-            }
-            if let Some(group) = self.group.take() {
-                ui.add_space(12.0);
-                let name = RichText::new(group).font(theme::strong(12.5));
-                ui.label(name.color(colors().quiet));
-                ui.add_space(6.0);
-            }
-            let behind = ui.painter().add(egui::Shape::Noop);
-            self.open = Some((behind, ui.cursor().min.y));
-        } else {
-            let area = ui.max_rect().shrink2(vec2(16.0, 0.0));
-            let line = theme::line(colors().edge);
-            ui.painter().hline(area.x_range(), ui.cursor().min.y, line);
+        if !std::mem::replace(&mut self.open, true)
+            && let Some(group) = self.group.take()
+        {
+            ui.add_space(if self.fresh { 8.0 } else { 40.0 });
+            ui.label(RichText::new(group).font(theme::strong(18.0)));
+            ui.add_space(12.0);
         }
-        self.any = true;
+        self.fresh = false;
+        thin_line(ui, ui.cursor().min.y);
         Frame::NONE
-            .inner_margin(Margin::symmetric(16, 9))
+            .inner_margin(Margin::symmetric(0, self.air))
             .show(ui, |ui| row(ui, title, about, needs, add));
     }
 
@@ -269,7 +430,7 @@ impl Rows<'_> {
 fn row(ui: &mut Ui, title: &str, about: &str, needs: f32, add: impl FnOnce(&mut Ui)) {
     ui.set_min_width(ui.available_width());
     let text = |ui: &mut Ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
         ui.label(title);
         if !about.is_empty() {
             ui.label(RichText::new(about).small().color(colors().quiet));
@@ -279,7 +440,7 @@ fn row(ui: &mut Ui, title: &str, about: &str, needs: f32, add: impl FnOnce(&mut 
     let left = (width * 0.56).min(width - needs - 12.0);
     if width < 500.0 || left < 180.0 {
         text(ui);
-        ui.add_space(4.0);
+        ui.add_space(10.0);
         ui.horizontal_wrapped(add);
         return;
     }
@@ -297,7 +458,7 @@ fn row(ui: &mut Ui, title: &str, about: &str, needs: f32, add: impl FnOnce(&mut 
         // A single line of text stands in the middle, too.
         area = area.translate(vec2(0.0, (text.height() - height) / 2.0));
     }
-    area.min.x = text.right() + 12.0;
+    area.min.x = text.right() + 20.0;
     let beside = Layout::right_to_left(Align::Center);
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(beside));
     add(&mut right);
@@ -306,15 +467,45 @@ fn row(ui: &mut Ui, title: &str, about: &str, needs: f32, add: impl FnOnce(&mut 
 
 impl View<'_> {
     pub fn settings_page(&mut self, ui: &mut Ui) {
-        let wide = ui.available_width() >= 700.0;
-        ui.horizontal(|ui| {
-            title(ui, "Settings");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let focus = &mut self.pages.focus_search;
-                let text = &mut self.pages.search;
-                search_field(ui, text, focus, "Search the settings", 280.0);
+        larger(ui);
+        let searching = !self.pages.search.trim().is_empty();
+        if ui.available_width() < 760.0 {
+            self.settings_head(ui);
+            ui.add_space(14.0);
+            let now = SECTIONS.iter().find(|(s, _)| *s == self.pages.section);
+            let list = combo("section")
+                .selected_text(now.map_or("", |(_, name)| name))
+                .show_ui(ui, |ui| self.sections(ui, searching));
+            called(list.response, "Section");
+            ui.add_space(18.0);
+            self.waits_for_restart(ui);
+            return self.settings_rows(ui, searching);
+        }
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.horizontal_top(|ui| {
+            let space = vec2(SIDE, ui.available_height());
+            ui.allocate_ui_with_layout(space, Layout::top_down(Align::Min), |ui| {
+                ui.set_width(SIDE);
+                self.settings_head(ui);
+                ui.add_space(18.0);
+                ScrollArea::vertical()
+                    .id_salt("sections")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| self.sections(ui, searching));
+            });
+            ui.add_space(BESIDE);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                self.waits_for_restart(ui);
+                self.settings_rows(ui, searching);
             });
         });
+    }
+
+    /// What this page is, for which window, and the field that finds a setting.
+    fn settings_head(&mut self, ui: &mut Ui) {
+        title(ui, "Settings");
+        ui.add_space(4.0);
         let who = match self.cell.name() {
             Some(name) => format!("For the Cell {name} ({}).", self.preset.label),
             None => format!("For the {} window.", self.preset.label),
@@ -324,7 +515,14 @@ impl View<'_> {
         } else {
             "This window forgets its settings when it closes."
         };
-        ui.weak(format!("{who} {kept}"));
+        let about = RichText::new(format!("{who} {kept}")).small();
+        ui.label(about.color(colors().quiet));
+        ui.add_space(14.0);
+        let (text, focus) = (&mut self.pages.search, &mut self.pages.focus_search);
+        search_field(ui, text, focus, "Search the settings", 400.0);
+    }
+
+    fn waits_for_restart(&mut self, ui: &mut Ui) {
         let waits = self.settings.needs_restart(self.applied) && self.cell.keeps_data();
         let shown = motion::open(ui.ctx(), "restart shown", waits);
         if waits {
@@ -344,43 +542,44 @@ impl View<'_> {
                         });
                     });
             });
-        }
-        ui.add_space(12.0);
-        let searching = !self.pages.search.trim().is_empty();
-        if wide {
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(
-                    vec2(200.0, ui.available_height()),
-                    Layout::top_down_justified(Align::Min),
-                    |ui| {
-                        ScrollArea::vertical()
-                            .id_salt("sections")
-                            .show(ui, |ui| self.sections(ui, searching));
-                    },
-                );
-                ui.add_space(24.0);
-                ui.vertical(|ui| self.settings_rows(ui, searching));
-            });
-        } else {
-            let now = SECTIONS.iter().find(|(s, ..)| *s == self.pages.section);
-            let list = combo("section")
-                .selected_text(now.map_or("", |(_, _, name)| name))
-                .show_ui(ui, |ui| self.sections(ui, searching));
-            called(list.response, "Section");
-            ui.add_space(6.0);
-            self.settings_rows(ui, searching);
+            ui.add_space(20.0);
         }
     }
 
+    /// The names of the sections. The one on screen steps aside for the light beside it.
     fn sections(&mut self, ui: &mut Ui, searching: bool) {
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let c = colors();
         let mut chosen = Chosen::new(ui, egui::Id::new("section on screen"));
-        for (section, sign, name) in SECTIONS {
+        for (section, name) in SECTIONS {
+            if BREAKS.contains(&section) {
+                ui.add_space(12.0);
+            }
             let on = self.pages.section == section && !searching;
-            let space = vec2(ui.available_width().max(190.0), 30.0);
-            let line = choice_row(ui, on, sign, name, "", space);
-            chosen.see(on, line.rect);
+            let space = vec2(ui.available_width().max(200.0), 31.0);
+            let (area, line) = ui.allocate_exact_size(space, Sense::click());
+            name_it(&line, egui::WidgetType::Button, true, name);
             say_chosen(&line, on);
+            chosen.see(on, area);
+            let front = motion::state(ui.ctx(), line.id.with("front"), on);
+            let over = line.hovered() || line.has_focus();
+            let over = motion::state(ui.ctx(), line.id, over);
+            if line.has_focus() {
+                let edge = theme::line(c.accent);
+                let around = area.shrink2(vec2(0.0, 2.0));
+                ui.painter()
+                    .rect_stroke(around, size::ROUND, edge, egui::StrokeKind::Inside);
+            }
+            let at =
+                area.left_center() + vec2(1.0 + 15.0 * front + 3.0 * over * (1.0 - front), 0.0);
+            let font = if on {
+                theme::strong(15.0)
+            } else {
+                egui::FontId::proportional(15.0)
+            };
+            let color = c.quiet.lerp_to_gamma(c.text, front.max(over));
+            ui.painter()
+                .text(at, egui::Align2::LEFT_CENTER, name, font, color);
             if line.clicked() {
                 self.pages.section = section;
                 self.pages.search.clear();
@@ -389,7 +588,9 @@ impl View<'_> {
                 self.pages.cells = None;
             }
         }
-        chosen.draw(ui, chosen_color());
+        if let Some(now) = chosen.draw(ui, Color32::TRANSPARENT) {
+            lit_bar(ui.painter(), now.translate(vec2(1.0, 0.0)));
+        }
     }
 
     fn settings_rows(&mut self, ui: &mut Ui, searching: bool) {
@@ -416,18 +617,20 @@ impl View<'_> {
                     section: "",
                     heading: None,
                     group: None,
-                    open: None,
+                    open: false,
                     any: false,
+                    fresh: false,
                     needs: 0.0,
+                    air: 17,
                 };
-                for (section, _, name) in SECTIONS {
+                for (section, name) in SECTIONS {
                     if searching || section == self.pages.section {
                         rows.section(name);
                         self.section(&mut rows, section, &mut new);
                     }
                 }
                 rows.end();
-                rows.ui.add_space(24.0);
+                rows.ui.add_space(48.0);
                 if !rows.any {
                     empty(
                         rows.ui,
@@ -626,6 +829,11 @@ impl View<'_> {
     }
 
     fn appearance(&mut self, rows: &mut Rows, new: &mut Settings, usual: &Settings) {
+        if rows.words.is_empty() {
+            rows.head();
+            picture(rows.ui, new);
+            rows.fresh = false;
+        }
         rows.group("Colors");
         rows.needs = 470.0;
         rows.item(
@@ -692,6 +900,7 @@ impl View<'_> {
             &usual.accent,
             |ui, value| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().interact_size = vec2(28.0, 24.0);
                 called(ui.color_edit_button_srgb(value), "Another color")
                     .on_hover_text("Another color");
                 for (name, color) in ACCENTS.iter().rev() {
@@ -936,6 +1145,24 @@ impl View<'_> {
             "When off, new tabs open behind the page.",
             &mut new.links_front,
             usual.links_front,
+        );
+        rows.group("Memory");
+        rows.choice(
+            "Rest tabs that you do not use",
+            "They give their memory back, and load again when you open them, without the pages before. Tabs with typed text, sound or a pin never rest.",
+            &mut new.rest_tabs,
+            &usual.rest_tabs,
+            |ui, value| {
+                let all = [
+                    (30, "After 30 minutes"),
+                    (60, "After an hour"),
+                    (240, "After 4 hours"),
+                    (0, "Never"),
+                ];
+                let all = all.map(|(minutes, name)| (minutes, name.to_owned()));
+                let other = format!("After {value} minutes");
+                list(ui, "Rest tabs that you do not use", value, &all, &other);
+            },
         );
         rows.group("Closing");
         rows.switch(
@@ -1227,10 +1454,10 @@ impl View<'_> {
             },
         );
         rows.group("Experiments");
-        if self.preset.is_banking() {
+        if !self.preset.may_experiment() {
             rows.fact(
                 "Experimental engine features",
-                "Not available in Banking.",
+                "Not available in Banking and Research.",
                 "Off",
             );
             return;
@@ -1481,6 +1708,7 @@ impl View<'_> {
                 }
             },
         );
+        rows.air = 9;
         let scope = self.scope();
         let commands = || COMMANDS.iter().filter(|c| c.is_available(scope));
         let mut categories: Vec<&str> = Vec::new();

@@ -9,7 +9,7 @@ use egui::{
 };
 
 use super::side::Side;
-use super::tabs::{keep_in_sight, tab_id, tab_label};
+use super::tabs::{about, keep_in_sight, tab_id, tab_label};
 use super::view::View;
 use super::widgets::{Chosen, chosen_color, icon_button, icon_choice, name_it, write_in};
 use super::{Do, Page, motion, shorten};
@@ -48,7 +48,7 @@ fn tile_at(at: egui::Vec2, shown: f32, count: usize) -> usize {
 }
 
 /// The light beside the tab in front.
-fn lit_bar(painter: &egui::Painter, tab: Rect) {
+pub(super) fn lit_bar(painter: &egui::Painter, tab: Rect) {
     let middle = tab.left_center() + vec2(1.25, 0.0);
     let bar = Rect::from_center_size(middle, vec2(2.5, 16.0));
     let around = Rect::from_center_size(middle, vec2(34.0, 38.0));
@@ -456,7 +456,7 @@ impl View<'_> {
         button.context_menu(|ui| self.tab_menu(ui, index));
         // While a menu is open, a name beside it would only be in the way.
         if !egui::Popup::is_any_open(ui.ctx()) && !button.dragged() {
-            button.on_hover_text(label);
+            button.on_hover_text(about(tab, label));
         }
     }
 

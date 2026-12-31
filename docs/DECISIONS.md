@@ -2561,3 +2561,64 @@ palette and accent, and `no_dead_controls_*`: it uses every control with the tab
 
 **Tests:** `no_dead_controls_*` uses every control with the tabs above, beside, with icons only, and with a list in the place of the tabs. It opens, drags and closes tabs in both places. The light, the fading ends and the wheel
 were looked at in pictures of the running browser; no test compares pictures.
+
+## D-088 - 2026-12-31 - Settings without boxes
+
+**Asked by the owner:** larger text, more space, and a look of its own for the settings, which were too common.
+
+**Decision:** the settings follow D-086 further than before. Each section has its name as a headline; groups and rows stand on the page itself, between thin lines, without boxes around them. Text is 15.5 points high
+instead of 13.5, and a row has 17 points of air above and below, 9 in the long list of keys. The sections at the left are words without icons, in four groups; the one on screen steps aside for the light. **The light of
+the window runs along the lines with the pointer** (`thin_line`). It moves only when the pointer does, so a still page needs no power. "Appearance" begins with **a small window drawn from the choices themselves**: its tabs
+move to their place, and it shows the font, the colors and both kinds of buttons. Seven icons that nothing uses any more are gone.
+
+**Alternatives:** icons beside each section (what everybody has); only larger text (the boxes made it look common); a search field over the whole page (it is needed seldom).
+
+**Tests:** `no_dead_controls_*` uses every control of every section. Its window is 9000 points high now, because the rows are higher.
+
+## D-089 - 2026-12-31 - Two fingers on a touchpad
+
+**Reported by the owner:** scrolling with the touchpad has problems. Windows tells of a touchpad with the same messages as of a wheel, only with parts of a step. Measured with 60 such parts, which are three steps:
+
+| | 0.25.0 | Now |
+|---|---|---|
+| Way of the page | 182 pixels | 300, as in other browsers |
+| A slightly slanted movement | 26 pixels aside | 0 |
+| Two fingers moving apart | the page scrolled | it gets larger, evenly |
+
+- **The way** follows Windows: 100 CSS pixels for the usual three lines, more or less if the user chose so, on every screen. It was 76 pixels of the screen, so less the finer the screen is. In Research (Tor) it is always
+  three lines, because a page can measure it.
+- **Parts of a step** come from fingers. They glide for 20 ms only, which fills the pictures between them; a wheel glides for 60 ms. A movement that goes mostly down does not move the page aside.
+- **Two fingers that move apart** come as a wheel with Control, which `winit` does not tell. Aegis reads it from the message itself and uses the glass of the engine (`adjust_pinch_zoom`): the page is not laid out anew.
+  The next page has its usual size again, and so has this one after "Reset zoom". Control with a real wheel still changes the size of the site in steps.
+- Lists of Aegis go as far as pages.
+
+**Not done:** pages do not hear of the two fingers, so a map gets larger as a picture, not as a map. Going back with two fingers to the side.
+
+**Tests:** `two_fingers_enlarge_a_page` in the running engine; `a_touchpad_is_told_from_a_wheel`, `slanted_fingers_move_a_page_straight`, `two_fingers_enlarge_a_page_evenly`, `the_choice_in_windows_counts`. The table was
+measured in the real window with messages as Windows sends them; no real touchpad was used.
+
+## D-090 - 2026-12-31 - Tabs that nobody uses rest
+
+**Asked by the owner:** less memory. Each tab that is opened by hand has a process of its own, about 155 MB for a heavy page, and kept it for ever. An empty tab costs 12 MB.
+
+**Decision:** a tab that was not in front for an hour gives its page back. Its name and picture stay, and it loads when it is opened. "Rest tabs that you do not use" in the settings changes the time or turns it off.
+A page is asked first (`LOSES` in `src/diagnostics.rs`) and stays if something would be lost: typed text, changed boxes, a running film, text that can be written into the page, the keyboard in a frame of another site,
+or a page that wants to ask before it is left. The answer to a form that was sent stays, too, because asking for it again would show something else. Pinned tabs never rest. A page can only keep itself awake by a false answer.
+
+**The price:** the pages before it are forgotten, so "Back" has nothing to go to, and the page begins at its top.
+
+**Alternatives:** freezing pages without ending them (saves processor time, which hidden tabs hardly need, and no memory); only when memory is short (Windows then has moved it to the disk already).
+
+**Tests:** `tabs_rest_only_if_nothing_is_lost`. By hand in the real window, with five heavy tabs.
+
+## D-091 - 2026-12-31 - The presets tell what is new
+
+**Asked by the owner:** check the presets, because much was added since. The rules of Part 5.2 for S1 and S2 are still kept, and every feature that is on in the engine by default was looked at again. Three things were
+missing in "What this preset protects", and two in what Research does:
+
+- It now says **whom Aegis asks by itself** (GitHub for updates, and easylist.to if the user turned that on; they see the IP address), **that words from the address bar go to the search engine**, and **whether small pictures
+  of the last sites are made**. Each line follows the settings.
+- **Research (Tor) never uses experiments of the engine,** like Banking. A page could tell one visitor from another by them.
+- **Research turns every page by the usual three lines,** whatever Windows is set to (D-089).
+
+**Tests:** `the_posture_tells_what_aegis_does_by_itself`, `experiments_are_for_everyday_windows_only`.

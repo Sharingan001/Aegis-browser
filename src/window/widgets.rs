@@ -38,7 +38,7 @@ pub(super) fn write_in(ui: &mut Ui, area: egui::Rect, layout: Layout, text: Rich
 
 /// The title of one of Aegis's own pages.
 pub(super) fn title(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).font(theme::headline(26.0)));
+    ui.label(RichText::new(text).font(theme::headline(30.0)));
 }
 
 /// Turns the list around by what the wheel did beside it.
@@ -389,7 +389,9 @@ pub(super) fn tick(ui: &mut Ui, on: &mut bool, text: impl Into<String>) -> Respo
 pub(super) fn toggle(ui: &mut Ui, can: bool, on: &mut bool, name: &str) {
     let c = colors();
     let sense = if can { Sense::click() } else { Sense::hover() };
-    let (area, mut answer) = ui.allocate_exact_size(vec2(36.0, 20.0), sense);
+    // As high as the buttons beside it make it look right.
+    let high = (ui.spacing().interact_size.y * 0.66).round().max(20.0);
+    let (area, mut answer) = ui.allocate_exact_size(vec2((high * 1.8).round(), high), sense);
     if answer.clicked() {
         *on = !*on;
         answer.mark_changed();
@@ -409,14 +411,14 @@ pub(super) fn toggle(ui: &mut Ui, can: bool, on: &mut bool, name: &str) {
     let painter = ui.painter();
     painter.rect(
         area,
-        10.0,
+        high / 2.0,
         track.gamma_multiply(fade),
         theme::line(edge.gamma_multiply(fade)),
         StrokeKind::Inside,
     );
-    let x = egui::lerp(area.left() + 10.0..=area.right() - 10.0, way);
+    let x = egui::lerp(area.left() + high / 2.0..=area.right() - high / 2.0, way);
     let middle = egui::pos2(x, area.center().y);
-    painter.circle_filled(middle, 6.0, knob.gamma_multiply(fade));
+    painter.circle_filled(middle, high * 0.3, knob.gamma_multiply(fade));
 }
 
 /// A button that is one of several choices. Tells a screen reader whether it is chosen.

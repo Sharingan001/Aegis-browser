@@ -94,6 +94,21 @@ impl Preset {
         settings.keep_history.unwrap_or(!self.is_banking())
     }
 
+    /// Whether the start page may show small pictures of the last sites. Only what stands in the
+    /// history anyway, and never in windows for a bank or for Tor.
+    pub fn keeps_pictures(&self, keeps_data: bool, settings: &Settings) -> bool {
+        keeps_data
+            && matches!(self.name, "standard" | "guarded")
+            && self.keeps_history(settings)
+            && settings.start_recent
+    }
+
+    /// Whether unfinished parts of the engine can be tried. They are no place to bank, and with
+    /// them a page could tell one visitor from another, which Tor is there to prevent.
+    pub fn may_experiment(&self) -> bool {
+        !self.is_banking() && !self.uses_tor()
+    }
+
     /// Plain statements about this preset, for the posture panel. `keeps_data` is
     /// false in a window that forgets everything when it closes.
     pub fn posture(&self, keeps_data: bool, settings: &Settings) -> Vec<(bool, String)> {
@@ -103,6 +118,8 @@ impl Preset {
             .find(|(_, address)| *address == resolver)
             .map_or(resolver, |(name, _)| name);
         let names = format!("Names are looked up over encrypted DNS only, at {resolver}");
+        // A window that keeps nothing never asks by itself.
+        let asks = |wanted: bool| keeps_data && wanted;
         let lines = [
             (
                 self.https_only() || settings.https_only,
@@ -174,6 +191,25 @@ impl Preset {
                     "WebSockets to named sites are refused, because they would use unencrypted DNS"
                 },
             ),
+            match (asks(settings.check_updates), asks(settings.renew_lists)) {
+                (false, false) => (true, "Aegis contacts nobody by itself"),
+                (true, false) => (
+                    false,
+                    "Contacting nobody by itself (Aegis asks GitHub for updates, which then sees your IP address)",
+                ),
+                (false, true) => (
+                    false,
+                    "Contacting nobody by itself (Aegis asks easylist.to for newer lists, which then sees your IP address)",
+                ),
+                (true, true) => (
+                    false,
+                    "Contacting nobody by itself (Aegis asks GitHub for updates and easylist.to for newer lists, which then see your IP address)",
+                ),
+            },
+            (
+                self.is_banking() || settings.search.is_empty(),
+                "Words typed in the address bar are sent to nobody (otherwise they go to your search engine)",
+            ),
             (true, "Blocks and changes are written to a sealed audit log"),
             (
                 true,
@@ -198,6 +234,10 @@ impl Preset {
             (
                 !keeps_data || !self.keeps_history(settings),
                 "No list of the pages you visit is kept",
+            ),
+            (
+                !self.keeps_pictures(keeps_data, settings),
+                "No pictures of pages are made (otherwise small ones of your last sites stay in memory until this window closes)",
             ),
             (
                 self.surface >= Surface::S3 || settings.plain_scripts,
@@ -240,6 +280,50 @@ mod tests {
         assert!(banking.https_only());
         assert!(!banking.has_modules());
         assert!(!Preset::startable("standard").unwrap().https_only());
+    }
+
+    /// What the panel says must follow the settings, or it promises what is not so.
+    #[test]
+    fn the_posture_tells_what_aegis_does_by_itself() {
+        let says = |name: &str, keeps: bool, settings: &Settings, start: &str| {
+            let lines = Preset::startable(name).unwrap().posture(keeps, settings);
+            let mut found = lines.iter().filter(|(_, text)| text.contains(start));
+            let (on, text) = found.next().unwrap_or_else(|| panic!("{name}: {start}"));
+            assert!(found.next().is_none(), "{start} is there twice");
+            (*on, text.clone())
+        };
+        let usual = Settings::default();
+        let (on, text) = says("standard", true, &usual, "ontact");
+        assert!(
+            !on && text.contains("GitHub") && text.contains("IP address"),
+            "{text}"
+        );
+        for (name, keeps) in [("research_tor", false), ("standard", false)] {
+            assert!(says(name, keeps, &usual, "ontact").0, "{name}");
+        }
+        let quiet = Settings {
+            check_updates: false,
+            search: String::new(),
+            start_recent: false,
+            ..usual.clone()
+        };
+        for start in ["ontact", "Words typed", "No pictures"] {
+            assert!(says("standard", true, &quiet, start).0, "{start}");
+        }
+        assert!(!says("standard", true, &usual, "Words typed").0);
+        assert!(says("banking", true, &usual, "Words typed").0);
+        assert!(!says("guarded", true, &usual, "No pictures").0);
+        assert!(says("banking", true, &usual, "No pictures").0);
+        assert!(says("research_tor", false, &usual, "No pictures").0);
+    }
+
+    #[test]
+    fn experiments_are_for_everyday_windows_only() {
+        let may = PRESETS
+            .iter()
+            .filter(|p| p.blocked.is_none() && p.may_experiment());
+        let may: Vec<_> = may.map(|p| p.name).collect();
+        assert_eq!(may, ["standard", "guarded"]);
     }
 
     #[test]

@@ -250,6 +250,23 @@ pub fn value_text(value: &JSValue) -> String {
     }
 }
 
+/// Answers "nothing" if a page can load again without losing anything: no text that was typed, no
+/// box that was ticked, no film or sound that runs, and no wish of its own to be asked first. What
+/// lies in frames of other sites cannot be seen, so a page stays while the keyboard is in one.
+pub const LOSES: &str = r#"(() => {
+    const some = (what, test) => [...document.querySelectorAll(what)].some(test);
+    const still = /^(hidden|submit|button|reset|image|file|checkbox|radio)$/;
+    return some('video, audio', m => !m.paused && !m.ended)
+        || some('textarea', f => f.value !== f.defaultValue)
+        || some('input', f => still.test(f.type)
+            ? f.checked !== f.defaultChecked || (f.type === 'file' && f.files.length > 0)
+            : f.value !== f.defaultValue)
+        || some('[contenteditable]', e => e.isContentEditable && e.textContent.trim() !== '')
+        || document.activeElement instanceof HTMLIFrameElement
+        || typeof onbeforeunload === 'function'
+        ? 'something' : 'nothing';
+})()"#;
+
 /// Asks the page about itself. The page can falsify the answer, so nothing relies on it.
 pub const INSPECT: &str = r"(() => {
     const names = (kind) => {

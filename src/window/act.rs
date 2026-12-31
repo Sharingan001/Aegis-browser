@@ -1210,6 +1210,9 @@ impl Browser {
             (Action::ZoomReset, _) => {
                 let usual = self.engine().with_profile(|p| p.settings.page_zoom);
                 self.zoom(|_| usual as f32 / 100.0);
+                if let Some(tab) = self.tab() {
+                    crate::engine::not_magnified(&tab.view);
+                }
             }
             (Action::FullScreen, _) => match self.full {
                 Some(_) => self.leave_full_screen(),

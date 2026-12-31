@@ -492,7 +492,8 @@ impl View<'_> {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             self.says_copied(ui);
-            let zoom = self.view().map_or(1.0, WebView::page_zoom) * 100.0;
+            let zoom = |view: &WebView| view.page_zoom() * view.pinch_zoom();
+            let zoom = self.view().map_or(1.0, zoom) * 100.0;
             if (zoom - 100.0).abs() > 0.5 && self.has_site() {
                 let text = RichText::new(format!("{zoom:.0}%")).small();
                 let zoom = faded(ui, true, Button::new(text), Look::bare().inside());

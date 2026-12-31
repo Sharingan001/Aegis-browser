@@ -29,11 +29,20 @@ const FADE: f32 = 28.0;
 pub(super) const TAB_LIST: &str = "list of tabs";
 
 pub(super) fn tab_id(tab: &Tab) -> Id {
-    Id::new(("tab", tab.view.id()))
+    Id::new(("tab", tab.id))
 }
 
 pub(super) fn tab_label(tab: &Tab) -> String {
     tab.title().unwrap_or_else(|| "New tab".into())
+}
+
+/// What is said about a tab while the pointer rests on it.
+pub(super) fn about(tab: &Tab, label: String) -> String {
+    if tab.sleeping.is_some() {
+        format!("{label}\nIt rests, and loads when you open it.")
+    } else {
+        label
+    }
 }
 
 /// Brings the tab in front into sight, until it stands still at this `place` among the others.
@@ -413,7 +422,7 @@ impl View<'_> {
         button.context_menu(|ui| self.tab_menu(ui, index));
         // While a menu is open, a name beside it would only be in the way.
         if !Popup::is_any_open(ui.ctx()) && !button.dragged() {
-            button.on_hover_text(label);
+            button.on_hover_text(about(tab, label));
         }
     }
 
