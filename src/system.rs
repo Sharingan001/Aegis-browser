@@ -161,6 +161,11 @@ impl From<u64> for Local {
 }
 
 impl Local {
+    /// From 0 to 23.
+    pub fn hour(self) -> u16 {
+        self.0.hour
+    }
+
     /// `2026-12-24 14:05`
     pub fn iso(self) -> String {
         format!("{} {}", self.iso_day(), self.iso_time())

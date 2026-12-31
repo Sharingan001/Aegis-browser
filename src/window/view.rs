@@ -79,6 +79,19 @@ pub(super) const CELL_COLORS: [(&str, Color32); 6] = [
     ("Brown", Color32::from_rgb(0x7a, 0x52, 0x2a)),
 ];
 
+/// The place of the page in `room`, in whole pixels, so that its text stays sharp. `alone` says
+/// that nothing of the sidebar stands beside it.
+fn card(mut room: egui::Rect, alone: bool, maximized: bool, scale: f32) -> egui::Rect {
+    if alone {
+        room.min.x += size::FRAME;
+    }
+    if !maximized {
+        room.max -= vec2(size::FRAME, size::FRAME);
+    }
+    let whole = |at: egui::Pos2| (at * scale).round() / scale;
+    egui::Rect::from_min_max(whole(room.min), whole(room.max.max(room.min)))
+}
+
 impl View<'_> {
     pub fn accent(&self) -> Color32 {
         match (&self.cell.kind, self.preset.name) {
@@ -123,22 +136,31 @@ impl View<'_> {
     /// Draws everything around the page. Returns where the list of the sidebar goes, which
     /// [`Self::sidebar`] draws above the page.
     pub fn show(&mut self, ui: &mut Ui) -> egui::Rect {
-        let c = colors();
-        let bar = |fill| Frame::NONE.fill(fill);
+        let bar = |margin| Frame::NONE.fill(colors().base).inner_margin(margin);
         if !self.full {
             egui::Panel::top("tabs")
-                .frame(bar(c.base))
+                .frame(bar(Margin::ZERO))
                 .show_separator_line(false)
                 .exact_size(size::TITLE_BAR)
                 .show_inside(ui, |ui| self.tabs(ui));
             let toolbar = egui::Panel::top("toolbar")
-                .frame(bar(c.surface).inner_margin(6.0))
+                .frame(bar(Margin {
+                    left: 6,
+                    right: 6,
+                    top: 2,
+                    bottom: 7,
+                }))
                 .show_separator_line(false)
                 .show_inside(ui, |ui| self.toolbar(ui));
             let mut bars = toolbar.response.rect;
             if self.settings.bookmarks_bar && self.cell.keeps_data() {
                 let below = egui::Panel::top("bookmarks")
-                    .frame(bar(c.surface).inner_margin(Margin::symmetric(8, 3)))
+                    .frame(bar(Margin {
+                        left: 8,
+                        right: 8,
+                        top: 0,
+                        bottom: 6,
+                    }))
                     .show_separator_line(false)
                     .show_inside(ui, |ui| self.bookmarks_bar(ui));
                 bars = bars.union(below.response.rect);
@@ -152,13 +174,50 @@ impl View<'_> {
         };
         if self.dock {
             egui::Panel::bottom("developer tools")
-                .frame(bar(c.surface).inner_margin(Margin::symmetric(12, 8)))
+                .frame(bar(Margin::symmetric(12, 8)))
                 .resizable(true)
                 .default_size(300.0)
                 .size_range(140.0..=(ui.available_height() * 0.8).max(150.0))
                 .show_inside(ui, |ui| self.dock(ui));
         }
         side
+    }
+
+    /// Where the page lies: like a card in the frame that the toolbar and the sidebar form.
+    /// Where the window reaches the edge of the screen, the page does, too, so that its scroll
+    /// bar is found without looking.
+    pub fn page_room(&self, ui: &Ui) -> egui::Rect {
+        let room = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(room, 0.0, colors().base);
+        if self.full {
+            return room;
+        }
+        // The icons and the list of the sidebar keep their own distance.
+        let alone = room.min.x == ui.ctx().content_rect().min.x;
+        card(room, alone, self.maximized, ui.pixels_per_point())
+    }
+
+    /// The round corners and the edge of the page. In a window with other rules or cookies
+    /// than the ordinary one, the edge has its color.
+    pub fn page_edge(&self, ui: &Ui, page: egui::Rect) {
+        if self.full {
+            return;
+        }
+        let round = size::ROUND_LARGE as u8;
+        let round = if self.maximized {
+            egui::CornerRadius {
+                nw: round,
+                ..egui::CornerRadius::ZERO
+            }
+        } else {
+            egui::CornerRadius::same(round)
+        };
+        let edge = if self.is_marked() {
+            egui::Stroke::new(2.0_f32, self.accent())
+        } else {
+            theme::line(colors().edge)
+        };
+        theme::card(ui.painter(), page, round, edge);
     }
 
     /// What floats above the page: menus, suggestions, the find box and addresses of links.
@@ -221,7 +280,8 @@ impl View<'_> {
             .order(Order::Middle)
             .fixed_pos(page.min)
             .show(ui.ctx(), |ui| {
-                ui.painter().rect_filled(page, 0.0, colors().base);
+                let round = if self.full { 0.0 } else { size::ROUND_LARGE };
+                ui.painter().rect_filled(page, round, colors().page);
                 ui.set_min_size(page.size());
                 ui.set_max_size(page.size());
                 let text =
@@ -700,5 +760,32 @@ impl View<'_> {
                     ));
                 });
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_reaches_the_edge_only_in_a_maximized_window() {
+        let room = egui::Rect::from_min_max(egui::pos2(44.0, 85.3), egui::pos2(1000.0, 700.0));
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let page = card(room, false, true, scale);
+            assert_eq!((page.min.x, page.max), (44.0, room.max), "{scale}");
+            let page = card(room, false, false, scale);
+            let gap = room.max - page.max;
+            for gap in [gap.x, gap.y] {
+                assert!((gap - size::FRAME).abs() < 0.51 / scale, "{scale}: {gap}");
+            }
+            for edge in [page.min.x, page.min.y, page.max.x, page.max.y] {
+                let pixel = edge * scale;
+                assert!((pixel - pixel.round()).abs() < 0.01, "{scale}: {edge}");
+            }
+            assert!(card(room, true, true, scale).min.x > room.min.x, "{scale}");
+        }
+        // A window can be smaller than its frame.
+        let none = egui::Rect::from_min_size(egui::pos2(0.0, 80.0), vec2(4.0, 2.0));
+        assert!(!card(none, true, false, 1.0).is_negative());
     }
 }

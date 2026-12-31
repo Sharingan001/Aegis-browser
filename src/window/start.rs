@@ -21,14 +21,25 @@ use crate::system::{Local, now};
 use crate::theme::{self, colors, icon, size};
 
 /// The widest that the middle column gets.
-const WIDEST: f32 = 720.0;
-const TILE: egui::Vec2 = vec2(96.0, 92.0);
+const WIDEST: f32 = 760.0;
+const TILE: egui::Vec2 = vec2(98.0, 102.0);
+/// The surface with the letter in a tile.
+const SIGN: f32 = 54.0;
 const GAP: f32 = 12.0;
 /// More would be a list, not a choice. The rest can go to the bookmarks.
 pub(super) const MAX_TILES: usize = 14;
 
 /// A list of pages: its name, icon and command, and the name and address of each page.
 type List = (&'static str, char, Action, Vec<(String, String)>);
+
+/// What Aegis says when the clock of the computer shows this hour.
+fn greeting(hour: u16) -> &'static str {
+    match hour {
+        5..12 => "Good morning",
+        12..18 => "Good afternoon",
+        _ => "Good evening",
+    }
+}
 
 /// A picture as large as `area`, cut at its longer side.
 fn cover(area: Rect, picture: egui::Vec2) -> Rect {
@@ -99,8 +110,9 @@ impl View<'_> {
     fn start_background(&mut self, ui: &Ui, area: Rect) {
         let c = colors();
         let painter = ui.painter();
-        painter.rect_filled(area, 0.0, c.base);
+        painter.rect_filled(area, 0.0, c.page);
         match self.settings.start_background {
+            Background::Glow => theme::glow(painter, area),
             Background::Plain => {}
             Background::Lines => {
                 let line = theme::line(c.edge.gamma_multiply(0.45));
@@ -120,53 +132,68 @@ impl View<'_> {
                     let seen = cover(area, picture.size_vec2());
                     painter.image(picture.id(), area, seen, Color32::WHITE);
                     // Text has to stay readable on any picture.
-                    painter.rect_filled(area, 0.0, c.base.gamma_multiply(0.62));
+                    painter.rect_filled(area, 0.0, c.page.gamma_multiply(0.62));
                 }
             }
         }
     }
 
-    /// The mark, or the time, and the way to the address bar.
+    /// The mark and a greeting, or the time, and the way to the address bar.
     fn start_head(&mut self, ui: &mut Ui, wide: f32) {
         let c = colors();
+        let time = now();
+        let local = Local::from(time);
         if self.settings.start_clock {
-            let time = now();
-            let local = Local::from(time);
             let iso = self.settings.iso_dates;
-            ui.label(RichText::new(local.time(iso)).font(theme::strong(44.0)));
+            ui.label(RichText::new(local.time(iso)).font(theme::strong(52.0)));
             ui.label(RichText::new(local.day(iso)).color(c.quiet));
             let left = std::time::Duration::from_secs(60 - time % 60);
             ui.ctx().request_repaint_after(left);
         } else {
-            let (mark, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
+            let (mark, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
             theme::logo(ui.painter(), mark);
-            ui.label(RichText::new("Aegis").font(theme::strong(20.0)));
+            ui.add_space(6.0);
+            ui.label(RichText::new(greeting(local.hour())).font(theme::strong(32.0)));
+            ui.label(RichText::new("Where would you like to go?").color(c.quiet));
         }
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         // The address bar is the one place to type in, so this only leads there.
         let words = hint(self.preset, &self.settings);
-        let space = vec2(wide.min(560.0), 44.0);
+        let space = vec2(wide.min(580.0), 54.0);
         let (area, field) = ui.allocate_exact_size(space, Sense::click());
         name_it(&field, WidgetType::Button, true, &words);
         let over = field.hovered() || field.has_focus();
         let over = motion::state(ui.ctx(), field.id, over);
+        let round = area.height() / 2.0;
+        let shadow = ui.visuals().popup_shadow;
+        ui.painter().add(shadow.as_shape(area, round));
         ui.painter().rect(
             area,
-            size::ROUND_LARGE,
+            round,
             c.surface.lerp_to_gamma(c.raised, over),
-            theme::line(c.edge.lerp_to_gamma(c.accent, over)),
+            theme::line(c.overlay.lerp_to_gamma(c.accent, over)),
             StrokeKind::Inside,
         );
         let middle = Layout::left_to_right(Align::Center);
-        let mut inside = area.shrink2(vec2(14.0, 0.0));
-        let sign = theme::icon(icon::SEARCH, size::ICON).color(c.quiet);
-        write_in(ui, inside, middle, sign);
-        inside.min.x += 28.0;
-        write_in(ui, inside, middle, RichText::new(words).color(c.quiet));
+        let mut inside = area;
+        inside.min.x += 22.0;
+        inside.max.x -= 58.0;
+        let words = RichText::new(words).size(14.5).color(c.quiet);
+        write_in(ui, inside, middle, words);
+        let end = egui::pos2(area.max.x - round, area.center().y);
+        let fill = c.primary.lerp_to_gamma(Color32::WHITE, 0.12 * over);
+        ui.painter().circle_filled(end, 20.0, fill);
+        ui.painter().text(
+            end,
+            Align2::CENTER_CENTER,
+            icon::SEARCH,
+            theme::icons(size::ICON),
+            Color32::WHITE,
+        );
         if field.clicked() {
             self.actions.push(Do::Run(Action::Address));
         }
-        ui.add_space(12.0);
+        ui.add_space(16.0);
     }
 
     /// The user's own places, and a way to add one.
@@ -203,11 +230,16 @@ impl View<'_> {
             let edge = theme::line(c.accent);
             painter.rect_stroke(area, size::ROUND_LARGE, edge, StrokeKind::Inside);
         }
-        let sign = Rect::from_center_size(area.center_top() + vec2(0.0, 34.0), vec2(44.0, 44.0));
+        let middle = area.center_top() + vec2(0.0, 10.0 + SIGN / 2.0);
+        let sign = Rect::from_center_size(middle, vec2(SIGN, SIGN));
+        let (surface, color) = match tile {
+            Some(tile) => theme::tint(&tile.title),
+            None => (c.surface, c.quiet),
+        };
         painter.rect(
             sign,
-            size::ROUND_LARGE,
-            c.raised,
+            16.0,
+            surface,
             theme::line(c.edge.lerp_to_gamma(c.overlay, over)),
             StrokeKind::Inside,
         );
@@ -219,19 +251,12 @@ impl View<'_> {
                 let name = tile.title.trim_start_matches("www.");
                 let letter = name.chars().find(|c| c.is_alphanumeric());
                 let letter = letter.unwrap_or('#').to_uppercase().to_string();
-                let color = c.text.lerp_to_gamma(c.accent, over);
                 let middle = Align2::CENTER_CENTER;
-                painter.text(sign.center(), middle, letter, theme::strong(18.0), color);
+                painter.text(sign.center(), middle, letter, theme::strong(21.0), color);
             }
             None => {
                 let middle = Align2::CENTER_CENTER;
-                painter.text(
-                    sign.center(),
-                    middle,
-                    icon::ADD,
-                    theme::icons(14.0),
-                    c.quiet,
-                );
+                painter.text(sign.center(), middle, icon::ADD, theme::icons(15.0), color);
             }
         }
         let color = c.quiet.lerp_to_gamma(c.text, over);
@@ -335,10 +360,11 @@ impl View<'_> {
     /// Windows with other protection.
     fn start_presets(&mut self, ui: &mut Ui, wide: f32) {
         let ready: Vec<_> = PRESETS.iter().filter(|p| p.blocked.is_none()).collect();
-        let columns = if wide >= 640.0 { ready.len() } else { 2 };
+        // Narrower ones would cut off what they say.
+        let columns = if wide >= 740.0 { ready.len() } else { 2 };
         let lines = ready.len().div_ceil(columns);
         let width = (wide - GAP * (columns - 1) as f32) / columns as f32;
-        let tile = vec2(width, 58.0);
+        let tile = vec2(width, 64.0);
         let whole = vec2(wide, (tile.y + GAP) * lines as f32 - GAP);
         let (area, _) = ui.allocate_exact_size(whole, Sense::hover());
         for (index, preset) in ready.into_iter().enumerate() {
@@ -371,10 +397,14 @@ impl View<'_> {
             StrokeKind::Inside,
         );
         let color = if here { c.accent } else { c.quiet };
-        let mut inside = area.shrink2(vec2(12.0, 10.0));
-        let sign = theme::icon(icon, 17.0).color(color);
-        write_in(ui, inside, Layout::left_to_right(Align::Center), sign);
-        inside.min.x += 30.0;
+        let mut inside = area.shrink2(vec2(12.0, 13.0));
+        let middle = egui::pos2(inside.min.x + 17.0, area.center().y);
+        let sign = Rect::from_center_size(middle, vec2(34.0, 34.0));
+        ui.painter().rect_filled(sign, 10.0, c.raised);
+        let font = theme::icons(16.0);
+        ui.painter()
+            .text(middle, Align2::CENTER_CENTER, icon, font, color);
+        inside.min.x += 44.0;
         for (text, height) in [
             (RichText::new(preset.label).font(theme::strong(13.0)), 19.0),
             (RichText::new(about).size(11.5).color(c.quiet), 20.0),
@@ -418,6 +448,20 @@ pub(super) fn edit_tile(index: usize, tile: &Bookmark) -> Do {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_hour_has_a_greeting() {
+        for (hour, says) in [
+            (0, "Good evening"),
+            (5, "Good morning"),
+            (11, "Good morning"),
+            (12, "Good afternoon"),
+            (17, "Good afternoon"),
+            (18, "Good evening"),
+        ] {
+            assert_eq!(greeting(hour), says, "{hour}");
+        }
+    }
 
     #[test]
     fn a_picture_fills_the_page_without_being_stretched() {

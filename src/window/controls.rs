@@ -105,12 +105,14 @@ impl Stage<'_> {
         };
         let output = self.ctx.clone().run_ui(input, |ui| {
             let side = view.show(ui);
-            let page = ui.available_rect_before_wrap();
+            let page = view.page_room(ui);
+            let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("page").max_rect(page));
             match own {
                 Some(Page::Start) => view.start_page(ui),
                 Some(own) => view.own_page(ui, own),
                 None => {}
             }
+            view.page_edge(ui, page);
             view.sidebar(ui, side);
             view.show_above(ui, page, own.is_none());
         });

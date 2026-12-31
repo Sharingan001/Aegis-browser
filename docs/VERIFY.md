@@ -123,5 +123,6 @@ version was removed (D-029).
 | Many servers that speak only HTTP/1.1 | They get one connection for each request that runs, as before. Other browsers stop at six (D-076) | 7 |
 | A negative `duration` of a request in `performance` | Seen once, on irctc.co.in. No test page shows it (D-075) | 7 |
 | Ads on YouTube while signed in, and on YouTube Music | Looked at by hand without signing in, on 2026-12-30: all ads were gone from the answers (D-078) | 7 |
+| One small endless animation keeps more than one processor core busy on large pages, such as the dot beside the bookmark on Wikipedia | Measured in D-081. The engine builds the whole list of what to draw again for each picture. Not repaired | 7 |
 | Whether Gmail still asks to sign in on every visit | Only its user can see that (D-079) | 7 |
 | A real film with Dolby Digital sound, and Dolby Atmos for Headphones in Windows | The tests make their own sound (D-078) | 7 |

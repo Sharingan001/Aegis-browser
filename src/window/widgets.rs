@@ -55,6 +55,7 @@ pub(super) struct Look {
     pub rest: Color32,
     pub over: Color32,
     pub edge: Color32,
+    pub corners: f32,
 }
 
 impl Look {
@@ -65,6 +66,15 @@ impl Look {
             rest: Color32::TRANSPARENT,
             over: over.gamma_multiply(0.75),
             edge: Color32::TRANSPARENT,
+            corners: size::ROUND,
+        }
+    }
+
+    /// With round ends, for what lies in the address field.
+    pub fn round(self) -> Self {
+        Self {
+            corners: size::PILL,
+            ..self
         }
     }
 
@@ -74,6 +84,7 @@ impl Look {
             rest: c.raised,
             over: c.overlay,
             edge: c.edge,
+            corners: size::ROUND,
         }
     }
 
@@ -82,6 +93,7 @@ impl Look {
             rest: color,
             over: color.lerp_to_gamma(Color32::WHITE, 0.12),
             edge: Color32::TRANSPARENT,
+            corners: size::ROUND,
         }
     }
 }
@@ -116,7 +128,7 @@ pub(super) fn faded(ui: &mut Ui, can: bool, button: Button, look: Look) -> Respo
     let part = if can { 1.0 } else { 0.5 };
     let surface = egui::epaint::RectShape::new(
         response.rect,
-        size::ROUND,
+        look.corners,
         fill.gamma_multiply(part),
         theme::line(edge.gamma_multiply(part)),
         StrokeKind::Inside,

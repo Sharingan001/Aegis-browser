@@ -72,36 +72,40 @@ const THEMES: [(Theme, &str); 3] = [
 ];
 
 /// Looks that set several choices at once: name, theme, colors, accent and density.
-const LOOKS: [(&str, Theme, Palette, usize, Density); 4] = [
+const LOOKS: [(&str, Theme, Palette, usize, Density); 5] = [
+    ("Aegis", Theme::System, Palette::Night, 0, Density::Standard),
     (
-        "Aegis",
-        Theme::System,
-        Palette::Graphite,
+        "Daylight",
+        Theme::Light,
+        Palette::Night,
         0,
         Density::Standard,
     ),
     (
-        "Daylight",
-        Theme::Light,
+        "Classic",
+        Theme::System,
         Palette::Graphite,
-        0,
+        1,
         Density::Standard,
     ),
     (
         "Quiet",
         Theme::Dark,
         Palette::Carbon,
-        5,
+        6,
         Density::Comfortable,
     ),
     (
         "Workbench",
         Theme::Light,
         Palette::Stone,
-        5,
+        6,
         Density::Compact,
     ),
 ];
+
+/// How wide the picture of a palette is.
+const SWATCH: f32 = 62.0;
 
 /// A small window in the colors of `palette`, with its name below.
 fn swatch(
@@ -113,7 +117,7 @@ fn swatch(
     accent: [u8; 3],
 ) -> egui::Response {
     let c = theme::chosen(palette, dark, accent);
-    let (area, button) = ui.allocate_exact_size(vec2(62.0, 60.0), Sense::click());
+    let (area, button) = ui.allocate_exact_size(vec2(SWATCH, 60.0), Sense::click());
     button
         .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, name));
     let over = button.hovered() || button.has_focus();
@@ -123,14 +127,19 @@ fn swatch(
         egui::Rect::from_min_size(area.min + vec2(x, y), vec2(width, height))
     };
     let painter = ui.painter();
-    let window = part(0.0, 0.0, 62.0, 40.0);
+    let window = part(0.0, 0.0, SWATCH, 40.0);
     painter.rect_filled(window, 7.0, c.base);
-    painter.rect_filled(part(6.0, 6.0, 22.0, 8.0), 3.0, c.raised);
-    painter.rect_filled(part(1.0, 12.0, 60.0, 9.0), 0.0, c.raised);
-    painter.rect_filled(part(18.0, 14.0, 38.0, 5.0), 2.5, c.base);
-    painter.rect_filled(part(6.0, 14.0, 5.0, 5.0), 2.5, c.accent);
-    painter.rect_filled(part(8.0, 26.0, 30.0, 3.0), 1.5, c.text);
-    painter.rect_filled(part(8.0, 32.0, 20.0, 3.0), 1.5, c.quiet);
+    painter.rect_filled(part(6.0, 5.0, 5.0, 5.0), 2.5, c.accent);
+    painter.rect_filled(part(15.0, 5.0, 41.0, 5.0), 2.5, c.raised);
+    painter.rect(
+        part(6.0, 14.0, 50.0, 21.0),
+        4.0,
+        c.page,
+        theme::line(c.edge),
+        egui::StrokeKind::Inside,
+    );
+    painter.rect_filled(part(12.0, 20.0, 28.0, 3.0), 1.5, c.text);
+    painter.rect_filled(part(12.0, 26.0, 19.0, 3.0), 1.5, c.quiet);
     let now = colors();
     let edge = now
         .overlay
@@ -141,7 +150,7 @@ fn swatch(
     let color = now.quiet.lerp_to_gamma(now.text, front.max(over));
     let text = RichText::new(name).small().color(color);
     let below = Layout::centered_and_justified(egui::Direction::TopDown);
-    write_in(ui, part(0.0, 42.0, 62.0, 18.0), below, text);
+    write_in(ui, part(0.0, 42.0, SWATCH, 18.0), below, text);
     button
 }
 /// Lays out the rows of the settings in groups, and hides those that a search does not ask for.
@@ -156,6 +165,8 @@ struct Rows<'a> {
     /// The surface of the group that is being drawn, and where it begins.
     open: Option<(egui::layers::ShapeIdx, f32)>,
     any: bool,
+    /// How wide the controls of the next row are, where they need more than usual.
+    needs: f32,
 }
 
 impl Rows<'_> {
@@ -199,6 +210,7 @@ impl Rows<'_> {
 
     /// One line: what it is on the left, and what the user can do on the right.
     fn item(&mut self, title: &str, about: &str, add: impl FnOnce(&mut Ui)) {
+        let needs = std::mem::take(&mut self.needs);
         if !self.matches(title, about) {
             return;
         }
@@ -226,7 +238,7 @@ impl Rows<'_> {
         self.any = true;
         Frame::NONE
             .inner_margin(Margin::symmetric(16, 9))
-            .show(ui, |ui| row(ui, title, about, add));
+            .show(ui, |ui| row(ui, title, about, needs, add));
     }
 
     /// A line for one setting. Changed from its usual value, it can be put back.
@@ -271,7 +283,7 @@ impl Rows<'_> {
 }
 
 /// The text of a row beside its controls, or above them where there is little room.
-fn row(ui: &mut Ui, title: &str, about: &str, add: impl FnOnce(&mut Ui)) {
+fn row(ui: &mut Ui, title: &str, about: &str, needs: f32, add: impl FnOnce(&mut Ui)) {
     ui.set_min_width(ui.available_width());
     let text = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -281,7 +293,8 @@ fn row(ui: &mut Ui, title: &str, about: &str, add: impl FnOnce(&mut Ui)) {
         }
     };
     let width = ui.available_width();
-    if width < 500.0 {
+    let left = (width * 0.56).min(width - needs - 12.0);
+    if width < 500.0 || left < 180.0 {
         text(ui);
         ui.add_space(4.0);
         ui.horizontal_wrapped(add);
@@ -289,8 +302,8 @@ fn row(ui: &mut Ui, title: &str, about: &str, add: impl FnOnce(&mut Ui)) {
     }
     let start = ui.cursor().min;
     let below = Layout::top_down(Align::Min);
-    let left = ui.allocate_ui_with_layout(vec2(width * 0.56, 0.0), below, |ui| {
-        ui.set_width(width * 0.56);
+    let left = ui.allocate_ui_with_layout(vec2(left, 0.0), below, |ui| {
+        ui.set_width(left);
         text(ui);
     });
     // Beside the text, in the middle of its height.
@@ -419,6 +432,7 @@ impl View<'_> {
                     group: None,
                     open: None,
                     any: false,
+                    needs: 0.0,
                 };
                 for (section, _, name) in SECTIONS {
                     if searching || section == self.pages.section {
@@ -650,6 +664,8 @@ impl View<'_> {
             },
         );
         let (dark, accent) = (rows.ui.visuals().dark_mode, new.accent);
+        // The pictures, and the button that puts back what was usual.
+        rows.needs = (SWATCH + 6.0) * Palette::ALL.len() as f32 + 32.0;
         rows.choice(
             "Colors",
             "Each has a dark and a light form, which the theme decides.",
@@ -848,12 +864,13 @@ impl View<'_> {
             &usual.start_background,
             |ui, value| {
                 let all = [
+                    (Background::Glow, "Light"),
                     (Background::Plain, "Plain"),
                     (Background::Lines, "Lines"),
                     (Background::Picture, "Picture"),
                 ];
                 // Without a picture there is nothing to show.
-                let count = if picture { 3 } else { 2 };
+                let count = if picture { 4 } else { 3 };
                 segments(ui, value, &all[..count]);
             },
         );

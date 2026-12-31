@@ -2,8 +2,9 @@
 //! `window/motion.rs`. The dark colors are those of `branding/palette.json`; all others and
 //! the accent are checked for contrast.
 //!
-//! The surfaces are matte: depth comes from their brightness and from thin edges, never from
-//! gradients, glass or glow.
+//! The window is one calm frame, and the page lies in it as a card. Depth comes from brightness
+//! and thin edges. Only the start page has light of its own ([`glow`]), and only behind text
+//! that stays readable on it.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -12,17 +13,19 @@ use std::sync::Arc;
 use egui::ecolor::Hsva;
 use egui::epaint::CubicBezierShape;
 use egui::{
-    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Painter, Rect,
-    RichText, Shape, Stroke, TextStyle, vec2,
+    Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Mesh, Painter,
+    Rect, RichText, Shape, Stroke, StrokeKind, TextStyle, vec2,
 };
 
 use crate::settings::{ACCENTS, Density, FONTS, Palette, Settings};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Colors {
-    /// The deepest layer: the title bar and what lies behind Aegis's own pages.
+    /// The frame around the page: tabs, toolbar and sidebar.
     pub base: Color32,
-    /// The toolbar, the sidebar and groups of settings.
+    /// Aegis's own pages, between the frame and what lies on them.
+    pub page: Color32,
+    /// The address field and groups of settings.
     pub surface: Color32,
     /// Fields, buttons and menus.
     pub raised: Color32,
@@ -46,31 +49,33 @@ const fn rgb(hex: u32) -> Color32 {
 }
 
 const DARK: Colors = Colors {
-    base: rgb(0x121314),
-    surface: rgb(0x1a1b1d),
-    raised: rgb(0x242528),
-    overlay: rgb(0x35373b),
-    edge: rgb(0x2d2f32),
-    text: rgb(0xececed),
-    quiet: rgb(0xa3a5aa),
-    accent: rgb(0x8cb1d2),
-    primary: rgb(0x3b668c),
-    solid: rgb(0x676a6f),
+    base: rgb(0x0b0d14),
+    page: rgb(0x11141c),
+    surface: rgb(0x181b25),
+    raised: rgb(0x222634),
+    overlay: rgb(0x343a4d),
+    edge: rgb(0x2a2f3f),
+    text: rgb(0xeef0f7),
+    quiet: rgb(0xa4a9bb),
+    accent: rgb(0xa0b0ff),
+    primary: rgb(0x4858c8),
+    solid: rgb(0x646a7f),
     warning: rgb(0xe0b252),
     error: rgb(0xea8a80),
 };
 
 const LIGHT: Colors = Colors {
-    base: rgb(0xe9e9ea),
-    surface: rgb(0xf5f5f6),
+    base: rgb(0xe6e8f1),
+    page: rgb(0xf2f3f9),
+    surface: rgb(0xfbfbfe),
     raised: rgb(0xffffff),
-    overlay: rgb(0xd9dadc),
-    edge: rgb(0xd3d4d7),
-    text: rgb(0x1b1c1e),
-    quiet: rgb(0x54565b),
-    accent: rgb(0x33618b),
-    primary: rgb(0x33618b),
-    solid: rgb(0x82858b),
+    overlay: rgb(0xd6d9e6),
+    edge: rgb(0xd2d5e2),
+    text: rgb(0x181b26),
+    quiet: rgb(0x50566a),
+    accent: rgb(0x4253c4),
+    primary: rgb(0x4253c4),
+    solid: rgb(0x7d8398),
     warning: rgb(0x85500b),
     error: rgb(0xaa2e25),
 };
@@ -81,10 +86,14 @@ const MARK: [Color32; 3] = [rgb(0x0b0f19), rgb(0x38bdf8), rgb(0xf9fafb)];
 /// Sizes that several parts of the window share.
 pub mod size {
     /// Corners of buttons, fields and rows.
-    pub const ROUND: f32 = 6.0;
-    /// Corners of groups, menus and tabs.
-    pub const ROUND_LARGE: f32 = 8.0;
-    pub const TITLE_BAR: f32 = 40.0;
+    pub const ROUND: f32 = 8.0;
+    /// Corners of groups and menus, and of the page in its frame.
+    pub const ROUND_LARGE: f32 = 12.0;
+    /// More than half the height of the address field, so that its ends are round.
+    pub const PILL: f32 = 18.0;
+    /// The frame beside and below the page.
+    pub const FRAME: f32 = 6.0;
+    pub const TITLE_BAR: f32 = 42.0;
     /// The icons beside the page, and the part that opens next to them.
     pub const RAIL: f32 = 44.0;
     pub const SIDEBAR: f32 = 288.0;
@@ -103,7 +112,11 @@ type Shades = [u32; 7];
 fn shades(palette: Palette) -> Option<(Shades, Shades)> {
     #[rustfmt::skip]
     let shades = match palette {
-        Palette::Graphite => return None,
+        Palette::Night => return None,
+        Palette::Graphite => (
+            [0x121314, 0x1a1b1d, 0x242528, 0x35373b, 0xececed, 0xa3a5aa, 0x676a6f],
+            [0xe9e9ea, 0xf5f5f6, 0xffffff, 0xd9dadc, 0x1b1c1e, 0x54565b, 0x82858b],
+        ),
         Palette::Carbon => (
             [0x000000, 0x0c0c0d, 0x19191b, 0x2c2d30, 0xf0f0f1, 0xa1a1a6, 0x68686e],
             [0xefefef, 0xf9f9f9, 0xffffff, 0xdcdcde, 0x141415, 0x505054, 0x808085],
@@ -174,6 +187,7 @@ pub fn chosen(palette: Palette, dark: bool, accent: [u8; 3]) -> Colors {
         let [base, surface, raised, overlay, text, quiet, solid] = shades.map(rgb);
         usual = Colors {
             base,
+            page: base.lerp_to_gamma(surface, 0.5),
             surface,
             raised,
             overlay,
@@ -195,6 +209,94 @@ pub fn chosen(palette: Palette, dark: bool, accent: [u8; 3]) -> Colors {
         primary: readable(accent, &[Color32::WHITE], true),
         ..usual
     }
+}
+
+fn is_dark(c: Colors) -> bool {
+    contrast(c.base, Color32::BLACK) < contrast(c.base, Color32::WHITE)
+}
+
+/// The brightest color of the light on the start page: as much of the accent as leaves small
+/// text readable.
+fn light(c: Colors) -> Color32 {
+    let mixed = |percent: u8| c.page.lerp_to_gamma(c.accent, f32::from(percent) / 100.0);
+    let fits = |color: &Color32| contrast(c.quiet, *color) >= 4.6;
+    let found = (1..=20).rev().map(mixed).find(fits);
+    found.unwrap_or(c.page)
+}
+
+/// Light that falls on the page from its upper edge, in the accent color.
+pub fn glow(painter: &Painter, area: Rect) {
+    const RINGS: u32 = 20;
+    const PARTS: u32 = 72;
+    let c = colors();
+    let middle = area.center_top();
+    let reach = vec2(area.width() * 0.62, area.height() * 0.85);
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(middle, light(c));
+    for ring in 1..=RINGS {
+        let far = ring as f32 / RINGS as f32;
+        // Falls slowly at both ends, so that nobody sees where it stops.
+        let left = 1.0 - far * far * (3.0 - 2.0 * far);
+        let color = c.page.lerp_to_gamma(light(c), left);
+        for part in 0..=PARTS {
+            let way = std::f32::consts::PI * part as f32 / PARTS as f32;
+            let place = middle + vec2(way.cos() * reach.x, way.sin() * reach.y) * far;
+            mesh.colored_vertex(place, color);
+        }
+    }
+    let at = |ring: u32, part: u32| 1 + (ring - 1) * (PARTS + 1) + part;
+    for part in 0..PARTS {
+        mesh.add_triangle(0, at(1, part), at(1, part + 1));
+        for ring in 1..RINGS {
+            let (a, b) = (at(ring, part), at(ring, part + 1));
+            mesh.add_triangle(a, b, at(ring + 1, part));
+            mesh.add_triangle(b, at(ring + 1, part), at(ring + 1, part + 1));
+        }
+    }
+    painter.with_clip_rect(area).add(mesh);
+}
+
+/// Makes the page look like a card: takes away its corners and draws its edge around it. It
+/// comes after the page, which knows nothing of it. `round` says how round each corner is.
+pub fn card(painter: &Painter, area: Rect, round: CornerRadius, edge: Stroke) {
+    const PARTS: u32 = 10;
+    let mut mesh = Mesh::default();
+    for (corner, radius, inwards) in [
+        (area.left_top(), round.nw, vec2(1.0, 1.0)),
+        (area.right_top(), round.ne, vec2(-1.0, 1.0)),
+        (area.left_bottom(), round.sw, vec2(1.0, -1.0)),
+        (area.right_bottom(), round.se, vec2(-1.0, -1.0)),
+    ] {
+        if radius == 0 {
+            continue;
+        }
+        let first = mesh.vertices.len() as u32;
+        mesh.colored_vertex(corner, colors().base);
+        let radius = f32::from(radius);
+        for part in 0..=PARTS {
+            let way = std::f32::consts::FRAC_PI_2 * part as f32 / PARTS as f32;
+            let from = vec2(1.0 - way.cos(), 1.0 - way.sin()) * radius;
+            mesh.colored_vertex(corner + from * inwards, colors().base);
+            if part > 0 {
+                mesh.add_triangle(first, first + part, first + part + 1);
+            }
+        }
+    }
+    painter.add(mesh);
+    painter.rect_stroke(area, round, edge, StrokeKind::Outside);
+}
+
+/// A surface and a letter on it in a color that always belongs to `name`, so that places are
+/// found again quickly. The color says nothing about a site.
+pub fn tint(name: &str) -> (Color32, Color32) {
+    let c = colors();
+    let dark = is_dark(c);
+    let number = name.bytes().fold(7_u32, |n, byte| {
+        n.wrapping_mul(31).wrapping_add(u32::from(byte))
+    });
+    let hue = Color32::from(Hsva::new((number % 24) as f32 / 24.0, 0.6, 0.85, 1.0));
+    let surface = c.raised.lerp_to_gamma(hue, 0.16);
+    (surface, readable(hue, &[surface], !dark))
 }
 
 /// Characters of the icon font of Windows 10 and 11.
@@ -359,17 +461,17 @@ pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool) {
         style.spacing.scroll.floating_allocated_width = 10.0;
 
         let visuals = &mut style.visuals;
-        visuals.panel_fill = colors.surface;
+        visuals.panel_fill = colors.base;
         visuals.window_fill = colors.raised;
         visuals.window_stroke = line(colors.overlay);
         visuals.window_corner_radius = CornerRadius::same(size::ROUND_LARGE as u8);
         visuals.menu_corner_radius = CornerRadius::same(size::ROUND_LARGE as u8);
         // Just enough to part a menu from a page of the same brightness.
         visuals.popup_shadow = egui::Shadow {
-            offset: [0, 4],
-            blur: 12,
+            offset: [0, 8],
+            blur: 28,
             spread: 0,
-            color: Color32::from_black_alpha(if dark { 90 } else { 40 }),
+            color: Color32::from_black_alpha(if dark { 120 } else { 36 }),
         };
         visuals.window_shadow = visuals.popup_shadow;
         visuals.extreme_bg_color = if dark { colors.base } else { colors.raised };
@@ -446,7 +548,7 @@ mod tests {
         }) {
             {
                 let c = chosen(palette, dark, accent);
-                for back in [c.base, c.surface, c.raised] {
+                for back in [c.base, c.page, c.surface, c.raised] {
                     for text in [c.text, c.quiet, c.accent, c.warning, c.error] {
                         assert!(
                             contrast(text, back) >= 4.5,
@@ -454,8 +556,15 @@ mod tests {
                         );
                     }
                 }
-                // Checkboxes and scroll bars lie on these two.
-                for back in [c.base, c.surface] {
+                for text in [c.text, c.quiet] {
+                    let found = contrast(text, light(c));
+                    assert!(
+                        found >= 4.5,
+                        "{palette:?} {accent:?} {dark}: {found} in the light"
+                    );
+                }
+                // Checkboxes and scroll bars lie on these.
+                for back in [c.base, c.page, c.surface] {
                     assert!(
                         contrast(c.solid, back) >= 3.0,
                         "{palette:?} {dark} {back:?}"
@@ -471,12 +580,31 @@ mod tests {
     }
 
     #[test]
+    fn letters_of_places_are_readable() {
+        for (palette, dark) in Palette::ALL
+            .iter()
+            .flat_map(|(palette, _)| [(*palette, true), (*palette, false)])
+        {
+            COLORS.set(chosen(palette, dark, ACCENTS[0].1));
+            for name in ('a'..='z').map(|letter| format!("{letter}.example")) {
+                let (surface, letter) = tint(&name);
+                assert!(
+                    contrast(surface, letter) >= 4.5,
+                    "{palette:?} {dark} {name}"
+                );
+                assert_eq!(tint(&name), (surface, letter));
+            }
+        }
+        COLORS.set(DARK);
+    }
+
+    #[test]
     fn the_usual_colors_are_those_of_the_brand() {
         let brand = include_str!("../branding/palette.json");
         let c = DARK;
         for c in [
-            c.base, c.surface, c.raised, c.overlay, c.edge, c.solid, c.text, c.quiet, c.accent,
-            c.primary,
+            c.base, c.page, c.surface, c.raised, c.overlay, c.edge, c.solid, c.text, c.quiet,
+            c.accent, c.primary,
         ] {
             let name = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
             assert!(brand.contains(&name), "{name}");

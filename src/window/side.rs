@@ -68,7 +68,7 @@ impl View<'_> {
     pub fn sidebar_room(&mut self, ui: &mut Ui) -> Rect {
         let wide = ui.available_width() >= ROOM;
         if wide && self.settings.side_rail {
-            let frame = egui::Frame::NONE.fill(colors().surface);
+            let frame = egui::Frame::NONE.fill(colors().base);
             egui::Panel::left("icons of the sidebar")
                 .frame(frame)
                 .show_separator_line(false)
@@ -97,11 +97,9 @@ impl View<'_> {
 
     fn rail(&mut self, ui: &mut Ui) {
         let area = ui.max_rect();
-        let edge = theme::line(colors().edge);
-        ui.painter().vline(area.max.x - 0.5, area.y_range(), edge);
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.vertical_centered(|ui| {
-            ui.add_space(8.0);
+            ui.add_space(4.0);
             for (_, id, sign, title) in self.sides() {
                 let on = self.settings.sidebar == id;
                 let button = icon_toggle(ui, on, sign, title);
@@ -155,9 +153,12 @@ impl View<'_> {
         ui.set_clip_rect(area);
         // What lies below gets no clicks.
         ui.interact(whole, ui.id().with("behind"), Sense::CLICK | Sense::DRAG);
-        ui.painter().rect_filled(whole, 0.0, c.surface);
-        let edge = theme::line(c.edge);
-        ui.painter().vline(whole.max.x - 0.5, whole.y_range(), edge);
+        ui.painter().rect_filled(whole, 0.0, c.base);
+        // Only where it lies on the page. Beside it, the page has an edge of its own.
+        if shown < width || ui.ctx().content_rect().width() < ROOM {
+            let edge = theme::line(c.edge);
+            ui.painter().vline(whole.max.x - 0.5, whole.y_range(), edge);
+        }
         from_right(ui, LINE, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             if icon_button(ui, true, icon::CLOSE, "Close the sidebar").clicked() {

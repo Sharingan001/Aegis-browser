@@ -88,7 +88,7 @@ closes, except files you download.
 - **Tabs** that move with the pointer, reopen, duplicate, and come back at the next start if you want.
   Pinned tabs always come back. The address bar finds tabs that are already open.
 - **Default browser:** links in other programs open in Standard, if you choose Aegis in Windows.
-- **Settings** in 16 groups with search: five matte color themes, each dark and light, accent color, font, text size,
+- **Settings** in 16 groups with search: six color themes, each dark and light, accent color, font, text size,
   density, animations, search engine, DNS server, cache, start page and shortcuts.
 - **Find in page, zoom for each site, pictures of a page, right-click menus, site icons and address suggestions.** Suggestions come from
   your own history and bookmarks.

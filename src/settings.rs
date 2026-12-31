@@ -34,6 +34,7 @@ impl Theme {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Palette {
     #[default]
+    Night,
     #[serde(rename = "aegis")]
     Graphite,
     #[serde(rename = "midnight")]
@@ -47,7 +48,8 @@ pub enum Palette {
 }
 
 impl Palette {
-    pub const ALL: [(Self, &'static str); 5] = [
+    pub const ALL: [(Self, &'static str); 6] = [
+        (Self::Night, "Night"),
         (Self::Graphite, "Graphite"),
         (Self::Carbon, "Carbon"),
         (Self::Gunmetal, "Gunmetal"),
@@ -70,7 +72,9 @@ pub enum TabWidth {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Background {
+    /// Soft light from above, in the accent color.
     #[default]
+    Glow,
     Plain,
     Lines,
     /// A copy of the user's picture, in the folder of the window.
@@ -121,14 +125,17 @@ pub const RESOLVERS: [(&str, &str); 3] = [
     ("Quad9, without blocking", "https://9.9.9.10/dns-query"),
 ];
 
-pub const ACCENTS: [(&str, [u8; 3]); 6] = [
-    ("Steel", [0x8c, 0xb1, 0xd2]),
+pub const ACCENTS: [(&str, [u8; 3]); 7] = [
+    ("Iris", [0xa0, 0xb0, 0xff]),
+    ("Steel", STEEL),
     ("Sage", [0x8f, 0xbf, 0x9f]),
     ("Sand", [0xd6, 0xb3, 0x74]),
     ("Clay", [0xd9, 0x92, 0x82]),
     ("Sky", BEFORE),
     ("Silver", [0xb6, 0xb9, 0xbf]),
 ];
+/// The usual accent before 0.23.0.
+const STEEL: [u8; 3] = [0x8c, 0xb1, 0xd2];
 /// The usual accent before 0.9.0.
 const BEFORE: [u8; 3] = [0x38, 0xbd, 0xf8];
 
@@ -158,7 +165,8 @@ pub const EXPERIMENTS: [(&str, &str, &str); 2] = [
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Counts changes of the usual look. Files before 0.9.0 lack it, those before 0.15.0 have 1.
+    /// Counts changes of the usual look. Files before 0.9.0 lack it, those before 0.15.0 have 1,
+    /// and those before 0.23.0 have 2.
     #[serde(default)]
     pub look: u32,
     pub link_cleaner: bool,
@@ -261,7 +269,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            look: 2,
+            look: 3,
             link_cleaner: true,
             link_cleaner_keep: KeepMap::new(),
             sweep_after_days: 14,
@@ -338,6 +346,18 @@ impl Settings {
             }
             if std::mem::take(&mut self.dark_pages) {
                 self.page_theme = Theme::Dark;
+            }
+        }
+        if self.look < 3 {
+            // What was usual then is in every file, so it does not tell a choice either.
+            if self.palette == Palette::Graphite {
+                self.palette = usual.palette;
+            }
+            if self.accent == STEEL {
+                self.accent = usual.accent;
+            }
+            if self.start_background == Background::Plain {
+                self.start_background = usual.start_background;
             }
         }
         self.look = usual.look;
@@ -503,7 +523,20 @@ mod tests {
     fn older_files_get_the_new_look_unless_the_user_chose_one() {
         let read = |text: &str| serde_json::from_str::<Settings>(text).unwrap().repaired();
         let old = read(r#"{"accent": [56, 189, 248], "palette": "aegis"}"#);
-        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Graphite));
+        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Night));
+        let old = read(
+            r#"{"look": 2, "palette": "aegis", "accent": [140, 177, 210], "start_background": "plain"}"#,
+        );
+        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Night));
+        assert_eq!(old.start_background, Background::Glow);
+        let chosen = read(
+            r#"{"look": 3, "palette": "aegis", "accent": [140, 177, 210], "start_background": "plain"}"#,
+        );
+        assert_eq!((chosen.accent, chosen.palette), (STEEL, Palette::Graphite));
+        assert_eq!(chosen.start_background, Background::Plain);
+        let lines = read(r#"{"look": 2, "palette": "dusk", "start_background": "lines"}"#);
+        assert_eq!(lines.palette, Palette::Gunmetal);
+        assert_eq!(lines.start_background, Background::Lines);
         assert_eq!(read(r#"{"accent": [1, 2, 3]}"#).accent, [1, 2, 3]);
         // Chosen again since then, it stays.
         assert_eq!(

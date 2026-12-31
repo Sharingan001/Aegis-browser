@@ -113,7 +113,7 @@ pub(super) fn confirm(title: &str, text: &str, yes: &'static str, does: Do) -> D
 impl View<'_> {
     pub fn own_page(&mut self, ui: &mut Ui, page: Page) {
         ui.painter()
-            .rect_filled(ui.available_rect_before_wrap(), 0.0, colors().base);
+            .rect_filled(ui.available_rect_before_wrap(), 0.0, colors().page);
         let width = ui.available_width();
         let side = if width < 700.0 { 14.0 } else { 28.0 };
         Frame::NONE

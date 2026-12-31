@@ -1654,7 +1654,8 @@ impl Browser {
         };
         self.egui.run(&self.window, |ui| {
             side = view.show(ui);
-            page = ui.available_rect_before_wrap();
+            page = view.page_room(ui);
+            let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("page").max_rect(page));
             match own {
                 Some(Page::Start) => view.start_page(ui),
                 Some(own) => view.own_page(ui, own),
@@ -1675,6 +1676,7 @@ impl Browser {
                     })),
                 });
             }
+            view.page_edge(ui, page);
             view.sidebar(ui, side);
             view.show_above(ui, page, own.is_none());
             if hint.is_some() {

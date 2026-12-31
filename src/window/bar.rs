@@ -123,7 +123,7 @@ impl View<'_> {
                     .data(|d| d.get_temp::<egui::Rect>(before))
                     .is_some_and(|area| ui.rect_contains_pointer(area));
                 let over = motion::state(ui.ctx(), Id::new("over address"), over);
-                let fill = c.base.lerp_to_gamma(c.raised, 0.4 * over.max(typing));
+                let fill = c.surface.lerp_to_gamma(c.raised, 0.8 * over.max(typing));
                 let edge = c
                     .edge
                     .lerp_to_gamma(c.overlay, over)
@@ -131,8 +131,8 @@ impl View<'_> {
                 let field = Frame::NONE
                     .fill(fill)
                     .stroke(theme::line(edge))
-                    .corner_radius(size::ROUND_LARGE)
-                    .inner_margin(Margin::symmetric(3, 2))
+                    .corner_radius(size::PILL)
+                    .inner_margin(Margin::symmetric(5, 3))
                     .show(ui, |ui| {
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.address(ui));
                     });
@@ -141,21 +141,16 @@ impl View<'_> {
         });
     }
 
-    /// The color of the window's preset or Cell, under the toolbar. It moves while a page loads.
+    /// A line under the toolbar that moves while a page loads.
     pub fn progress(&self, ui: &Ui, toolbar: egui::Rect) {
+        let toolbar = toolbar.shrink2(vec2(size::PILL, 0.0));
         let mut line = toolbar;
         let painter = ui.ctx().layer_painter(ui.layer_id());
-        if self.is_marked() {
-            line.min.y = line.max.y - 2.0;
-            painter.rect_filled(line, 0.0, self.accent());
-        } else {
-            line.min.y = line.max.y - 1.0;
-            painter.rect_filled(line, 0.0, colors().edge);
-        }
         let shown = motion::open(ui.ctx(), "loading", self.loading);
         if shown == 0.0 {
             return;
         }
+        line.max.y -= 2.5;
         line.min.y = line.max.y - 2.0;
         if motion::is_on(ui.ctx()) {
             let part = line.width() * 0.3;
@@ -165,11 +160,11 @@ impl View<'_> {
             ui.ctx().request_repaint();
         }
         let color = colors().accent.gamma_multiply(shown);
-        painter.rect_filled(line.intersect(toolbar), 0.0, color);
+        painter.rect_filled(line.intersect(toolbar), 1.0, color);
     }
 
     /// Whether this window has other rules or cookies than the ordinary one.
-    fn is_marked(&self) -> bool {
+    pub fn is_marked(&self) -> bool {
         self.preset.name != "standard" || self.cell.kind != Kind::Main
     }
 
@@ -394,7 +389,7 @@ impl View<'_> {
             } else {
                 Button::new((sign, text))
             };
-            let button = faded(ui, true, button, Look::bare());
+            let button = faded(ui, true, button, Look::bare().round());
             let name = format!("{mark}. See why");
             super::widgets::name_it(&button, egui::WidgetType::Button, true, &name);
             if button.on_hover_text(name).clicked() {
@@ -430,13 +425,13 @@ impl View<'_> {
         };
         let badge = if self.is_marked() {
             let button = Button::new(white(&text).size(12.0));
-            let mut look = Look::bare();
+            let mut look = Look::bare().round();
             (look.rest, look.over) = (self.accent(), self.accent());
             faded(ui, true, button, look)
         } else {
             let sign = theme::icon(icon::SHIELD, size::ICON_SMALL).color(colors().quiet);
             let text = RichText::new(text).small().color(colors().quiet);
-            faded(ui, true, Button::new((sign, text)), Look::bare())
+            faded(ui, true, Button::new((sign, text)), Look::bare().round())
         };
         let name = format!("{}: what it protects", self.preset.label);
         super::widgets::name_it(&badge, egui::WidgetType::Button, true, &name);
@@ -484,7 +479,7 @@ impl View<'_> {
         let mut part = |ui: &mut Ui, sign: char, text: &str, color: Color32, about: &str| {
             let sign = theme::icon(sign, size::ICON_SMALL).color(color);
             let text = RichText::new(text).small().color(color);
-            let part = faded(ui, true, Button::new((sign, text)), Look::bare());
+            let part = faded(ui, true, Button::new((sign, text)), Look::bare().round());
             let name = format!("{about}. About this site");
             super::widgets::name_it(&part, egui::WidgetType::Button, true, &name);
             clicked |= part.on_hover_text(name).clicked();
@@ -525,7 +520,7 @@ impl View<'_> {
             let color = c.text.lerp_to_gamma(c.accent, way);
             let sign = theme::icon(star, size::ICON).color(color);
             let name = self.named(name, Action::Bookmark);
-            if icon_button_in(ui, true, sign, &name, Look::bare()).clicked() {
+            if icon_button_in(ui, true, sign, &name, Look::bare().round()).clicked() {
                 self.actions.push(Do::Run(Action::Bookmark));
             }
             if !narrow {
@@ -537,7 +532,7 @@ impl View<'_> {
                 let color = if reading { c.accent } else { c.text };
                 let sign = theme::icon(icon::READ_LATER, size::ICON).color(color);
                 let name = self.named(name, Action::ReadLater);
-                if icon_button_in(ui, true, sign, &name, Look::bare()).clicked() {
+                if icon_button_in(ui, true, sign, &name, Look::bare().round()).clicked() {
                     self.actions.push(Do::Run(Action::ReadLater));
                 }
             }
@@ -553,7 +548,7 @@ impl View<'_> {
             (icon::COPY, c.text, name)
         };
         let sign = theme::icon(sign, size::ICON).color(color);
-        if !narrow && icon_button_in(ui, true, sign, &name, Look::bare()).clicked() {
+        if !narrow && icon_button_in(ui, true, sign, &name, Look::bare().round()).clicked() {
             self.actions.push(Do::Run(Action::CopyAddress));
         }
     }

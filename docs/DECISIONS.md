@@ -2381,3 +2381,28 @@ the user allowed ads there, and **what Link Guard had noted about the link was g
 and a request is judged by the page that it names. That can only block more than before, never less. What the page before still asks for is not counted for the next one.
 
 **Tests:** `next_page_has_its_own_rules` (fails with the old code), `same_ids_are_found` (compares each search with a walk through the page, and fails if ids make searches slow), `visible_parts_are_noticed`, `layers_lie_in_order`, `the_newer_memory_manager_is_on`.
+
+## D-081 - 2026-12-31 - A new look: one frame, and the page as a card in it
+
+**Asked by the owner:** a polished interface, with designs on Dribbble as the direction. "Web-browser UI" by Ilya Kolesnikov, "Tacoon" by Nija Works and "Odyssey Browser" by Arifin Rahman Niloy were looked at. Only common
+ideas were taken from them: a page that lies in a frame, tabs as pills, light on the start page. No picture, icon, text or color was copied, and no new library was needed.
+
+**Decision:**
+
+- **One frame.** Tabs, toolbar and sidebar have one color and no lines between them. The page lies in it with round corners. In a maximized window it reaches the right and lower edge, so that the scroll bar is still found by pushing the mouse there.
+- **The color of a preset or Cell goes around the whole page** instead of standing in one line under the toolbar. It is drawn in the frame, where no page can draw (rule 10), and is easier to see than before.
+- **Tabs and the address field are pills.** What stands in the field, and what it says about the connection, is as before (D-053).
+- **Night,** a deep blue black with a violet blue accent, is the usual palette. Graphite and the others stay. Whoever still had the usual colors gets the new ones once; every other choice stays, and the look "Classic" brings the old ones back.
+- **The start page greets by the clock of the computer,** asks no server and says no name. Its light is drawn once and does not move. It is dimmer for accents that would make text hard to read.
+- **Letters of shortcuts have a color of their own,** made from their name. It helps to find them and says nothing about a site.
+
+**This changes D-053,** which had no gradients: the start page has one now, and Settings, "Start page", "Background" switches it off.
+
+**Alternatives:** transparent glass, as many designs have it (what lies behind shows through text, and it costs power in every picture); tabs at the side (a larger change, for which nobody asked); pictures of sites on the shortcuts (Aegis would have to
+keep or ask for them).
+
+**Tests:** `no_dead_controls_*` uses every control of the new window. Contrast is measured for every palette and accent, also in the light. `the_page_reaches_the_edge_only_in_a_maximized_window`, `older_files_get_the_new_look_unless_the_user_chose_one`,
+`letters_of_places_are_readable`, `every_hour_has_a_greeting`.
+
+**Measured on the way, not repaired yet:** one small thing that moves makes the engine build the list of what to draw for the whole page again. A change of one small box takes 12 to 45 ms on large pages of Wikipedia and YouTube, and under 1 ms if
+the rest of the page is hidden. On Wikipedia a pulsing dot beside the bookmark does this all the time: 8.1 seconds of processor time in 6 seconds, and 0.0 without the dot.

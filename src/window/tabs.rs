@@ -1,8 +1,8 @@
 //! The tabs, in the place of a title bar, and the list of all tabs.
 
 use egui::{
-    Align, Color32, CornerRadius, Direction, Id, Layout, Popup, PopupCloseBehavior, RichText,
-    Sense, StrokeKind, Ui, WidgetInfo, WidgetType, vec2,
+    Align, Color32, Direction, Id, Layout, Popup, PopupCloseBehavior, RichText, Sense, StrokeKind,
+    Ui, WidgetInfo, WidgetType, vec2,
 };
 
 use super::view::View;
@@ -18,8 +18,10 @@ use crate::theme::{self, colors, icon, size};
 /// How wide a pinned tab is.
 const PINNED: f32 = 44.0;
 const NARROWEST: f32 = 88.0;
-/// The space above a tab. Below, it meets the toolbar, which has the color of the one in front.
-const ABOVE: f32 = 6.0;
+/// The space above and below a tab, which lies free in the frame of the window.
+const ABOVE: f32 = 5.0;
+/// The space between two tabs.
+const BETWEEN: f32 = 4.0;
 
 pub(super) const TAB_LIST: &str = "list of tabs";
 
@@ -206,14 +208,10 @@ impl View<'_> {
         for tab in &leaving {
             let width = motion::glide(ctx, tab.id.with("leaving"), tab.width, 0.0);
             let place = corner + vec2(tab.x, ABOVE);
-            let area = egui::Rect::from_min_size(place, vec2(width, size::TITLE_BAR - ABOVE));
+            let area = egui::Rect::from_min_size(place, vec2(width, size::TITLE_BAR - 2.0 * ABOVE));
             let left = width / tab.width.max(1.0);
             let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-            painter.rect_filled(
-                area,
-                size::ROUND_LARGE,
-                colors().surface.gamma_multiply(left),
-            );
+            painter.rect_filled(area, size::ROUND, colors().surface.gamma_multiply(left));
             let text = area.left_center() + vec2(34.0, 0.0);
             painter.text(
                 text,
@@ -245,7 +243,8 @@ impl View<'_> {
         let left = area.min.x;
         let settled = area.width() == width;
         area.min.y += ABOVE;
-        area.max.x = (area.max.x - 2.0).max(left);
+        area.max.y -= ABOVE;
+        area.max.x = (area.max.x - BETWEEN).max(left);
         let id = tab_id(tab);
         // What does not fit yet is cut off, not squeezed.
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
@@ -256,25 +255,16 @@ impl View<'_> {
         let over = motion::state(ui.ctx(), id.with("over"), button.contains_pointer());
         let fill = c
             .base
-            .lerp_to_gamma(c.surface, 0.75 * over)
-            .lerp_to_gamma(c.surface, front);
-        let round = CornerRadius {
-            nw: size::ROUND_LARGE as u8,
-            ne: size::ROUND_LARGE as u8,
-            sw: 0,
-            se: 0,
-        };
+            .lerp_to_gamma(c.surface, over)
+            .lerp_to_gamma(c.raised, front);
         let edge = if button.has_focus() {
             c.accent
         } else {
             c.edge.gamma_multiply(front)
         };
-        // Its lower edge lies out of sight, so that the tab in front opens into the toolbar.
-        let mut shape = area;
-        shape.max.y += 2.0;
         let edge = theme::line(edge);
         ui.painter()
-            .rect(shape, round, fill, edge, StrokeKind::Inside);
+            .rect(area, size::ROUND, fill, edge, StrokeKind::Inside);
         // A thin line between two tabs that lie in the back.
         if !active && index + 1 != self.active && index + 1 < self.tabs.len() {
             let line = egui::Rangef::new(area.center().y - 8.0, area.center().y + 8.0);
@@ -283,12 +273,12 @@ impl View<'_> {
                 .vline(area.max.x - 0.5, line, theme::line(color));
         }
         if !pinned {
-            area.max.x = area.max.x.max(left + width - 2.0);
+            area.max.x = area.max.x.max(left + width - BETWEEN);
         }
         let mut inside = area.shrink2(vec2(10.0, 0.0));
         inside.max.x -= 20.0;
         let middle = if pinned {
-            left + width / 2.0 - 1.0
+            left + (width - BETWEEN) / 2.0
         } else {
             inside.min.x + 8.0
         };
