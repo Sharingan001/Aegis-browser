@@ -1,9 +1,9 @@
 [Adblock Plus 1.1]
-! Version: 202612310849
+! Version: 202612311422
 ! Title: EasyPrivacy
-! Last modified: 31 Dec 2026 08:49 UTC
+! Last modified: 31 Dec 2026 14:22 UTC
 ! Expires: 4 days (update frequency)
-! Commit: 679c7c915594b1546e67a11a768de64db9980096
+! Commit: 61e509fab945b9b32db7db5d7b1b91f766f02eb3
 ! *** easylist:template_header.txt ***
 ! 
 ! Please report any unblocked adverts or problems
@@ -6966,6 +6966,7 @@ omni.soundestlink.com$image
 ||antcarter.com^
 ||anxiousapples.com^
 ||apeorganics.com^
+||apextheme.com^
 ||applocus.com^
 ||applyless.com^
 ||appsecstudio.com^
@@ -7170,6 +7171,7 @@ omni.soundestlink.com$image
 ||borefee.com^
 ||boringberry.com^
 ||boringpirate.com^
+||botanicalray.com^
 ||bouncyproperty.com^
 ||boundarybusiness.com^
 ||boundlessargument.com^
@@ -56514,6 +56516,7 @@ ekitan.com##+js(set, initHomesTracking, noopFunc)
 ||nikkei.com/.resources/tracking/
 ||nkis.nikkei.com/imp?
 ||note.com/api/v3/trackings/
+||nullpoantenna.com^$ping
 ||nvapi.nicovideo.jp/v1/bandit-machine/
 ||odsyms15.com/impression?
 ||oita-press.co.jp/js2020/analytics.js

@@ -1,6 +1,19 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.25.0:**
+
+- **A new look, "One light".** The window is black, and one light marks what is in front: it lies on the edge of the page below the front tab, on the field of the start page, and runs below the toolbar while a page loads.
+  Its color says what kind of window this is: blue in Guarded, green in Banking, violet in Research, and there it goes around the whole page. Everybody gets this look once, unless you chose other colors before. It is black even
+  if Windows is light. "Theme" and "Look" in the settings change that, and the looks of before are there as "Ash" and "Classic".
+- **Tabs above or beside the page.** They lie above it as before. In the settings, under "Appearance", you can put them beside it, with names or with icons only.
+- **Small pictures of your last two sites** on the start page. They stay in the memory of the graphics card and are never saved. Banking, Research (Tor) and disposable windows make none, and none are made if you turn off "Last visited".
+- **The shield in the toolbar** shows how much was blocked on a page. Its panel has switches for ads and for cookies of other sites.
+- **A calmer toolbar.** The address stands in the middle, without `https://`, because the lock says it. If the name of a site is too long, you see its end, which tells whose it is. Copying the address and "read later" are in the menus,
+  the home button is off at first, and the button for downloads comes with the first download.
+- **A minimized window rests.** It hardly needs the processor now.
+- **New lists** against ads and trackers.
+
 **New in 0.24.0:**
 
 - **Aegis looks for updates by itself, shortly after it opens.** GitHub then sees your IP address and when you use Aegis. This is new and starts on, also if you had Aegis before. A message says so the first time.
