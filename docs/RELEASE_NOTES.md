@@ -1,6 +1,11 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.23.1:**
+
+- **A new logo.** Two plates lean together to an A, which is a shield, too, and protect what is below them. In the window it has the colors of the theme and accent that you chose.
+- **Clearer small icons** in the taskbar and the Start menu, drawn for each size of Windows.
+
 **New in 0.23.0:**
 
 - **A new, calmer look.** Tabs, toolbar and sidebar are one frame in warm grays, and the page lies in it as a card. The start page has a greeting, one large search field, and small buttons for the presets.
