@@ -1,11 +1,11 @@
-//! Small questions to Windows: the time here, the user's way to write it, animations, the
-//! address of this computer, and how much memory Aegis uses.
+//! Small questions to Windows: the time here, the user's way to write it, animations and
+//! transparency, the address of this computer, and how much memory Aegis uses.
 //!
 //! Declared here because the features of `windows-sys` that have them would rebuild the engine.
 
 use std::ffi::c_void;
 use std::net::IpAddr;
-use std::ptr::null;
+use std::ptr::{null, null_mut};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,6 +75,19 @@ unsafe extern "system" {
     fn SystemParametersInfoW(action: u32, number: u32, answer: *mut i32, save: u32) -> i32;
 }
 
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegGetValueW(
+        root: isize,
+        key: *const u16,
+        name: *const u16,
+        kinds: u32,
+        kind: *mut u32,
+        answer: *mut c_void,
+        size: *mut u32,
+    ) -> u32;
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn FileTimeToSystemTime(time: *const u64, answer: *mut SystemTime) -> i32;
@@ -135,6 +148,30 @@ pub fn animations() -> bool {
     let mut on = 1;
     // SAFETY: this question writes one BOOL. If it fails, `on` stays as it is.
     unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on, 0) };
+    on != 0
+}
+
+/// Whether the user left "Transparency effects" on in the settings of Windows.
+pub fn transparency() -> bool {
+    /// The part of the registry that belongs to the user, and a filter for numbers of 32 bits.
+    const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+    const RRF_RT_REG_DWORD: u32 = 0x10;
+    let key = windows_sys::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let name = windows_sys::w!("EnableTransparency");
+    let (mut on, mut size) = (1_u32, 4_u32);
+    // SAFETY: both names end with a zero, and the answer is one number, whose size is passed. If
+    // it fails, `on` stays as it is.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            name,
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut on).cast(),
+            &mut size,
+        )
+    };
     on != 0
 }
 

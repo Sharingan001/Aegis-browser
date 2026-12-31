@@ -109,8 +109,11 @@ impl View<'_> {
         ui.spacing_mut().interact_size.y = 28.0;
         ui.spacing_mut().button_padding.y = 3.0;
         ui.add_space(6.0);
+        // In a small window a description would push its row out of the panel.
+        let narrow = ui.available_width() < 620.0;
         for (index, command) in found.iter().enumerate() {
             let about = match keys_of(command, &self.settings.shortcuts) {
+                keys if narrow => keys.to_owned(),
                 "" => command.description.to_owned(),
                 keys => format!("{}   {keys}", command.description),
             };
@@ -174,8 +177,8 @@ impl View<'_> {
                     "https" => {
                         "The connection is encrypted: others on the network cannot read or change it. This says nothing about who runs the site."
                     }
-                    _ if crate::address::is_onion(url) => "Tor encrypts the way to this onion service.",
-                    _ if downloads::may_connect(url, true) => "This page comes from this computer.",
+                    _ if crate::address::is_onion(url) => "Tor encrypts the connection to this onion service.",
+                    _ if downloads::may_connect(url, true) => "This page is from this computer.",
                     _ => {
                         "The connection is not encrypted: others on the network can read and change what you see and send."
                     }
@@ -232,7 +235,7 @@ impl View<'_> {
             }
             if self.settings.near_allowed.contains(&site) {
                 let text =
-                    format!("Let {site} reach this computer and other devices in your network.");
+                    format!("Let {site} reach this computer and other devices on your network.");
                 if tick(ui, &mut true, text).changed() {
                     let without = |s: &mut Settings| s.near_allowed.retain(|s| *s != site);
                     actions.push(change(&self.settings, &without));
@@ -267,7 +270,7 @@ impl View<'_> {
         ui.add_space(6.0);
         ui.label("Created by Ishan Munday.");
         ui.label("Built in Rust on the Servo engine. Free software under the Mozilla Public License 2.0; the licenses of all its parts are in LICENSES.txt, beside the program.");
-        ui.label("Nobody outside the project has reviewed its security yet.");
+        ui.label("Its security has not been reviewed by anyone outside the project.");
         buttons(ui, actions, None, "Close");
     }
 
@@ -363,7 +366,7 @@ impl View<'_> {
                 ui.colored_label(ui.visuals().error_fg_color, e.as_str());
             }
             Some(Ok(None)) => {
-                ui.label("There is no newer version.");
+                ui.label("Aegis is up to date.");
             }
             Some(Ok(Some(update))) => {
                 ui.label(format!("Aegis {} is available.", update.version));
@@ -371,7 +374,7 @@ impl View<'_> {
                     ui.label("Downloading and checking it...");
                     ui.spinner();
                 } else {
-                    ui.label("All Aegis windows close for the update. They open again with their tabs. Disposable windows and those with Tor do not.");
+                    ui.label("All Aegis windows close, then open again with their tabs. Disposable and Tor windows do not open again.");
                     if primary(ui, "Update and restart").clicked() {
                         actions.push(Do::Update(update.clone()));
                     }
@@ -454,7 +457,7 @@ impl View<'_> {
         let routine = matches!(&warning.signs[..], [s] if s.rule == FIRST_PASSWORD);
         ui.heading(match (warning.open, block) {
             _ if routine => format!("First password on {site}"),
-            (false, false) => format!("Look twice before opening {site}"),
+            (false, false) => format!("Check {site} before you open it"),
             (false, true) => format!("Aegis stopped {site}"),
             (true, false) => format!("Be careful on {site}"),
             (true, true) => format!("Do not type anything on {site}"),
@@ -465,18 +468,18 @@ impl View<'_> {
         ui.add_space(6.0);
         ui.label(match (warning.open, warning.form) {
                     _ if routine => {
-                        "Aegis asks this once for each site. Is this the address you wanted? Aegis cannot tell whether a site is honest."
+                        "Is this the address you wanted? Aegis asks once per site. It cannot tell whether a site is honest."
                     }
-                    (true, _) => "The page is open. These signs do not prove that it is a fraud.",
+                    (true, _) => "The page is open. These signs do not prove fraud.",
                     (_, true) => {
-                        "What you typed was not sent. These signs do not prove that it is a fraud."
+                        "What you typed was not sent. These signs do not prove fraud."
                     }
                     _ => {
-                        "This page was not requested. These signs do not prove that it is a fraud."
+                        "This page was not requested. These signs do not prove fraud."
                     }
                 });
         if block {
-            tick(ui, sure, format!("I know {site} and want to go on anyway"));
+            tick(ui, sure, format!("I know {site} and want to continue"));
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -497,15 +500,13 @@ impl View<'_> {
             {
                 actions.push(Do::HandOff(cell, warning.url.clone()));
             }
-            if button_if(ui, !block || *sure, "Go on").clicked() {
+            if button_if(ui, !block || *sure, "Continue").clicked() {
                 actions.push(Do::Proceed(false));
             }
             if !block
                 && !routine
-                && button(ui, "Go on, no more cautions here")
-                    .on_hover_text(
-                        "You can undo this under \"View Warning Signs and Trust Ledger\"",
-                    )
+                && button(ui, "Continue, no more cautions here")
+                    .on_hover_text("You can undo this under \"Warning signs and Trust Ledger\"")
                     .clicked()
             {
                 actions.push(Do::Proceed(true));
@@ -696,17 +697,13 @@ impl View<'_> {
         if keeps {
             tick(ui, &mut choice.history, "History");
         }
-        tick(
-            ui,
-            &mut choice.downloads,
-            "List of downloads. The files stay.",
-        );
-        tick(ui, &mut choice.tabs, "Closed tabs, always all of them");
-        tick(ui, &mut choice.cache, "Cache in memory, always all of it");
+        tick(ui, &mut choice.downloads, "Download list. The files stay.");
+        tick(ui, &mut choice.tabs, "All closed tabs");
+        tick(ui, &mut choice.cache, "The whole memory cache");
         tick(
             ui,
             &mut choice.sites,
-            "Cookies and storage of sites, always all of them. You will be signed out.",
+            "All cookies and site storage. You will be signed out.",
         );
         ui.weak("Bookmarks, settings, the Trust Ledger and the audit log stay.");
         let clear = Do::Clear(choice.clone());
@@ -771,7 +768,7 @@ impl View<'_> {
         if !hidden {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "This connection is not encrypted. Others on the way can read your password.",
+                "This connection is not encrypted. Others on the network can read your password.",
             );
         }
         let mut entered = false;
@@ -826,10 +823,10 @@ impl View<'_> {
         let actions = &mut *self.actions;
         ui.heading(format!("{site} wants to reach your own network"));
         ui.label(format!(
-            "It asked for {}, which is this computer or a device beside it, such as your router. Aegis stopped that.",
+            "It asked for {}, which is this computer or a device on your network, such as your router. Aegis blocked the request.",
             shorten(host, 80)
         ));
-        ui.label("Few sites need this: those that work with a program or device you have. Allow it only if you know why.");
+        ui.label("Only sites that work with a program or device of yours need this. Allow it only if you know why.");
         let allow = Some(("Allow this site and reload", Do::Accept));
         buttons(ui, actions, allow, "Refuse");
     }

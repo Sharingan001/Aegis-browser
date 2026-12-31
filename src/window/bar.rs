@@ -131,7 +131,7 @@ impl View<'_> {
                 let field = Frame::NONE
                     .fill(fill)
                     .stroke(theme::line(edge))
-                    .corner_radius(size::PILL)
+                    .corner_radius(size::FIELD)
                     .inner_margin(Margin::symmetric(5, 3))
                     .show(ui, |ui| {
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.address(ui));
@@ -143,7 +143,7 @@ impl View<'_> {
 
     /// A line under the toolbar that moves while a page loads.
     pub fn progress(&self, ui: &Ui, toolbar: egui::Rect) {
-        let toolbar = toolbar.shrink2(vec2(size::PILL, 0.0));
+        let toolbar = toolbar.shrink2(vec2(size::ROUND_LARGE, 0.0));
         let mut line = toolbar;
         let painter = ui.ctx().layer_painter(ui.layer_id());
         let shown = motion::open(ui.ctx(), "loading", self.loading);
@@ -285,8 +285,8 @@ impl View<'_> {
         });
         let c = colors();
         let name = match (held, running) {
-            (true, _) => "Downloads, one waits for you".into(),
-            (_, 0) => "Downloads of this session".into(),
+            (true, _) => "Downloads, one needs your decision".into(),
+            (_, 0) => "Downloads".into(),
             (_, 1) => "Downloads, one is running".into(),
             (_, n) => format!("Downloads, {n} are running"),
         };
@@ -339,8 +339,8 @@ impl View<'_> {
             p.downloads.iter().rev().filter(shown).cloned().collect()
         });
         if records.is_empty() {
-            let text = "Files that you download appear here.";
-            empty(ui, icon::DOWNLOAD, "Nothing downloaded yet", text);
+            let text = "Files you download appear here.";
+            empty(ui, icon::DOWNLOAD, "No downloads yet", text);
             ui.add_space(24.0);
         }
         let highest = (ui.ctx().content_rect().height() - 180.0).clamp(120.0, 360.0);
@@ -389,7 +389,7 @@ impl View<'_> {
             } else {
                 Button::new((sign, text))
             };
-            let button = faded(ui, true, button, Look::bare().round());
+            let button = faded(ui, true, button, Look::bare().inside());
             let name = format!("{mark}. See why");
             super::widgets::name_it(&button, egui::WidgetType::Button, true, &name);
             if button.on_hover_text(name).clicked() {
@@ -425,13 +425,13 @@ impl View<'_> {
         };
         let badge = if self.is_marked() {
             let button = Button::new(white(&text).size(12.0));
-            let mut look = Look::bare().round();
+            let mut look = Look::bare().inside();
             (look.rest, look.over) = (self.accent(), self.accent());
             faded(ui, true, button, look)
         } else {
             let sign = theme::icon(icon::SHIELD, size::ICON_SMALL).color(colors().quiet);
             let text = RichText::new(text).small().color(colors().quiet);
-            faded(ui, true, Button::new((sign, text)), Look::bare().round())
+            faded(ui, true, Button::new((sign, text)), Look::bare().inside())
         };
         let name = format!("{}: what it protects", self.preset.label);
         super::widgets::name_it(&badge, egui::WidgetType::Button, true, &name);
@@ -479,7 +479,7 @@ impl View<'_> {
         let mut part = |ui: &mut Ui, sign: char, text: &str, color: Color32, about: &str| {
             let sign = theme::icon(sign, size::ICON_SMALL).color(color);
             let text = RichText::new(text).small().color(color);
-            let part = faded(ui, true, Button::new((sign, text)), Look::bare().round());
+            let part = faded(ui, true, Button::new((sign, text)), Look::bare().inside());
             let name = format!("{about}. About this site");
             super::widgets::name_it(&part, egui::WidgetType::Button, true, &name);
             clicked |= part.on_hover_text(name).clicked();
@@ -520,7 +520,7 @@ impl View<'_> {
             let color = c.text.lerp_to_gamma(c.accent, way);
             let sign = theme::icon(star, size::ICON).color(color);
             let name = self.named(name, Action::Bookmark);
-            if icon_button_in(ui, true, sign, &name, Look::bare().round()).clicked() {
+            if icon_button_in(ui, true, sign, &name, Look::bare().inside()).clicked() {
                 self.actions.push(Do::Run(Action::Bookmark));
             }
             if !narrow {
@@ -532,7 +532,7 @@ impl View<'_> {
                 let color = if reading { c.accent } else { c.text };
                 let sign = theme::icon(icon::READ_LATER, size::ICON).color(color);
                 let name = self.named(name, Action::ReadLater);
-                if icon_button_in(ui, true, sign, &name, Look::bare().round()).clicked() {
+                if icon_button_in(ui, true, sign, &name, Look::bare().inside()).clicked() {
                     self.actions.push(Do::Run(Action::ReadLater));
                 }
             }
@@ -548,7 +548,7 @@ impl View<'_> {
             (icon::COPY, c.text, name)
         };
         let sign = theme::icon(sign, size::ICON).color(color);
-        if !narrow && icon_button_in(ui, true, sign, &name, Look::bare().round()).clicked() {
+        if !narrow && icon_button_in(ui, true, sign, &name, Look::bare().inside()).clicked() {
             self.actions.push(Do::Run(Action::CopyAddress));
         }
     }

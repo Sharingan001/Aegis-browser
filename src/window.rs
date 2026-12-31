@@ -42,7 +42,7 @@ use crate::linkguard::level;
 use crate::palette::{Action, Scope};
 use crate::profile::{Kept, LastTab, Profile};
 use crate::settings::{Background, Motion, Settings, Startup};
-use crate::system::{animations, now};
+use crate::system::{animations, now, transparency};
 use crate::theme::{self, icon};
 use crate::update::{self, Update};
 use crate::xray::Finding;
@@ -52,6 +52,7 @@ mod bar;
 mod beat;
 mod controls;
 mod dock;
+mod glass;
 mod input;
 mod motion;
 mod pages;
@@ -577,6 +578,8 @@ struct Browser {
     downloads_dir: PathBuf,
     /// The settings that the running engine was started with.
     applied: Settings,
+    /// Whether menus and panels let the page shine through.
+    glass: bool,
     /// Whether anything may be animated.
     moving: bool,
     saved_at: Instant,
@@ -743,6 +746,7 @@ impl App {
             downloads_dir: self.downloads_dir.clone(),
             applied: settings.clone(),
             moving: false,
+            glass: false,
             saved_at: Instant::now(),
             again: Again::No,
             side: egui::Rect::NOTHING,
@@ -988,7 +992,19 @@ impl Browser {
             Motion::On => true,
             Motion::Off => false,
         };
-        theme::apply(&self.egui.egui_ctx, &settings, dark, self.moving);
+        self.glass = glass::works()
+            && match settings.glass {
+                Motion::System => transparency(),
+                Motion::On => true,
+                Motion::Off => false,
+            };
+        theme::apply(
+            &self.egui.egui_ctx,
+            &settings,
+            dark,
+            self.moving,
+            self.glass,
+        );
         self.window.request_redraw();
     }
 
@@ -1652,7 +1668,10 @@ impl Browser {
             closed: &self.closed,
             actions: &mut actions,
         };
+        let clear = self.glass;
         self.egui.run(&self.window, |ui| {
+            let ctx = ui.ctx().clone();
+            let rooms = clear.then(|| glass::reserve(&ctx));
             side = view.show(ui);
             page = view.page_room(ui);
             let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("page").max_rect(page));
@@ -1682,6 +1701,9 @@ impl Browser {
             if hint.is_some() {
                 view.full_screen_hint(ui, page);
             }
+            if let Some(rooms) = rooms {
+                glass::fill(&ctx, rooms);
+            }
         });
 
         self.side = side;
@@ -1701,6 +1723,10 @@ impl Browser {
         let _ = self.window_context.make_current();
         self.window_context.prepare_for_rendering();
         self.egui.paint(&self.window);
+        if self.glass && !glass::works() {
+            // Menus are solid from the next frame on, which this asks for.
+            self.apply_look();
+        }
         let drawn = Instant::now();
         // Nobody sees a minimized window, and NVIDIA's driver lets it wait. Films would lose pictures.
         if self.window.is_minimized() != Some(true) {

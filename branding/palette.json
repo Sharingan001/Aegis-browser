@@ -3,28 +3,28 @@
   "title": "Aegis Visual Design & Color Palette Tokens",
   "version": "3.0.0",
   "theme": {
-    "name": "Aegis Night",
+    "name": "Aegis Ash",
     "background": {
-      "base": "#0B0D14",
-      "page": "#11141C",
-      "surface": "#181B25",
-      "raised": "#222634",
-      "overlay": "#343A4D"
+      "base": "#1B1A18",
+      "page": "#22211E",
+      "surface": "#272623",
+      "raised": "#32302D",
+      "overlay": "#46433E"
     },
     "border": {
-      "subtle": "#2A2F3F",
-      "default": "#343A4D",
-      "focus": "#A0B0FF"
+      "subtle": "#383632",
+      "default": "#46433E",
+      "focus": "#86BCD6"
     },
     "text": {
-      "primary": "#EEF0F7",
-      "secondary": "#A4A9BB",
-      "muted": "#646A7F",
-      "accent": "#A0B0FF"
+      "primary": "#F5F3EF",
+      "secondary": "#B5B1A8",
+      "muted": "#736F67",
+      "accent": "#86BCD6"
     },
     "accent": {
-      "primary": "#4858C8",
-      "secondary": "#A0B0FF"
+      "primary": "#2F6D8C",
+      "secondary": "#86BCD6"
     },
     "mark": {
       "base": "#0B0F19",

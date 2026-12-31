@@ -36,6 +36,11 @@ pub(super) fn write_in(ui: &mut Ui, area: egui::Rect, layout: Layout, text: Rich
         .add(egui::Label::new(text).truncate().selectable(false));
 }
 
+/// The title of one of Aegis's own pages.
+pub(super) fn title(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).font(theme::headline(26.0)));
+}
+
 /// Adds something with another style. Unlike `Ui::scope`, it lets a row begin a new line.
 fn styled<T>(
     ui: &mut Ui,
@@ -70,10 +75,10 @@ impl Look {
         }
     }
 
-    /// With round ends, for what lies in the address field.
-    pub fn round(self) -> Self {
+    /// For what lies in the address field, whose corners it follows.
+    pub fn inside(self) -> Self {
         Self {
-            corners: size::PILL,
+            corners: size::FIELD - 3.0,
             ..self
         }
     }

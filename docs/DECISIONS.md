@@ -2406,3 +2406,30 @@ keep or ask for them).
 
 **Measured on the way, not repaired yet:** one small thing that moves makes the engine build the list of what to draw for the whole page again. A change of one small box takes 12 to 45 ms on large pages of Wikipedia and YouTube, and under 1 ms if
 the rest of the page is hidden. On Wikipedia a pulsing dot beside the bookmark does this all the time: 8.1 seconds of processor time in 6 seconds, and 0.0 without the dot.
+
+## D-082 - 2026-12-31 - Calmer colors, glass for what floats, and shorter texts
+
+**Asked by the owner:** glass effects, no texts that sound written by a machine, design guides from GitHub, and a more professional look, calm as the interface of Claude. Read as advice: `frontend-design` of anthropics/skills, and the guides
+`ui-design` and `ghostwriter` that the owner had installed. Nothing of them is in Aegis, and nothing downloaded was run. No color, font file, picture or text of Claude was copied.
+
+**Decision:**
+
+- **Ash takes the place of Night** (D-081, never published): warm grays without a hue that asks for attention. The only color is the blue of the shield, for what is chosen or can be done. The light on the start page and the colored letters of
+  shortcuts are gone.
+- **One font with serifs,** Constantia of Windows, or Georgia: only for the greeting and the titles of Aegis's own pages. Names of sites never use it, because letters in them have to be easy to tell apart.
+- **The start page** has the mark and the greeting in one line, one large field, and the presets as one line of small buttons.
+- **What floats is glass:** menus, lists, panels, messages, the find box and hints show a blurred part of what lies below them (`src/window/glass.rs`). The page is on the graphics card already. Only the part behind the surface is made smaller,
+  blurred and drawn again, and only in frames that show such a surface.
+- **Text on glass stays readable above any page.** A dark menu lets no bright page through beyond a limit, and a light one no dark page. A test measures it for every palette, in dark and light, above black, white and each pure color. So no page
+  can hide what a warning says (rule 10). The page learns nothing of the glass.
+- **It can be switched off.** "Transparency" in the settings is on, off, or follows "Transparency effects" of Windows. It starts on, because the owner asked for it and the limits above keep text readable. Where the graphics card cannot do it, menus are solid.
+- **About 130 texts are shorter and plainer.** Names of commands have one capital letter only, as the settings had. Every statement about protection, its limits and who learns what stayed.
+
+**Alternatives:** Mica or Acrylic of Windows, which shows the desktop through the window (it needs a window with transparency below ANGLE, and shows nothing of the page); glass for the frame and the sidebar (they lie beside the page, so there is
+nothing to show, and it would cost power in every picture); Night as it was (violet blue on black is what most generated designs look like).
+
+**Found on the way:** in a small window the list of commands was wider than the window, so that its left part could not be seen. This was so before D-081. Small windows show no descriptions there now, and `no_dead_controls_*` refuses every control that
+reaches out of the window.
+
+**Tests:** `text_on_glass_is_readable_above_any_page`, `the_glass_lies_below_the_whole_menu`, `a_closed_menu_leaves_nothing_behind`, contrast for every palette and accent, `older_files_get_the_new_look_unless_the_user_chose_one`, and
+`no_dead_controls_*` for every control. The blur itself was looked at in pictures; no test compares them.

@@ -151,7 +151,7 @@ impl Stage<'_> {
     fn fresh(&mut self) {
         self.ctx.memory_mut(|m| *m = Default::default());
         let settings = self.engine.with_profile(|p| p.settings.clone());
-        theme::apply(&self.ctx, &settings, true, false);
+        theme::apply(&self.ctx, &settings, true, false, true);
     }
 }
 
@@ -254,6 +254,13 @@ impl Scene<'_> {
             };
             if name.trim().is_empty() {
                 wrong("has no name");
+            }
+            let wide = f64::from(stage.size.x);
+            if node
+                .bounds()
+                .is_some_and(|b| b.x0 < -1.0 || b.x1 > wide + 1.0)
+            {
+                wrong("reaches out of the window");
             }
             if node.is_disabled() || is_chosen(node) {
                 continue;
@@ -584,7 +591,7 @@ type PanelMaker<'a> = Box<dyn Fn() -> Panel + 'a>;
 fn check_motion(stage: &mut Stage) -> Result<(), String> {
     stage.fresh();
     let settings = stage.engine.with_profile(|p| p.settings.clone());
-    theme::apply(&stage.ctx, &settings, true, true);
+    theme::apply(&stage.ctx, &settings, true, true, true);
     stage.step = 1.0 / 60.0;
     let places = |tree: &Tree| -> Vec<Rect> {
         let tabs = tree.iter().filter(|(_, n)| {
@@ -686,7 +693,7 @@ pub fn check_controls(
     fill(engine);
     let ctx = egui::Context::default();
     let usual = engine.with_profile(|p| p.settings.clone());
-    theme::apply(&ctx, &usual, true, false);
+    theme::apply(&ctx, &usual, true, false, true);
     // Takes the fonts over, before the memory is emptied for the first control.
     let _ = ctx.run_ui(RawInput::default(), |_| {});
     ctx.enable_accesskit();

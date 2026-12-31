@@ -22,10 +22,12 @@ use crate::theme::{self, colors, icon, size};
 
 /// The widest that the middle column gets.
 const WIDEST: f32 = 760.0;
-const TILE: egui::Vec2 = vec2(98.0, 102.0);
+const TILE: egui::Vec2 = vec2(96.0, 92.0);
 /// The surface with the letter in a tile.
-const SIGN: f32 = 54.0;
+const SIGN: f32 = 44.0;
 const GAP: f32 = 12.0;
+/// Corners of the large field.
+const FIELD: f32 = 16.0;
 /// More would be a list, not a choice. The rest can go to the bookmarks.
 pub(super) const MAX_TILES: usize = 14;
 
@@ -71,7 +73,7 @@ impl View<'_> {
         });
         let mut lists = vec![
             ("Bookmarks", icon::STAR, Action::Bookmarks, marks),
-            ("Visited lately", icon::HISTORY, Action::History, recent),
+            ("Recently visited", icon::HISTORY, Action::History, recent),
         ];
         lists.retain(|(.., rows)| !rows.is_empty());
         egui::ScrollArea::vertical()
@@ -88,16 +90,16 @@ impl View<'_> {
                     ui.add_space(above + below);
                     let top = ui.cursor().min.y;
                     self.start_head(ui, wide);
+                    if self.settings.start_presets {
+                        self.start_presets(ui, wide);
+                        ui.add_space(16.0);
+                    }
                     if self.settings.start_tiles && remembers {
                         self.start_tiles(ui, &tiles, wide);
                     }
                     if !lists.is_empty() {
                         ui.add_space(12.0);
                         self.start_lists(ui, &lists, wide);
-                    }
-                    if self.settings.start_presets {
-                        ui.add_space(12.0);
-                        self.start_presets(ui, wide);
                     }
                     let height = ui.cursor().min.y - top;
                     ui.data_mut(|d| d.insert_temp(id, height));
@@ -112,7 +114,6 @@ impl View<'_> {
         let painter = ui.painter();
         painter.rect_filled(area, 0.0, c.page);
         match self.settings.start_background {
-            Background::Glow => theme::glow(painter, area),
             Background::Plain => {}
             Background::Lines => {
                 let line = theme::line(c.edge.gamma_multiply(0.45));
@@ -145,50 +146,61 @@ impl View<'_> {
         let local = Local::from(time);
         if self.settings.start_clock {
             let iso = self.settings.iso_dates;
-            ui.label(RichText::new(local.time(iso)).font(theme::strong(52.0)));
+            ui.label(RichText::new(local.time(iso)).font(theme::headline(54.0)));
             ui.label(RichText::new(local.day(iso)).color(c.quiet));
             let left = std::time::Duration::from_secs(60 - time % 60);
             ui.ctx().request_repaint_after(left);
         } else {
-            let (mark, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
-            theme::logo(ui.painter(), mark);
-            ui.add_space(6.0);
-            ui.label(RichText::new(greeting(local.hour())).font(theme::strong(32.0)));
-            ui.label(RichText::new("Where would you like to go?").color(c.quiet));
+            // The mark and the words are one line, in the middle together.
+            let words = greeting(local.hour()).to_owned();
+            let words = ui
+                .painter()
+                .layout_no_wrap(words, theme::headline(34.0), c.text);
+            let (mark, gap) = (34.0, 14.0);
+            let space = vec2(mark + gap + words.size().x, words.size().y);
+            let (line, all) = ui.allocate_exact_size(space, Sense::hover());
+            name_it(&all, WidgetType::Label, true, words.text());
+            let place = egui::pos2(line.min.x + mark / 2.0, line.center().y - 4.0);
+            let place = Rect::from_center_size(place, vec2(mark, mark));
+            theme::logo(ui.painter(), place);
+            let corner = egui::pos2(place.max.x + gap, line.min.y);
+            ui.painter().galley(corner, words, c.text);
         }
-        ui.add_space(16.0);
+        ui.add_space(20.0);
         // The address bar is the one place to type in, so this only leads there.
         let words = hint(self.preset, &self.settings);
-        let space = vec2(wide.min(580.0), 54.0);
+        let space = vec2(wide.min(620.0), 56.0);
         let (area, field) = ui.allocate_exact_size(space, Sense::click());
         name_it(&field, WidgetType::Button, true, &words);
         let over = field.hovered() || field.has_focus();
         let over = motion::state(ui.ctx(), field.id, over);
-        let round = area.height() / 2.0;
-        let shadow = ui.visuals().popup_shadow;
-        ui.painter().add(shadow.as_shape(area, round));
+        let mut shadow = theme::shadow();
+        shadow.color = shadow.color.gamma_multiply(0.45);
+        ui.painter().add(shadow.as_shape(area, FIELD));
+        let edge = if field.has_focus() { c.accent } else { c.solid };
         ui.painter().rect(
             area,
-            round,
+            FIELD,
             c.surface.lerp_to_gamma(c.raised, over),
-            theme::line(c.overlay.lerp_to_gamma(c.accent, over)),
+            theme::line(c.overlay.lerp_to_gamma(edge, over)),
             StrokeKind::Inside,
         );
-        let middle = Layout::left_to_right(Align::Center);
-        let mut inside = area;
-        inside.min.x += 22.0;
-        inside.max.x -= 58.0;
-        let words = RichText::new(words).size(14.5).color(c.quiet);
-        write_in(ui, inside, middle, words);
-        let end = egui::pos2(area.max.x - round, area.center().y);
-        let fill = c.primary.lerp_to_gamma(Color32::WHITE, 0.12 * over);
-        ui.painter().circle_filled(end, 20.0, fill);
         ui.painter().text(
-            end,
+            egui::pos2(area.min.x + 26.0, area.center().y),
             Align2::CENTER_CENTER,
             icon::SEARCH,
             theme::icons(size::ICON),
-            Color32::WHITE,
+            c.quiet,
+        );
+        let middle = Layout::left_to_right(Align::Center);
+        let mut inside = area;
+        inside.min.x += 46.0;
+        inside.max.x -= 18.0;
+        write_in(
+            ui,
+            inside,
+            middle,
+            RichText::new(words).size(15.0).color(c.quiet),
         );
         if field.clicked() {
             self.actions.push(Do::Run(Action::Address));
@@ -225,21 +237,18 @@ impl View<'_> {
         let over = button.hovered() || button.has_focus();
         let over = motion::state(ui.ctx(), button.id, over);
         let painter = ui.painter();
-        painter.rect_filled(area, size::ROUND_LARGE, c.raised.gamma_multiply(0.8 * over));
+        painter.rect_filled(area, size::ROUND_LARGE, c.surface.gamma_multiply(over));
         if button.has_focus() {
             let edge = theme::line(c.accent);
             painter.rect_stroke(area, size::ROUND_LARGE, edge, StrokeKind::Inside);
         }
         let middle = area.center_top() + vec2(0.0, 10.0 + SIGN / 2.0);
         let sign = Rect::from_center_size(middle, vec2(SIGN, SIGN));
-        let (surface, color) = match tile {
-            Some(tile) => theme::tint(&tile.title),
-            None => (c.surface, c.quiet),
-        };
+        let color = if tile.is_some() { c.text } else { c.quiet };
         painter.rect(
             sign,
-            16.0,
-            surface,
+            size::ROUND_LARGE,
+            c.surface.lerp_to_gamma(c.raised, over),
             theme::line(c.edge.lerp_to_gamma(c.overlay, over)),
             StrokeKind::Inside,
         );
@@ -252,7 +261,7 @@ impl View<'_> {
                 let letter = name.chars().find(|c| c.is_alphanumeric());
                 let letter = letter.unwrap_or('#').to_uppercase().to_string();
                 let middle = Align2::CENTER_CENTER;
-                painter.text(sign.center(), middle, letter, theme::strong(21.0), color);
+                painter.text(sign.center(), middle, letter, theme::strong(17.0), color);
             }
             None => {
                 let middle = Align2::CENTER_CENTER;
@@ -357,19 +366,17 @@ impl View<'_> {
         }
     }
 
-    /// Windows with other protection.
+    /// Windows with other protection, as one line of small buttons, or two where it is narrow.
     fn start_presets(&mut self, ui: &mut Ui, wide: f32) {
         let ready: Vec<_> = PRESETS.iter().filter(|p| p.blocked.is_none()).collect();
-        // Narrower ones would cut off what they say.
-        let columns = if wide >= 740.0 { ready.len() } else { 2 };
+        let (tile, gap) = (vec2(132.0, 34.0), 8.0);
+        let columns = if wide >= 556.0 { ready.len() } else { 2 };
         let lines = ready.len().div_ceil(columns);
-        let width = (wide - GAP * (columns - 1) as f32) / columns as f32;
-        let tile = vec2(width, 64.0);
-        let whole = vec2(wide, (tile.y + GAP) * lines as f32 - GAP);
-        let (area, _) = ui.allocate_exact_size(whole, Sense::hover());
+        let whole = (tile + vec2(gap, gap)) * vec2(columns as f32, lines as f32);
+        let (area, _) = ui.allocate_exact_size(whole - vec2(gap, gap), Sense::hover());
         for (index, preset) in ready.into_iter().enumerate() {
             let place = vec2((index % columns) as f32, (index / columns) as f32);
-            let corner = area.min + place * (tile + vec2(GAP, GAP));
+            let corner = area.min + place * (tile + vec2(gap, gap));
             self.preset_tile(ui, preset, Rect::from_min_size(corner, tile));
         }
     }
@@ -379,45 +386,49 @@ impl View<'_> {
         let here = self.cell == Cell::main(preset);
         let (icon, about) = match preset.name {
             "guarded" => (icon::LOCK, "Encrypted pages only"),
-            "banking" => (icon::BANK, "Kept apart"),
-            "research_tor" => (icon::ROUTE, "Hides your IP address"),
-            _ => (icon::GLOBE, "Everyday pages"),
+            "banking" => (icon::BANK, "For your bank only"),
+            "research_tor" => (icon::ROUTE, "Hides your IP address from sites"),
+            _ => (icon::GLOBE, "For everyday pages"),
         };
-        let about = if here { "This window" } else { about };
+        let does = if here {
+            "This window"
+        } else {
+            "Opens another window"
+        };
+        let about = format!("{about}. {does}.");
         let button = ui.interact(area, Id::new(("preset", preset.name)), Sense::click());
         let name = format!("{}: {about}", preset.label);
         name_it(&button, WidgetType::Button, true, &name);
         let over = button.hovered() || button.has_focus();
         let over = motion::state(ui.ctx(), button.id, over);
+        let edge = if button.has_focus() {
+            c.accent
+        } else {
+            c.overlay
+        };
         ui.painter().rect(
             area,
-            size::ROUND_LARGE,
-            c.surface.lerp_to_gamma(c.raised, over),
-            theme::line(c.edge.lerp_to_gamma(c.overlay, over)),
+            size::ROUND,
+            c.surface.gamma_multiply(over),
+            theme::line(c.edge.lerp_to_gamma(edge, over)),
             StrokeKind::Inside,
         );
         let color = if here { c.accent } else { c.quiet };
-        let mut inside = area.shrink2(vec2(12.0, 13.0));
-        let middle = egui::pos2(inside.min.x + 17.0, area.center().y);
-        let sign = Rect::from_center_size(middle, vec2(34.0, 34.0));
-        ui.painter().rect_filled(sign, 10.0, c.raised);
-        let font = theme::icons(16.0);
+        let words = if here { c.text } else { c.quiet };
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let words = words.lerp_to_gamma(c.text, over);
+        let label = preset.label.to_owned();
+        let words = ui.painter().layout_no_wrap(label, font, words);
+        let (sign, gap) = (size::ICON, 8.0);
+        let left = area.center().x - (sign + gap + words.size().x) / 2.0;
+        let middle = area.center().y;
+        let font = theme::icons(sign);
+        let place = egui::pos2(left + sign / 2.0, middle);
         ui.painter()
-            .text(middle, Align2::CENTER_CENTER, icon, font, color);
-        inside.min.x += 44.0;
-        for (text, height) in [
-            (RichText::new(preset.label).font(theme::strong(13.0)), 19.0),
-            (RichText::new(about).size(11.5).color(c.quiet), 20.0),
-        ] {
-            write_in(ui, inside, Layout::top_down(Align::Min), text);
-            inside.min.y += height;
-        }
-        let text = if here {
-            "What this preset protects"
-        } else {
-            "Opens a separate window, with its own cookies"
-        };
-        if button.on_hover_text(text).clicked() {
+            .text(place, Align2::CENTER_CENTER, icon, font, color);
+        let corner = egui::pos2(left + sign + gap, middle - words.size().y / 2.0);
+        ui.painter().galley(corner, words, c.text);
+        if button.on_hover_text(about).clicked() {
             self.actions.push(if here {
                 Do::Run(Action::Posture)
             } else {
@@ -430,7 +441,7 @@ impl View<'_> {
     fn start_corner(&mut self, ui: &mut Ui, area: Rect) {
         let place = Rect::from_min_size(area.max - vec2(48.0, 46.0), vec2(36.0, 34.0));
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("corner").max_rect(place));
-        if icon_button(ui, true, icon::EDIT, "Change the start page").clicked() {
+        if icon_button(ui, true, icon::EDIT, "Customize the start page").clicked() {
             self.actions.push(Do::Section(super::pages::Section::Start));
         }
     }

@@ -71,6 +71,12 @@ pub(super) fn arrive(ui: &mut Ui, name: &str, what: impl Hash) -> f32 {
     RISE * (1.0 - shown)
 }
 
+/// How far something has come since it appeared, from 0 to 1. Lists and hints of `egui` fade in
+/// this fast, too. Ask only while it is there.
+pub(super) fn appeared(ctx: &Context, id: Id) -> f32 {
+    arrived(ctx, id, id)
+}
+
 /// Whether anything may move at all.
 pub(super) fn is_on(ctx: &Context) -> bool {
     ctx.global_style().animation_time > 0.0

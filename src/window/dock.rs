@@ -209,7 +209,7 @@ impl View<'_> {
             (Part::System, site) => self.system(ui, site.as_ref()),
             (Part::Requests, site) => self.requests(ui, site.as_ref()),
             (_, None) => {
-                ui.weak("Open a web page to look into it.");
+                ui.weak("Open a web page to inspect it.");
             }
             (Part::Console, Some(site)) => self.console(ui, &site),
             (Part::Elements, Some(_)) => self.elements(ui),
@@ -302,7 +302,7 @@ impl View<'_> {
                         });
                     }
                     if !any {
-                        ui.weak("No messages. The page has written nothing since the tools were turned on.");
+                        ui.weak("No messages since the tools were turned on.");
                     }
                 });
             });
@@ -421,14 +421,15 @@ impl View<'_> {
             if button(ui, "Read again").clicked() {
                 state.asked = None;
             }
-            let about = "As it is now, after scripts. What fields hold is left out.";
+            let about =
+                "The page as it is now, after scripts. The contents of fields are left out.";
             ui.weak(RichText::new(about).small());
         });
         if source.words != state.filter.to_lowercase() {
             source.look_for(&state.filter);
         }
         if source.lines.is_empty() {
-            ui.weak("No line has these letters.");
+            ui.weak("No matches.");
         }
         dense(ui);
         let height = ui.spacing().interact_size.y;
@@ -558,7 +559,7 @@ impl View<'_> {
                 self.actions.push(Do::Sweep(vec![site]));
             }
             ui.weak(
-                RichText::new("Values are not shown, because they can sign somebody in.").small(),
+                RichText::new("Values are hidden because they can be used to sign in.").small(),
             );
         });
         ScrollArea::vertical()
@@ -605,7 +606,7 @@ impl View<'_> {
             if button(ui, "Measure again").clicked() {
                 state.asked = None;
             }
-            ui.weak(RichText::new("As the page itself reports it.").small());
+            ui.weak(RichText::new("Reported by the page.").small());
         });
         let Some(found) = &state.inspected else {
             ui.weak("The page has not answered yet.");
@@ -627,10 +628,7 @@ impl View<'_> {
                     fact(ui, "Elements", found.elements.to_string());
                 });
                 ui.add_space(4.0);
-                ui.strong(format!(
-                    "Parts of the page, slowest first ({})",
-                    found.parts.len()
-                ));
+                ui.strong(format!("Resources, slowest first ({})", found.parts.len()));
                 let mut parts: Vec<_> = found.parts.iter().collect();
                 parts.sort_by(|a, b| b.2.total_cmp(&a.2));
                 egui::Grid::new("parts")
@@ -710,7 +708,7 @@ impl View<'_> {
                 self.actions.push(Do::Copy(lines.collect()));
             }
             let mut on = self.pages.dock.profiler;
-            let text = "Draw the engine's own measurements over the page";
+            let text = "Show the engine's measurements over the page";
             let can = site.is_some() || on;
             let answer = ui.add_enabled_ui(can, |ui| tick(ui, &mut on, text));
             if answer.inner.changed() {

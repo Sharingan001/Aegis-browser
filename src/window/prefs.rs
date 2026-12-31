@@ -9,7 +9,7 @@ use super::pages::confirm;
 use super::view::{CELL_COLORS, View};
 use super::widgets::{
     Look, button, button_if, called, colored, combo, empty, faded, icon_button, list, numbers,
-    option, primary, search_field, segments, toggle, write_in,
+    option, primary, search_field, segments, title, toggle, write_in,
 };
 use super::{Do, ago, motion};
 use crate::address::sites_in;
@@ -73,14 +73,8 @@ const THEMES: [(Theme, &str); 3] = [
 
 /// Looks that set several choices at once: name, theme, colors, accent and density.
 const LOOKS: [(&str, Theme, Palette, usize, Density); 5] = [
-    ("Aegis", Theme::System, Palette::Night, 0, Density::Standard),
-    (
-        "Daylight",
-        Theme::Light,
-        Palette::Night,
-        0,
-        Density::Standard,
-    ),
+    ("Aegis", Theme::System, Palette::Ash, 0, Density::Standard),
+    ("Daylight", Theme::Light, Palette::Ash, 0, Density::Standard),
     (
         "Classic",
         Theme::System,
@@ -253,7 +247,7 @@ impl Rows<'_> {
         self.item(title, about, |ui| {
             add(ui, value);
             if value != usual {
-                let name = format!("Put back: {title}");
+                let name = format!("Reset: {title}");
                 if icon_button(ui, true, icon::UNDO, &name).clicked() {
                     value.clone_from(usual);
                 }
@@ -325,7 +319,7 @@ impl View<'_> {
     pub fn settings_page(&mut self, ui: &mut Ui) {
         let wide = ui.available_width() >= 760.0;
         ui.horizontal(|ui| {
-            ui.heading("Settings");
+            title(ui, "Settings");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let focus = &mut self.pages.focus_search;
                 let text = &mut self.pages.search;
@@ -354,7 +348,7 @@ impl View<'_> {
                     .inner_margin(Margin::symmetric(14, 8))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label("Some changes wait until this window opens again.");
+                            ui.label("Some changes take effect after a restart.");
                             if primary(ui, "Restart now").clicked() {
                                 self.actions.push(Do::Restart);
                             }
@@ -524,7 +518,7 @@ impl View<'_> {
         if self.cell.keeps_data() {
             rows.choice(
                 "When the window opens",
-                "An address given to Aegis always opens instead.",
+                "If you open Aegis with a link, the link opens instead.",
                 &mut new.startup,
                 &usual.startup,
                 |ui, value| {
@@ -552,7 +546,7 @@ impl View<'_> {
         if self.cell.id() == "standard" {
             rows.item(
                 "Default browser",
-                "Links in other programs then open here, in Standard. Only you can choose this, in the settings of Windows.",
+                "Links from other programs open in Standard. You choose this in Windows settings.",
                 |ui| {
                     if button(ui, "Choose in Windows").clicked() {
                         self.actions.push(Do::DefaultBrowser);
@@ -562,7 +556,7 @@ impl View<'_> {
         }
         rows.switch(
             "Home button",
-            "Beside the address bar. It leads to your home page, or to the start page.",
+            "Beside the address bar. Opens your home page or the start page.",
             &mut new.home_button,
             usual.home_button,
         );
@@ -581,7 +575,7 @@ impl View<'_> {
         if self.preset.is_banking() {
             rows.fixed(
                 "Search from the address bar",
-                "Off in Banking, so that a mistyped address does not become a search.",
+                "Off in Banking, so a mistyped address is not sent as a search.",
                 false,
             );
         } else {
@@ -589,7 +583,7 @@ impl View<'_> {
             let custom = "https://example.com/?q=%s";
             rows.choice(
                 "Search engine",
-                "Gets the words that you type in the address bar when you press Enter. Nothing is sent before.",
+                "Receives what you type in the address bar when you press Enter, not before.",
                 &mut new.search,
                 &usual.search,
                 |ui, value| {
@@ -605,7 +599,7 @@ impl View<'_> {
                 },
             );
             if !known && !new.search.is_empty() {
-                let about = "An https address in which %s stands for your words.";
+                let about = "An https address with %s in place of your search.";
                 rows.item("Address of the search engine", about, |ui| {
                     self.typed(
                         ui,
@@ -625,14 +619,14 @@ impl View<'_> {
         if self.cell.keeps_data() {
             rows.switch(
                 "Suggest known pages",
-                "Offers pages from your history and bookmarks while you type. This happens on your computer only.",
+                "Shows pages from your history and bookmarks as you type. Nothing leaves your computer.",
                 &mut new.suggestions,
                 usual.suggestions,
             );
         }
         rows.switch(
             "Show the whole address",
-            "Off, the address bar shows only the site until you click it.",
+            "When off, the address bar shows only the site until you click it.",
             &mut new.full_address,
             usual.full_address,
         );
@@ -642,7 +636,7 @@ impl View<'_> {
         rows.group("Colors");
         rows.item(
             "Look",
-            "Sets theme, colors, accent and density at once.",
+            "Sets theme, colors, accent and density together.",
             |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (name, theme, palette, accent, density) in LOOKS.into_iter().rev() {
@@ -656,7 +650,7 @@ impl View<'_> {
         );
         rows.choice(
             "Theme",
-            "Dark or light as the apps of Windows, or always the same.",
+            "Follows Windows, or stays dark or light.",
             &mut new.theme,
             &usual.theme,
             |ui, value| {
@@ -668,7 +662,7 @@ impl View<'_> {
         rows.needs = (SWATCH + 6.0) * Palette::ALL.len() as f32 + 32.0;
         rows.choice(
             "Colors",
-            "Each has a dark and a light form, which the theme decides.",
+            "Each has a dark and a light version.",
             &mut new.palette,
             &usual.palette,
             |ui, value| {
@@ -687,7 +681,7 @@ impl View<'_> {
         );
         rows.choice(
             "Accent color",
-            "Aegis changes its brightness where it could not be read.",
+            "Aegis adjusts the brightness to keep text readable.",
             &mut new.accent,
             &usual.accent,
             |ui, value| {
@@ -718,7 +712,7 @@ impl View<'_> {
         rows.group("Text and size");
         rows.choice(
             "Font",
-            "Of Aegis itself. Pages choose their own fonts.",
+            "For Aegis itself. Pages choose their own fonts.",
             &mut new.font,
             &usual.font,
             |ui, value| {
@@ -730,7 +724,7 @@ impl View<'_> {
         );
         rows.choice(
             "Text size",
-            "Of Aegis itself. Pages have their own zoom.",
+            "For Aegis itself. Pages have their own zoom.",
             &mut new.text_size,
             &usual.text_size,
             |ui, value| {
@@ -756,7 +750,7 @@ impl View<'_> {
         rows.group("Window");
         rows.choice(
             "Width of tabs",
-            "They get narrower where there are many.",
+            "Tabs get narrower when there are many.",
             &mut new.tab_width,
             &usual.tab_width,
             |ui, value| {
@@ -770,7 +764,7 @@ impl View<'_> {
         );
         rows.switch(
             "Icons of the sidebar",
-            "Beside the page, also while the sidebar is closed. Small windows never show them.",
+            "Shown beside the page even when the sidebar is closed. Hidden in small windows.",
             &mut new.side_rail,
             usual.side_rail,
         );
@@ -784,12 +778,26 @@ impl View<'_> {
         }
         rows.choice(
             "Animations",
-            "System follows \"Animation effects\" in the settings of Windows. Off also stops the smooth wheel.",
+            "Off also stops smooth scrolling.",
             &mut new.motion,
             &usual.motion,
             |ui, value| {
                 let all = [
-                    (Motion::System, "System"),
+                    (Motion::System, "As Windows"),
+                    (Motion::On, "On"),
+                    (Motion::Off, "Off"),
+                ];
+                segments(ui, value, &all);
+            },
+        );
+        rows.choice(
+            "Transparency",
+            "Menus and panels show a blurred part of the page behind them.",
+            &mut new.glass,
+            &usual.glass,
+            |ui, value| {
+                let all = [
+                    (Motion::System, "As Windows"),
                     (Motion::On, "On"),
                     (Motion::Off, "Off"),
                 ];
@@ -812,7 +820,7 @@ impl View<'_> {
         );
         rows.choice(
             "Theme of pages",
-            "Only pages that offer dark colors change. Every site can see which it gets, so \"As Windows\" is always light in Research.",
+            "Applies to pages that offer a dark version. Sites can see this choice, so \"As Windows\" is always light in Research.",
             &mut new.page_theme,
             &usual.page_theme,
             |ui, value| {
@@ -826,7 +834,7 @@ impl View<'_> {
         if self.cell.keeps_data() {
             rows.switch(
                 "Your shortcuts",
-                "Places that you put there yourself.",
+                "Sites you add to the start page.",
                 &mut new.start_tiles,
                 usual.start_tiles,
             );
@@ -837,7 +845,7 @@ impl View<'_> {
                 usual.start_bookmarks,
             );
             rows.switch(
-                "Visited lately",
+                "Recently visited",
                 "Six pages from your history.",
                 &mut new.start_recent,
                 usual.start_recent,
@@ -845,13 +853,13 @@ impl View<'_> {
         }
         rows.switch(
             "Other windows",
-            "The presets with other protection.",
+            "Opens a window with another preset.",
             &mut new.start_presets,
             usual.start_presets,
         );
         rows.switch(
             "Time and date",
-            "In the place of the mark of Aegis.",
+            "Replaces the logo and greeting.",
             &mut new.start_clock,
             usual.start_clock,
         );
@@ -859,24 +867,23 @@ impl View<'_> {
         let picture = self.pages.picture.is_some();
         rows.choice(
             "Background",
-            "Aegis dims a picture, so that text stays readable.",
+            "Pictures are dimmed to keep text readable.",
             &mut new.start_background,
             &usual.start_background,
             |ui, value| {
                 let all = [
-                    (Background::Glow, "Light"),
                     (Background::Plain, "Plain"),
                     (Background::Lines, "Lines"),
                     (Background::Picture, "Picture"),
                 ];
                 // Without a picture there is nothing to show.
-                let count = if picture { 4 } else { 3 };
+                let count = if picture { 3 } else { 2 };
                 segments(ui, value, &all[..count]);
             },
         );
         rows.item(
             "Your own picture",
-            "Aegis keeps a smaller copy of it in the folder of this window. It is sent nowhere.",
+            "Aegis keeps a smaller copy on this computer.",
             |ui| {
                 if picture {
                     let remove = icon_button(ui, true, icon::DELETE, "Remove the picture");
@@ -905,7 +912,7 @@ impl View<'_> {
         );
         rows.switch(
             "Go to a link's new tab at once",
-            "Off, a link that you open in a new tab waits behind the page.",
+            "When off, new tabs open behind the page.",
             &mut new.links_front,
             usual.links_front,
         );
@@ -918,7 +925,7 @@ impl View<'_> {
         );
         rows.switch(
             "Close the window with its last tab",
-            "Off, the start page stays.",
+            "When off, the start page opens.",
             &mut new.last_tab_closes,
             usual.last_tab_closes,
         );
@@ -939,17 +946,17 @@ impl View<'_> {
         rows.group("On every site");
         rows.fact(
             "Camera, microphone and screen",
-            "The engine of this version gives them to no page, so no page can ask.",
+            "Not supported in this version. No page can use them.",
             "Refused",
         );
         rows.fact(
             "Location",
-            "No page learns it from Aegis. Sites can still guess it from your IP address.",
+            "Never shared by Aegis. Sites can still guess it from your IP address.",
             "Refused",
         );
         rows.fact(
             "Notifications",
-            "Pages cannot show messages outside of their tab.",
+            "Pages cannot show messages outside their tab.",
             "Refused",
         );
         rows.fact(
@@ -962,21 +969,21 @@ impl View<'_> {
             self.site_list(
                 rows,
                 "Sites where ads and trackers are allowed",
-                "If something is missing on a site, add it here and reload it. Separated by spaces.",
+                "If something is missing on a site, add it here and reload. Separate sites with spaces.",
                 &mut new.ads_allowed,
             );
         }
         self.site_list(
             rows,
             "Sites where other sites may use cookies",
-            "Sites inside a page of another site get no cookies and no storage. If a sign-in or payment field on a site does not work, add that site here and reload it. Separated by spaces.",
+            "Sites embedded in another site get no cookies or storage. If a sign-in or payment field does not work, add the site here and reload. Separate sites with spaces.",
             &mut new.cross_site_cookies,
         );
         if !self.preset.uses_tor() {
             self.site_list(
                 rows,
                 "Sites that may reach your network",
-                "Your router, printer and programs on this computer trust whoever is that near. Aegis asks once when a site of the internet wants to reach them. Separated by spaces.",
+                "Your router, printer and local programs often trust your whole network. Aegis asks once when a website wants to reach them. Separate sites with spaces.",
                 &mut new.near_allowed,
             );
         }
@@ -986,17 +993,17 @@ impl View<'_> {
         rows.group("Overview");
         rows.item(
             "What this preset protects",
-            "A list of what is on and what is not.",
+            "What is on and what is not.",
             |ui| self.command(ui, "Show", Action::Posture),
         );
         rows.item(
             "Warning signs and Trust Ledger",
-            "The sites whose protection Aegis raised, and those where you turned cautions off.",
+            "Sites with raised protection, and sites where you turned cautions off.",
             |ui| self.command(ui, "Show", Action::Trust),
         );
         rows.fact(
             "Passwords",
-            "Aegis does not save, fill in or see them outside of the page. A password manager with its own window works beside it.",
+            "Aegis does not save or fill in passwords. A separate password manager works beside it.",
             "Never kept",
         );
         rows.group("Tracking");
@@ -1011,7 +1018,7 @@ impl View<'_> {
         }
         rows.switch(
             "Block ads and trackers",
-            "Stops requests that EasyList and EasyPrivacy name, hides the places of ads, and takes ads out of films on YouTube. The lists are made by the EasyList authors. Some ads and trackers still get through.",
+            "Blocks requests named in EasyList and EasyPrivacy, hides ad spaces and removes ads from YouTube videos. The lists are made by the EasyList authors. Some ads and trackers still get through.",
             &mut new.block_ads,
             usual.block_ads,
         );
@@ -1025,15 +1032,15 @@ impl View<'_> {
                 |ui| self.command(ui, "Get new ones", Action::BlockLists),
             );
             rows.switch(
-                "Keep the lists new",
-                "Asks easylist.to when this window opens, every four days. It then sees your IP address, but nothing about your visits.",
+                "Update the lists",
+                "Asks easylist.to every four days, when this window opens. It sees your IP address, but not the sites you visit.",
                 &mut new.renew_lists,
                 false,
             );
         }
         rows.item(
             "Exceptions for single sites",
-            "Where ads or cookies of other sites are allowed.",
+            "Sites where ads or cookies of other sites are allowed.",
             |ui| {
                 if button(ui, "Show").clicked() {
                     self.actions.push(Do::Section(Section::Permissions));
@@ -1041,14 +1048,14 @@ impl View<'_> {
             },
         );
         rows.group("Security");
-        let encrypted = "Refuses pages and parts of pages that are not encrypted.";
+        let encrypted = "Blocks pages and parts of pages that are not encrypted.";
         if self.preset.https_only() {
             rows.fixed("HTTPS only", &format!("{encrypted} Always on here."), true);
         } else if self.cell.keeps_data() {
             let about = format!("{encrypted} Takes effect after a restart.");
             rows.switch("HTTPS only", &about, &mut new.https_only, usual.https_only);
         }
-        let plain = "Turns off WebAssembly and the speed-ups of the script engine, where attacks often start. Heavy pages get slower.";
+        let plain = "Turns off WebAssembly and script optimizations, which attacks often target. Heavy pages get slower.";
         if self.preset.surface >= crate::preset::Surface::S3 {
             rows.fixed("Plain scripts", &format!("{plain} Always on here."), true);
         } else if self.cell.keeps_data() {
@@ -1098,7 +1105,7 @@ impl View<'_> {
         if self.preset.has_modules() {
             rows.choice(
                 "A site is old after",
-                "Session Sweeper offers to clear sites that you did not visit for this long.",
+                "Session Sweeper offers to clear sites you have not visited for this long.",
                 &mut new.sweep_after_days,
                 &usual.sweep_after_days,
                 |ui, value| {
@@ -1140,7 +1147,7 @@ impl View<'_> {
             let known = RESOLVERS.iter().any(|(_, url)| *url == new.dns_resolver);
             rows.choice(
                 "DNS server",
-                "Learns the names of the sites you visit, over an encrypted connection. Takes effect after a restart.",
+                "This service sees the names of the sites you visit. The connection to it is encrypted. Takes effect after a restart.",
                 &mut new.dns_resolver,
                 &usual.dns_resolver,
                 |ui, value| {
@@ -1152,9 +1159,9 @@ impl View<'_> {
                 },
             );
             let about = if known {
-                "Or type another one. It has to contain a number instead of a name."
+                "Or enter another one. It must contain an IP address, not a name."
             } else {
-                "It has to contain a number instead of a name."
+                "It must contain an IP address, not a name."
             };
             rows.item("Address of the DNS server", about, |ui| {
                 self.typed(
@@ -1168,7 +1175,7 @@ impl View<'_> {
         }
         rows.switch(
             "Keep parts of pages in memory",
-            "Pages you come back to open faster, and less is loaded twice. Nothing of it is written to the disk.",
+            "Pages you return to open faster. Nothing is written to disk.",
             &mut new.cache,
             usual.cache,
         );
@@ -1188,21 +1195,21 @@ impl View<'_> {
             true,
         );
         rows.choice(
-            "Usual text size of pages",
-            "For text whose size a page does not set itself. Takes effect after a restart.",
+            "Default text size of pages",
+            "For pages that do not set a text size. Takes effect after a restart.",
             &mut new.page_text,
             &usual.page_text,
             |ui, value| {
                 let all = numbers(&[12, 14, 16, 18, 20, 24], |n| format!("{n} pixels"));
                 let other = format!("{value} pixels");
-                list(ui, "Usual text size of pages", value, &all, &other);
+                list(ui, "Default text size of pages", value, &all, &other);
             },
         );
         rows.group("Experiments");
         if self.preset.is_banking() {
             rows.fact(
-                "Unfinished parts of the engine",
-                "Not in Banking, which uses only what is finished.",
+                "Experimental engine features",
+                "Not available in Banking.",
                 "Off",
             );
             return;
@@ -1354,7 +1361,7 @@ impl View<'_> {
         );
         rows.switch(
             "Ask for the folder each time",
-            "Before every download, instead of using the folder above.",
+            "Instead of using the folder above.",
             &mut new.ask_folder,
             usual.ask_folder,
         );
@@ -1373,7 +1380,7 @@ impl View<'_> {
         );
         rows.fixed(
             "Ask before every download",
-            "And hold back files whose name or content is suspicious. Always on.",
+            "Also holds back files with a suspicious name or content. Always on.",
             true,
         );
         rows.item("Your downloads", "The list of files.", |ui| {
@@ -1385,7 +1392,7 @@ impl View<'_> {
         if matches!(self.cell.kind, Kind::Named(_)) {
             rows.item(
                 "Color of this Cell",
-                "Marks its window, so that you know where you are.",
+                "Marks its window, so you can tell Cells apart.",
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for (index, (name, color)) in CELL_COLORS.iter().enumerate().rev() {
@@ -1444,11 +1451,11 @@ impl View<'_> {
 
     fn shortcuts(&mut self, rows: &mut Rows, new: &mut Settings) {
         rows.item(
-            "Put all keys back",
-            "Click the keys of a command to change them.",
+            "Reset all shortcuts",
+            "Select a shortcut to change it.",
             |ui| {
                 let changed = !new.shortcuts.is_empty();
-                if button_if(ui, changed, "Put back").clicked() {
+                if button_if(ui, changed, "Reset").clicked() {
                     new.shortcuts.clear();
                 }
             },
@@ -1498,7 +1505,7 @@ impl View<'_> {
                 self.pages.capture_error = None;
                 *self.page_has_keys = false;
             }
-            let back = format!("Put back: {}", command.title);
+            let back = format!("Reset: {}", command.title);
             if changed && icon_button(ui, true, icon::UNDO, &back).clicked() {
                 new.shortcuts.remove(command.id);
             }
@@ -1508,7 +1515,7 @@ impl View<'_> {
     fn notices(&mut self, rows: &mut Rows, new: &mut Settings, usual: &Settings) {
         rows.choice(
             "Hide a notice after",
-            "Of the messages above the page. Questions and warnings stay until you answer them.",
+            "Questions and warnings stay until you answer them.",
             &mut new.notice_seconds,
             &usual.notice_seconds,
             |ui, value| {
@@ -1545,7 +1552,7 @@ impl View<'_> {
         );
         rows.item(
             "Back up settings and bookmarks",
-            "Saves them to a file of your choice. The file is not encrypted. It holds no history, cookies or passwords.",
+            "Saves to a file you choose. The file is not encrypted. It holds no history, cookies or passwords.",
             |ui| {
                 if button(ui, "Back up...").clicked() {
                     self.actions.push(Do::BackUp);
@@ -1586,14 +1593,14 @@ impl View<'_> {
             },
         );
         rows.item(
-            "Put all settings back",
+            "Reset all settings",
             "Bookmarks, history and cookies stay.",
             |ui| {
-                if button(ui, "Put back...").clicked() {
+                if button(ui, "Reset...").clicked() {
                     self.actions.push(confirm(
-                        "Put all settings back?",
-                        "Every setting of this window gets its usual value, also your shortcuts and lists.",
-                        "Put back",
+                        "Reset all settings?",
+                        "All settings of this window return to their defaults, including shortcuts and lists.",
+                        "Reset",
                         Do::Set(Box::default()),
                     ));
                 }
@@ -1605,14 +1612,14 @@ impl View<'_> {
         if self.preset.is_banking() {
             rows.fixed(
                 "Developer tools",
-                "Not in Banking, where nobody should be able to talk you into pasting a script.",
+                "Not available in Banking, so nobody can talk you into pasting a script.",
                 false,
             );
             return;
         }
         rows.switch(
             "Developer tools",
-            "Console, elements, requests, storage, timing and source of the page in front. Records only while this is on, and only in memory. Values that could sign somebody in are left out.",
+            "Console, elements, requests, storage, timing and source of the current page. Records only while this is on, and only in memory. Sign-in values are left out.",
             &mut new.developer,
             usual.developer,
         );
@@ -1644,7 +1651,7 @@ impl View<'_> {
         }
         rows.item(
             "Accounts and sync",
-            "Aegis has none. What it keeps stays on this computer.",
+            "Aegis has no accounts. What it stores stays on this computer.",
             |_| {},
         );
     }

@@ -11,6 +11,7 @@ use super::side::Sidebar;
 use super::view::View;
 use super::widgets::{
     button, button_if, bytes, caption, empty, icon_button, list, search_field, segments, tick,
+    title,
 };
 use super::{Do, Edited, Page, Panel, motion, shorten};
 use crate::address::site_of;
@@ -166,7 +167,7 @@ impl View<'_> {
             page.made = Some(made);
         }
         ui.horizontal_wrapped(|ui| {
-            ui.heading("History");
+            title(ui, "History");
             ui.weak(match (page.found.len(), total) {
                 (_, 0) => String::new(),
                 (shown, _) if page.filter.text.is_empty() && page.filter.span == Span::All => {
@@ -309,7 +310,7 @@ impl View<'_> {
             .with_profile(|p| (p.bookmarks.clone(), p.kept.folders.clone()));
         let folders = folders(&made, &marks);
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Bookmarks");
+            title(ui, "Bookmarks");
             if !marks.is_empty() {
                 ui.weak(format!("{} in all", marks.len()));
             }
@@ -418,7 +419,7 @@ impl View<'_> {
 
     fn bookmark_rows(&mut self, ui: &mut Ui, marks: &[Bookmark], found: &[(usize, &Bookmark)]) {
         if marks.is_empty() {
-            let text = "Press the star in the address bar to keep a page, or import a file.";
+            let text = "Select the star in the address bar to save a page, or import a file.";
             return empty(ui, icon::STAR, "No bookmarks yet", text);
         }
         if found.is_empty() {
@@ -492,7 +493,7 @@ impl View<'_> {
 
     fn downloads_page(&mut self, ui: &mut Ui) {
         let records = self.engine.with_profile(|p| p.downloads.clone());
-        ui.heading("Downloads");
+        title(ui, "Downloads");
         ui.horizontal_wrapped(|ui| {
             let (text, focus) = (&mut self.pages.search, &mut self.pages.focus_search);
             search_field(ui, text, focus, "Search names and sites", 300.0);

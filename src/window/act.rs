@@ -344,7 +344,7 @@ impl Browser {
         if !installed {
             self.tell("Install Aegis first. Windows offers only installed browsers.");
         } else if let Err(e) = Command::new("explorer.exe").arg(page).spawn() {
-            self.tell(format!("Could not open the settings of Windows: {e}"));
+            self.tell(format!("Could not open Windows settings: {e}"));
         }
     }
 
@@ -460,7 +460,7 @@ impl Browser {
                     self.change_trust(&site, Change::Quiet);
                 }
                 if warning.form {
-                    self.tell("Nothing was sent. Send the form again to go on.");
+                    self.tell("Nothing was sent. Submit the form again to continue.");
                 }
             }
         }
@@ -573,7 +573,7 @@ impl Browser {
     /// Shows one of Aegis's own pages: where it is open, in an unused tab, or in a new one.
     pub(super) fn open_page(&mut self, page: Page) {
         if !page.is_for(self.engine().cell()) {
-            return self.tell("This window keeps nothing, so it has no such page.");
+            return self.tell("This window keeps no data, so this page is not available.");
         }
         if page == Page::Settings {
             // The settings offer it only if it is there.
@@ -637,7 +637,7 @@ impl Browser {
             .engine()
             .with_profile(|p| p.settings.ask_close && p.settings.startup != Startup::LastTabs);
         let (text, yes) = if self.engine().is_downloading() {
-            let text = "A download is not complete. Closing the window cancels it.";
+            let text = "A download is still running. Closing the window cancels it.";
             (text.to_owned(), "Close and cancel it")
         } else if ask && count > 1 && self.again == Again::No {
             (format!("It has {count} tabs."), "Close it")
@@ -688,7 +688,7 @@ impl Browser {
     fn open_file(&mut self, path: &Path) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if !downloads::opens(&name) || !path.is_file() {
-            return self.tell("The file is no longer there, or Aegis does not open its kind.");
+            return self.tell("The file is missing, or Aegis cannot open this type.");
         }
         if let Err(e) = Command::new("explorer.exe").arg(path).spawn() {
             self.tell(format!("Could not open the file: {e}"));
@@ -923,7 +923,7 @@ impl Browser {
             self.engine().save_lists();
             self.edited();
         } else {
-            self.tell("This is no web address, or it has a bookmark already.");
+            self.tell("This is not a web address, or it is already bookmarked.");
         }
     }
 
@@ -1331,7 +1331,7 @@ impl Browser {
         match started {
             Ok(_) => {
                 self.panel = None;
-                self.tell("Aegis closes for the update, and opens again when it is done.");
+                self.tell("Aegis closes to update, then opens again.");
                 self.next_question();
             }
             Err(e) => {

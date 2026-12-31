@@ -2,9 +2,9 @@
 //! `window/motion.rs`. The dark colors are those of `branding/palette.json`; all others and
 //! the accent are checked for contrast.
 //!
-//! The window is one calm frame, and the page lies in it as a card. Depth comes from brightness
-//! and thin edges. Only the start page has light of its own ([`glow`]), and only behind text
-//! that stays readable on it.
+//! The window is one calm frame in warm grays, and the page lies in it as a card. Depth comes
+//! from brightness and thin edges. The only color is the blue of the shield, for what is chosen
+//! or can be done. What floats above the page is glass ([`glass`], `window/glass.rs`).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -49,33 +49,33 @@ const fn rgb(hex: u32) -> Color32 {
 }
 
 const DARK: Colors = Colors {
-    base: rgb(0x0b0d14),
-    page: rgb(0x11141c),
-    surface: rgb(0x181b25),
-    raised: rgb(0x222634),
-    overlay: rgb(0x343a4d),
-    edge: rgb(0x2a2f3f),
-    text: rgb(0xeef0f7),
-    quiet: rgb(0xa4a9bb),
-    accent: rgb(0xa0b0ff),
-    primary: rgb(0x4858c8),
-    solid: rgb(0x646a7f),
+    base: rgb(0x1b1a18),
+    page: rgb(0x22211e),
+    surface: rgb(0x272623),
+    raised: rgb(0x32302d),
+    overlay: rgb(0x46433e),
+    edge: rgb(0x383632),
+    text: rgb(0xf5f3ef),
+    quiet: rgb(0xb5b1a8),
+    accent: rgb(0x86bcd6),
+    primary: rgb(0x2f6d8c),
+    solid: rgb(0x736f67),
     warning: rgb(0xe0b252),
     error: rgb(0xea8a80),
 };
 
 const LIGHT: Colors = Colors {
-    base: rgb(0xe6e8f1),
-    page: rgb(0xf2f3f9),
-    surface: rgb(0xfbfbfe),
+    base: rgb(0xecebe7),
+    page: rgb(0xf8f7f5),
+    surface: rgb(0xfefefd),
     raised: rgb(0xffffff),
-    overlay: rgb(0xd6d9e6),
-    edge: rgb(0xd2d5e2),
-    text: rgb(0x181b26),
-    quiet: rgb(0x50566a),
-    accent: rgb(0x4253c4),
-    primary: rgb(0x4253c4),
-    solid: rgb(0x7d8398),
+    overlay: rgb(0xdddbd5),
+    edge: rgb(0xdfddd7),
+    text: rgb(0x1f1e1b),
+    quiet: rgb(0x5b5850),
+    accent: rgb(0x24627f),
+    primary: rgb(0x24627f),
+    solid: rgb(0x898580),
     warning: rgb(0x85500b),
     error: rgb(0xaa2e25),
 };
@@ -89,8 +89,8 @@ pub mod size {
     pub const ROUND: f32 = 8.0;
     /// Corners of groups and menus, and of the page in its frame.
     pub const ROUND_LARGE: f32 = 12.0;
-    /// More than half the height of the address field, so that its ends are round.
-    pub const PILL: f32 = 18.0;
+    /// Corners of the address field.
+    pub const FIELD: f32 = 10.0;
     /// The frame beside and below the page.
     pub const FRAME: f32 = 6.0;
     pub const TITLE_BAR: f32 = 42.0;
@@ -112,7 +112,7 @@ type Shades = [u32; 7];
 fn shades(palette: Palette) -> Option<(Shades, Shades)> {
     #[rustfmt::skip]
     let shades = match palette {
-        Palette::Night => return None,
+        Palette::Ash => return None,
         Palette::Graphite => (
             [0x121314, 0x1a1b1d, 0x242528, 0x35373b, 0xececed, 0xa3a5aa, 0x676a6f],
             [0xe9e9ea, 0xf5f5f6, 0xffffff, 0xd9dadc, 0x1b1c1e, 0x54565b, 0x82858b],
@@ -215,45 +215,37 @@ fn is_dark(c: Colors) -> bool {
     contrast(c.base, Color32::BLACK) < contrast(c.base, Color32::WHITE)
 }
 
-/// The brightest color of the light on the start page: as much of the accent as leaves small
-/// text readable.
-fn light(c: Colors) -> Color32 {
-    let mixed = |percent: u8| c.page.lerp_to_gamma(c.accent, f32::from(percent) / 100.0);
-    let fits = |color: &Color32| contrast(c.quiet, *color) >= 4.6;
-    let found = (1..=20).rev().map(mixed).find(fits);
-    found.unwrap_or(c.page)
+/// How much of the page comes through what floats above it. The rest is the color of menus.
+const CLEAR: f32 = 0.34;
+
+/// The shares of darkness and light that the blurred page keeps under a menu: a dark menu lets no
+/// bright page dazzle through, and a light one no dark page. So text on it stays readable
+/// whatever a page shows.
+pub fn glass() -> [f32; 2] {
+    if is_dark(colors()) {
+        [0.0, 0.3]
+    } else {
+        [0.62, 1.0]
+    }
 }
 
-/// Light that falls on the page from its upper edge, in the accent color.
-pub fn glow(painter: &Painter, area: Rect) {
-    const RINGS: u32 = 20;
-    const PARTS: u32 = 72;
-    let c = colors();
-    let middle = area.center_top();
-    let reach = vec2(area.width() * 0.62, area.height() * 0.85);
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(middle, light(c));
-    for ring in 1..=RINGS {
-        let far = ring as f32 / RINGS as f32;
-        // Falls slowly at both ends, so that nobody sees where it stops.
-        let left = 1.0 - far * far * (3.0 - 2.0 * far);
-        let color = c.page.lerp_to_gamma(light(c), left);
-        for part in 0..=PARTS {
-            let way = std::f32::consts::PI * part as f32 / PARTS as f32;
-            let place = middle + vec2(way.cos() * reach.x, way.sin() * reach.y) * far;
-            mesh.colored_vertex(place, color);
-        }
+/// The color of what floats above the page, with the glass below it or without.
+fn floating(c: Colors, clear: bool) -> Color32 {
+    if clear {
+        c.raised.gamma_multiply(1.0 - CLEAR)
+    } else {
+        c.raised
     }
-    let at = |ring: u32, part: u32| 1 + (ring - 1) * (PARTS + 1) + part;
-    for part in 0..PARTS {
-        mesh.add_triangle(0, at(1, part), at(1, part + 1));
-        for ring in 1..RINGS {
-            let (a, b) = (at(ring, part), at(ring, part + 1));
-            mesh.add_triangle(a, b, at(ring + 1, part));
-            mesh.add_triangle(b, at(ring + 1, part), at(ring + 1, part + 1));
-        }
+}
+
+/// The shadow of what floats.
+pub fn shadow() -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 8],
+        blur: 28,
+        spread: 0,
+        color: Color32::from_black_alpha(if is_dark(colors()) { 110 } else { 34 }),
     }
-    painter.with_clip_rect(area).add(mesh);
 }
 
 /// Makes the page look like a card: takes away its corners and draws its edge around it. It
@@ -284,19 +276,6 @@ pub fn card(painter: &Painter, area: Rect, round: CornerRadius, edge: Stroke) {
     }
     painter.add(mesh);
     painter.rect_stroke(area, round, edge, StrokeKind::Outside);
-}
-
-/// A surface and a letter on it in a color that always belongs to `name`, so that places are
-/// found again quickly. The color says nothing about a site.
-pub fn tint(name: &str) -> (Color32, Color32) {
-    let c = colors();
-    let dark = is_dark(c);
-    let number = name.bytes().fold(7_u32, |n, byte| {
-        n.wrapping_mul(31).wrapping_add(u32::from(byte))
-    });
-    let hue = Color32::from(Hsva::new((number % 24) as f32 / 24.0, 0.6, 0.85, 1.0));
-    let surface = c.raised.lerp_to_gamma(hue, 0.16);
-    (surface, readable(hue, &[surface], !dark))
 }
 
 /// Characters of the icon font of Windows 10 and 11.
@@ -355,7 +334,13 @@ pub fn line(color: Color32) -> Stroke {
     Stroke::new(1.0_f32, color)
 }
 
-/// The font for headings and names.
+/// The font of the greeting and of the titles of Aegis's own pages, with serifs. Names of sites
+/// never use it: letters in them have to be easy to tell apart.
+pub fn headline(size: f32) -> FontId {
+    FontId::new(size, family("headline"))
+}
+
+/// The font for names and small headings.
 pub fn strong(size: f32) -> FontId {
     FontId::new(size, family("strong"))
 }
@@ -395,6 +380,10 @@ fn fonts(name: &str) -> FontDefinitions {
     for (family, files) in [
         (FontFamily::Proportional, &[*plain, "segoeui.ttf"][..]),
         (family("strong"), &[*bold, "seguisb.ttf", "segoeui.ttf"]),
+        (
+            family("headline"),
+            &["constan.ttf", "georgia.ttf", "seguisb.ttf"],
+        ),
         (FontFamily::Monospace, &["consola.ttf"]),
         (family("icons"), &["SegoeIcons.ttf", "segmdl2.ttf"]),
     ] {
@@ -420,8 +409,8 @@ fn fonts(name: &str) -> FontDefinitions {
 }
 
 /// Puts the user's choices in place, also before the first frame. `moving` is false where
-/// nothing may be animated.
-pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool) {
+/// nothing may be animated, and `clear` where what floats is glass.
+pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool, clear: bool) {
     // Reading the files takes a moment, and most changes are about something else.
     if FONT.replace(settings.font.clone()) != settings.font {
         ctx.set_fonts(fonts(&settings.font));
@@ -445,7 +434,7 @@ pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool) {
             (TextStyle::Small, 12.0, FontFamily::Proportional),
             (TextStyle::Body, 13.5, FontFamily::Proportional),
             (TextStyle::Button, 13.5, FontFamily::Proportional),
-            (TextStyle::Heading, 20.0, family("strong")),
+            (TextStyle::Heading, 18.0, family("strong")),
             (TextStyle::Monospace, 12.5, FontFamily::Monospace),
         ] {
             style.text_styles.insert(name, FontId::new(size, font));
@@ -457,22 +446,19 @@ pub fn apply(ctx: &Context, settings: &Settings, dark: bool, moving: bool) {
         style.spacing.icon_width = 20.0;
         style.spacing.combo_width = 180.0;
         style.spacing.menu_margin = egui::Margin::same(6);
+        // It would paint over the glass.
+        style.spacing.scroll.fade.strength = 0.0;
         // Room of its own, so that the bar never covers a control.
         style.spacing.scroll.floating_allocated_width = 10.0;
 
         let visuals = &mut style.visuals;
         visuals.panel_fill = colors.base;
-        visuals.window_fill = colors.raised;
+        visuals.window_fill = floating(colors, clear);
         visuals.window_stroke = line(colors.overlay);
         visuals.window_corner_radius = CornerRadius::same(size::ROUND_LARGE as u8);
         visuals.menu_corner_radius = CornerRadius::same(size::ROUND_LARGE as u8);
-        // Just enough to part a menu from a page of the same brightness.
-        visuals.popup_shadow = egui::Shadow {
-            offset: [0, 8],
-            blur: 28,
-            spread: 0,
-            color: Color32::from_black_alpha(if dark { 120 } else { 36 }),
-        };
+        // The glass draws the shadow around itself, or it would lie under it as dirt.
+        visuals.popup_shadow = if clear { egui::Shadow::NONE } else { shadow() };
         visuals.window_shadow = visuals.popup_shadow;
         visuals.extreme_bg_color = if dark { colors.base } else { colors.raised };
         visuals.code_bg_color = colors.base;
@@ -556,13 +542,6 @@ mod tests {
                         );
                     }
                 }
-                for text in [c.text, c.quiet] {
-                    let found = contrast(text, light(c));
-                    assert!(
-                        found >= 4.5,
-                        "{palette:?} {accent:?} {dark}: {found} in the light"
-                    );
-                }
                 // Checkboxes and scroll bars lie on these.
                 for back in [c.base, c.page, c.surface] {
                     assert!(
@@ -580,19 +559,32 @@ mod tests {
     }
 
     #[test]
-    fn letters_of_places_are_readable() {
+    fn text_on_glass_is_readable_above_any_page() {
         for (palette, dark) in Palette::ALL
             .iter()
             .flat_map(|(palette, _)| [(*palette, true), (*palette, false)])
         {
-            COLORS.set(chosen(palette, dark, ACCENTS[0].1));
-            for name in ('a'..='z').map(|letter| format!("{letter}.example")) {
-                let (surface, letter) = tint(&name);
-                assert!(
-                    contrast(surface, letter) >= 4.5,
-                    "{palette:?} {dark} {name}"
-                );
-                assert_eq!(tint(&name), (surface, letter));
+            let c = chosen(palette, dark, ACCENTS[0].1);
+            COLORS.set(c);
+            let [low, high] = glass();
+            // Black, white and every pure color between them.
+            for page in 0..8_u8 {
+                let part = |bit: u8, menu: u8| {
+                    let page = f32::from(page >> bit & 1);
+                    let below = low + (high - low) * page;
+                    let menu = f32::from(menu) / 255.0;
+                    ((menu * (1.0 - CLEAR) + below * CLEAR) * 255.0).round() as u8
+                };
+                let menu = c.raised;
+                let seen =
+                    Color32::from_rgb(part(0, menu.r()), part(1, menu.g()), part(2, menu.b()));
+                for text in [c.text, c.quiet, c.warning, c.error] {
+                    let found = contrast(text, seen);
+                    assert!(
+                        found >= 4.5,
+                        "{palette:?} {dark} {page:03b} {text:?}: {found}"
+                    );
+                }
             }
         }
         COLORS.set(DARK);

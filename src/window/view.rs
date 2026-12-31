@@ -60,7 +60,7 @@ pub(super) struct View<'a> {
     pub notice: Option<(&'a str, Option<&'static str>)>,
     /// Notices of this session with their times, the newest first.
     pub notices: &'a VecDeque<(u64, String)>,
-    /// Downloads of this session that the user has not put away.
+    /// Downloads that the user has not put away.
     pub shown_downloads: &'a [usize],
     /// Where files go unless the user chose another folder.
     pub downloads_dir: &'a Path,
@@ -676,7 +676,7 @@ impl View<'_> {
         let id = record.id;
         match &record.state {
             State::Running => return offer(ui, icon::CLOSE, "Cancel", Do::Cancel(id)),
-            _ if in_bar => offer(ui, icon::CLOSE, "Put away", Do::PutAway(id)),
+            _ if in_bar => offer(ui, icon::CLOSE, "Hide", Do::PutAway(id)),
             _ => offer(ui, icon::DELETE, "Remove from this list", Do::Forget(id)),
         }
         match &record.state {

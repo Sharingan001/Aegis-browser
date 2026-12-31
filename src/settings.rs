@@ -34,7 +34,7 @@ impl Theme {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Palette {
     #[default]
-    Night,
+    Ash,
     #[serde(rename = "aegis")]
     Graphite,
     #[serde(rename = "midnight")]
@@ -49,7 +49,7 @@ pub enum Palette {
 
 impl Palette {
     pub const ALL: [(Self, &'static str); 6] = [
-        (Self::Night, "Night"),
+        (Self::Ash, "Ash"),
         (Self::Graphite, "Graphite"),
         (Self::Carbon, "Carbon"),
         (Self::Gunmetal, "Gunmetal"),
@@ -72,9 +72,7 @@ pub enum TabWidth {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Background {
-    /// Soft light from above, in the accent color.
     #[default]
-    Glow,
     Plain,
     Lines,
     /// A copy of the user's picture, in the folder of the window.
@@ -93,7 +91,7 @@ pub enum Density {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Motion {
-    /// As "Animation effects" in the settings of Windows says.
+    /// As "Animation effects" or "Transparency effects" in the settings of Windows says.
     #[default]
     System,
     On,
@@ -126,7 +124,7 @@ pub const RESOLVERS: [(&str, &str); 3] = [
 ];
 
 pub const ACCENTS: [(&str, [u8; 3]); 7] = [
-    ("Iris", [0xa0, 0xb0, 0xff]),
+    ("Shield", [0x86, 0xbc, 0xd6]),
     ("Steel", STEEL),
     ("Sage", [0x8f, 0xbf, 0x9f]),
     ("Sand", [0xd6, 0xb3, 0x74]),
@@ -158,7 +156,7 @@ pub const EXPERIMENTS: [(&str, &str, &str); 2] = [
     (
         "mathml",
         "Formulas",
-        "Draws formulas written in MathML. Only simple ones look right.",
+        "Shows MathML formulas. Only simple ones look right.",
     ),
 ];
 
@@ -199,6 +197,8 @@ pub struct Settings {
     pub font: String,
     pub density: Density,
     pub motion: Motion,
+    /// Whether menus and panels let the page shine through.
+    pub glass: Motion,
     pub tab_width: TabWidth,
     pub home_button: bool,
     /// Shows the icons of the sidebar also while it is closed.
@@ -212,7 +212,7 @@ pub struct Settings {
     pub dark_pages: bool,
     /// Percent, for new tabs.
     pub page_zoom: u32,
-    /// Usual text size of pages, in CSS pixels.
+    /// Default text size of pages, in CSS pixels.
     pub page_text: u32,
     /// `2026-12-24 14:05` instead of what Windows is set to.
     pub iso_dates: bool,
@@ -289,6 +289,7 @@ impl Default for Settings {
             font: FONTS[0].0.into(),
             density: Density::default(),
             motion: Motion::default(),
+            glass: Motion::On,
             tab_width: TabWidth::default(),
             home_button: true,
             side_rail: true,
@@ -355,9 +356,6 @@ impl Settings {
             }
             if self.accent == STEEL {
                 self.accent = usual.accent;
-            }
-            if self.start_background == Background::Plain {
-                self.start_background = usual.start_background;
             }
         }
         self.look = usual.look;
@@ -523,20 +521,15 @@ mod tests {
     fn older_files_get_the_new_look_unless_the_user_chose_one() {
         let read = |text: &str| serde_json::from_str::<Settings>(text).unwrap().repaired();
         let old = read(r#"{"accent": [56, 189, 248], "palette": "aegis"}"#);
-        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Night));
-        let old = read(
-            r#"{"look": 2, "palette": "aegis", "accent": [140, 177, 210], "start_background": "plain"}"#,
-        );
-        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Night));
-        assert_eq!(old.start_background, Background::Glow);
-        let chosen = read(
-            r#"{"look": 3, "palette": "aegis", "accent": [140, 177, 210], "start_background": "plain"}"#,
-        );
+        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Ash));
+        let old = read(r#"{"look": 2, "palette": "aegis", "accent": [140, 177, 210]}"#);
+        assert_eq!((old.accent, old.palette), (ACCENTS[0].1, Palette::Ash));
+        let chosen = read(r#"{"look": 3, "palette": "aegis", "accent": [140, 177, 210]}"#);
         assert_eq!((chosen.accent, chosen.palette), (STEEL, Palette::Graphite));
-        assert_eq!(chosen.start_background, Background::Plain);
-        let lines = read(r#"{"look": 2, "palette": "dusk", "start_background": "lines"}"#);
-        assert_eq!(lines.palette, Palette::Gunmetal);
-        assert_eq!(lines.start_background, Background::Lines);
+        assert_eq!(
+            read(r#"{"look": 2, "palette": "dusk"}"#).palette,
+            Palette::Gunmetal
+        );
         assert_eq!(read(r#"{"accent": [1, 2, 3]}"#).accent, [1, 2, 3]);
         // Chosen again since then, it stays.
         assert_eq!(

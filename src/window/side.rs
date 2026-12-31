@@ -222,7 +222,7 @@ impl View<'_> {
             .engine
             .with_profile(|p| (p.bookmarks.clone(), p.kept.folders.clone()));
         if marks.is_empty() {
-            let text = "Press the star in the address bar to keep a page.";
+            let text = "Select the star in the address bar to save a page.";
             return empty(ui, icon::STAR, "No bookmarks yet", text);
         }
         let search = self.pages.side.search.to_lowercase();
@@ -285,8 +285,8 @@ impl View<'_> {
             ui.add_space(4.0);
         }
         if list.is_empty() {
-            let text = "Pages you want to read another time wait here.";
-            return empty(ui, icon::READ_LATER, "Nothing to read", text);
+            let text = "Pages you save to read later appear here.";
+            return empty(ui, icon::READ_LATER, "Your reading list is empty", text);
         }
         for page in list.iter().rev() {
             from_right(ui, LINE, |ui| {
@@ -342,8 +342,8 @@ impl View<'_> {
             .engine
             .with_profile(|p| p.downloads.iter().rev().take(30).cloned().collect());
         if records.is_empty() {
-            let text = "Files that you download appear here.";
-            return empty(ui, icon::DOWNLOAD, "Nothing downloaded yet", text);
+            let text = "Files you download appear here.";
+            return empty(ui, icon::DOWNLOAD, "No downloads yet", text);
         }
         for record in &records {
             self.download_line(ui, record, false);
@@ -353,7 +353,7 @@ impl View<'_> {
 
     fn side_closed(&mut self, ui: &mut Ui) {
         if self.closed.is_empty() {
-            let text = "Tabs you close in this window can be opened again here.";
+            let text = "Tabs you close in this window appear here.";
             return empty(ui, icon::UNDO, "No closed tabs", text);
         }
         for (index, tab) in self.closed.iter().enumerate().rev() {
@@ -413,7 +413,7 @@ impl View<'_> {
             newest.map(|e| (e.event.replace('-', " "), e.time))
         });
         if let Some((event, time)) = raised {
-            caption(ui, "Last entry of the audit log");
+            caption(ui, "Latest audit log entry");
             ui.weak(format!("{event}, {}", ago(now().saturating_sub(time))));
         }
     }
