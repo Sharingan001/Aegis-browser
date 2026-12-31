@@ -4,11 +4,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::io;
 use std::mem;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -44,7 +45,7 @@ use crate::profile::{Profile, stale_sites};
 use crate::relay::{self, Exit, Place, Route};
 use crate::settings::Settings;
 use crate::system::now;
-use crate::update::{self, Update};
+use crate::update::{self, Turn, Update};
 use crate::xray::{self, Finding};
 
 /// Something the window has to show or decide.
@@ -93,6 +94,8 @@ pub enum Event {
     Command(WebView, String, Sign),
     /// Whether there is a newer release.
     UpdateChecked(Result<Option<Update>, String>),
+    /// The same, but the user did not ask now.
+    UpdateLooked(Result<Option<Update>, String>),
     /// The installer of a newer release was saved, and is the one that was signed.
     UpdateReady(Result<PathBuf, String>),
 }
@@ -299,6 +302,7 @@ enum Finished {
     /// Boxed, because it is much larger than the others.
     Answer(Box<net::Answer>),
     UpdateChecked(Result<Option<Update>, String>),
+    UpdateLooked(Result<Option<Update>, String>),
     UpdateReady(Result<PathBuf, String>),
     /// Whether the user asked, and whether a list was new.
     Lists(bool, Result<bool, String>),
@@ -400,6 +404,8 @@ pub struct Engine {
     downloads: HashMap<usize, Arc<Progress>>,
     /// The tests put their own server here.
     pub updates: update::Source,
+    /// Whether the user still wants what waits in [`Engine::look_for_updates`].
+    updates_wanted: Arc<AtomicBool>,
     /// Where the newest block lists are. The tests put their own server here.
     pub lists: String,
 }
@@ -1524,6 +1530,7 @@ impl Engine {
             receiver,
             downloads: HashMap::new(),
             updates: update::Source::default(),
+            updates_wanted: Arc::default(),
             lists: blocker::AUTHORS.into(),
         };
         engine.listen_for_answers();
@@ -1774,6 +1781,7 @@ impl Engine {
                 }
                 Finished::Xray(url, result) => Event::Xray(url, result),
                 Finished::UpdateChecked(result) => Event::UpdateChecked(result),
+                Finished::UpdateLooked(result) => Event::UpdateLooked(result),
                 Finished::UpdateReady(result) => Event::UpdateReady(result),
                 Finished::Lists(_, Ok(true)) => {
                     Event::Notice("New block lists are here. They work from the next start.".into())
@@ -1969,6 +1977,35 @@ impl Engine {
         self.spawn(move || Finished::UpdateChecked(update::check(&source, &fetch)));
     }
 
+    /// Does the same by itself after a window has opened, if the user wants it and it is time.
+    /// Never in Tor and disposable windows: they do nothing that nobody asked for. The first
+    /// time it waits longer: the user is told meanwhile, and can still turn it off.
+    pub fn look_for_updates(&self) -> io::Result<Turn> {
+        let on = self.with_profile(|p| p.settings.check_updates);
+        if !on || !self.cell().keeps_data() {
+            return Ok(Turn::Nothing);
+        }
+        let base = self.base();
+        let turn = update::turn(&base, now())?;
+        let calm = match turn {
+            Turn::First => self.updates.calm * 4,
+            Turn::Ask => self.updates.calm,
+            Turn::Nothing => return Ok(turn),
+        };
+        let (source, fetch) = (self.updates.clone(), self.fetch_updates());
+        let wanted = self.updates_wanted.clone();
+        wanted.store(true, Ordering::Relaxed);
+        self.spawn(move || {
+            thread::sleep(calm);
+            Finished::UpdateLooked(if wanted.load(Ordering::Relaxed) {
+                update::look(&source, &fetch, &base, now())
+            } else {
+                Ok(None)
+            })
+        });
+        Ok(turn)
+    }
+
     /// Asks the authors of the block lists for newer ones, now or when it is time.
     pub fn renew_lists(&self, asked: bool) {
         let folder = lists_folder(&self.with_profile(|p| p.dir.clone()));
@@ -2112,6 +2149,8 @@ impl Engine {
         if !new.cache {
             self.clear_cache();
         }
+        let wanted = new.check_updates;
+        self.updates_wanted.store(wanted, Ordering::Relaxed);
         let saved = self.with_profile(|p| {
             p.history.expire(new.history_days, now());
             p.settings = new;

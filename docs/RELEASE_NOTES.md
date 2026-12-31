@@ -205,8 +205,8 @@ work, but was not tried.
   signing certificate. "More info" and "Run anyway" go on. Do this only with a file from this page.
 - It installs for your Windows account only and needs no administrator rights. You can remove it
   under Settings, Apps, Installed apps.
-- Aegis looks for updates only when you ask it to: open the menu and choose "Check for
-  Updates". It checks the project's signature before it uses one.
+- Aegis looks for updates shortly after it opens. GitHub then sees your IP address. You can turn
+  this off in the settings, under "About". It checks the project's signature before it uses one.
 - The licenses of Aegis and all libraries are in `LICENSES.txt`, beside the program.
 
 What it protects, and what it does not:

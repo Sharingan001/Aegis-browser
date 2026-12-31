@@ -2478,3 +2478,22 @@ movements everywhere; no white screen when the sidebar opens.
 **Tests:** `a_page_that_grows_keeps_its_color` keeps a page busy and makes it larger. `only_a_color_behind_the_whole_page_counts` and `a_color_counts_from_the_picture_that_shows_it` are about the rule for the color.
 `greeting_and_field_are_a_little_above_the_middle`, `nothing_jumps_when_the_goal_changes_on_the_way`, `what_comes_in_has_its_place_from_the_first_frame`, and `no_dead_controls_*`, which writes into both fields and refuses one that takes only the first letter.
 No test compares the pictures of the moving sidebar. It was filmed: before, the page was gone in one of the pictures; now in none of 99.
+
+## D-085 - 2026-12-31 - A window that opens looks for updates by itself
+
+**Asked by the owner:** Aegis checks for updates in the background when it opens. Until now this was a switch that was off (D-039).
+
+**This is an exception to rule 7** ("off-device data is opt-in"), decided by the owner: the switch starts on, also for those who have Aegis already, because "off" in their files only says that it was never turned on. An old browser has known holes, and most people never look for updates.
+
+**Decision:**
+
+- **The user is told the first time:** "Aegis is checking for updates", with a button to the switch. There it says that GitHub sees the IP address and when Aegis is used. This first request waits 20 seconds, and is not sent if the user turns it off meanwhile. (The first text named GitHub in the message, too. The owner wanted this shorter line.)
+- **Later without a word, five seconds after the window opened,** in a thread of its own, so that it does not slow down the start or the first page.
+- **Once for all windows:** `updates.json` beside the folder of the profiles holds when Aegis asked last and when there was an answer. For ten minutes no other window asks. Nothing about visited sites is in it.
+- **Never in Tor and disposable windows.** Cells take over the choice of their preset.
+- **It does not stand in the way.** An update is a message with the button "Update", not a question in front of the page. It is installed only if the user says so, and only if it is signed.
+- **No connection is no message,** unless there was no answer for a week. An answer with a wrong signature is always reported.
+
+**Alternatives:** ask at the first start (one more question before the first page, and the owner wants it on); look every few hours, too (more requests, and whoever opens Aegis every day needs none of it).
+
+**Tests:** `windows_look_for_updates` counts the requests of the running browser: one for several windows, none when it is off or turned off in time. `no_answer_about_updates` is about what is said without an answer, and `*_do_not_look_for_updates` about Tor and disposable windows. `the_user_is_told_once_and_one_window_asks_for_all`.

@@ -33,8 +33,10 @@ It installs for your Windows account only and needs no administrator rights. You
 appears in the Start menu and on the desktop. Everything it needs is in this one file. Removing it, in
 the settings of Windows, keeps your browsing data unless you choose to delete that too.
 
-Aegis looks for updates when you ask it to, or each time a window opens if you turn that on. It
-accepts only updates signed with the project's key.
+Aegis looks for updates shortly after it opens. GitHub then sees your IP address and when you use
+Aegis. A message says so the first time, and you can turn it off in the settings, under "About".
+Tor and disposable windows never do it by themselves. Aegis accepts only updates signed with the
+project's key, and installs them only if you say so.
 
 ## Presets
 

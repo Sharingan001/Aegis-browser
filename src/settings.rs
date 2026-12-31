@@ -183,7 +183,7 @@ pub struct Settings {
     pub dns_resolver: String,
     /// Which of the window's colors marks this Cell.
     pub cell_color: usize,
-    /// Off until the user turns it on, because it contacts a server.
+    /// It contacts a server, so the user is told the first time (`update::turn`).
     pub check_updates: bool,
     /// For newer block lists. Off until the user turns it on.
     pub renew_lists: bool,
@@ -280,7 +280,7 @@ impl Default for Settings {
             near_allowed: Vec::new(),
             dns_resolver: DEFAULT_RESOLVER.into(),
             cell_color: 0,
-            check_updates: false,
+            check_updates: true,
             renew_lists: false,
             theme: Theme::default(),
             palette: Palette::default(),
@@ -359,8 +359,9 @@ impl Settings {
             }
         }
         if self.look < 4 {
-            // Bookmarks were usual on the start page, so this does not tell a choice.
+            // Bookmarks were usual on the start page, and no checks, so these tell no choice.
             self.start_bookmarks = usual.start_bookmarks;
+            self.check_updates = usual.check_updates;
         }
         self.look = usual.look;
         if FONTS.iter().all(|(name, ..)| *name != self.font) {

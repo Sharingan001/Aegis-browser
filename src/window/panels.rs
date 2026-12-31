@@ -383,7 +383,7 @@ impl View<'_> {
         }
         if self.cell.keeps_data() {
             let mut on = self.settings.check_updates;
-            let text = "Check each time this window opens. GitHub then sees your IP address and when you use Aegis.";
+            let text = "Check by itself when this window opens. GitHub then sees your IP address and when you use Aegis.";
             if tick(ui, &mut on, text).changed() {
                 actions.push(change(&self.settings, &|s| s.check_updates = on));
             }

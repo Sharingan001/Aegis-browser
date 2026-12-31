@@ -1647,7 +1647,7 @@ impl View<'_> {
         );
         if self.cell.keeps_data() {
             rows.switch(
-                "Check each time this window opens",
+                "Check by itself when this window opens",
                 "GitHub then also sees when you use Aegis.",
                 &mut new.check_updates,
                 true,

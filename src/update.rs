@@ -10,16 +10,22 @@ use std::time::Duration;
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::cell::Cell;
 use crate::downloads::{Fetch, get};
+use crate::store::{self, Form};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_INSTALLER: u64 = 300 << 20;
 const WORD_COUNTS: Duration = Duration::from_secs(60 * 60);
+/// Several windows can open at once. One question in this time, in seconds, is enough for all.
+const ONCE_IN: u64 = 10 * 60;
+/// So long, in seconds, Aegis is silent if nobody answers, as without internet. Then the user has
+/// to know, because updates close holes.
+const SILENT_FOR: u64 = 7 * 24 * 60 * 60;
 
 /// Where updates come from, and whose signature counts.
 #[derive(Clone)]
@@ -29,6 +35,8 @@ pub struct Source {
     /// Holds a folder of files for each release.
     pub files: String,
     pub key: Vec<u8>,
+    /// How long a new window is left in peace before Aegis asks by itself.
+    pub calm: Duration,
 }
 
 impl Default for Source {
@@ -42,6 +50,7 @@ impl Default for Source {
                 .decode(include_str!("update-key.pub").trim())
                 .expect("the built-in key is valid")
                 .split_off(12),
+            calm: Duration::from_secs(5),
         }
     }
 }
@@ -120,22 +129,109 @@ fn get_json<T: DeserializeOwned>(fetch: &Fetch, address: &str) -> Result<T, Stri
         .map_err(|_| "The answer about updates could not be read.".into())
 }
 
+/// What a window does about updates when it opens.
+#[derive(Debug, PartialEq)]
+pub enum Turn {
+    /// The user does not know yet that Aegis asks by itself. Now they are told.
+    First,
+    Ask,
+    /// The user or this kind of window does not want it, or another window has just asked.
+    Nothing,
+}
+
+/// When Aegis asked by itself, in one file for all windows, and when there was an answer.
+#[derive(Default, Serialize, Deserialize)]
+struct Asked {
+    asked: u64,
+    answered: u64,
+}
+
+impl Asked {
+    const FILE: &str = "updates.json";
+
+    /// Nothing if the user was never told, or if the file cannot be read.
+    fn read(base: &Path) -> Option<Self> {
+        serde_json::from_slice(&fs::read(base.with_file_name(Self::FILE)).ok()?).ok()
+    }
+
+    fn write(&self, base: &Path) -> io::Result<()> {
+        let folder = base.parent().unwrap_or(Path::new(""));
+        store::save(folder, Self::FILE, Form::Plain, self)
+    }
+}
+
+/// Whether it is time to ask, given the folder of all profiles. Counts as asked from now on.
+pub fn turn(base: &Path, now: u64) -> io::Result<Turn> {
+    let last = Asked::read(base);
+    let turn = match &last {
+        None => Turn::First,
+        // A clock that was set back must not stop it for ever.
+        Some(last) if last.asked <= now && now - last.asked < ONCE_IN => return Ok(Turn::Nothing),
+        Some(_) => Turn::Ask,
+    };
+    let answered = last.map_or(now, |last| last.answered.min(now));
+    let asked = now;
+    Asked { asked, answered }.write(base)?;
+    Ok(turn)
+}
+
+/// Looks for a release by itself. That nobody answers is nothing to talk about for a while. An
+/// answer that is not signed as it should be always is.
+pub fn look(
+    source: &Source,
+    fetch: &Fetch,
+    base: &Path,
+    now: u64,
+) -> Result<Option<Update>, String> {
+    match newest(source, fetch) {
+        Ok(found) => {
+            let (asked, answered) = (now, now);
+            // `turn` wrote the same file a moment ago, and says so if that is not possible.
+            let _ = Asked { asked, answered }.write(base);
+            Ok(found)
+        }
+        Err(Failed::Refused(why)) => Err(why),
+        Err(Failed::NoAnswer(why)) => {
+            let answered = Asked::read(base).map_or(0, |last| last.answered);
+            if now.saturating_sub(answered) < SILENT_FOR {
+                return Ok(None);
+            }
+            Err(why)
+        }
+    }
+}
+
+/// Why it is not known whether there is an update.
+enum Failed {
+    NoAnswer(String),
+    Refused(String),
+}
+
 /// Looks for a release newer than this one.
 pub fn check(source: &Source, fetch: &Fetch) -> Result<Option<Update>, String> {
-    let releases: Vec<Release> = get_json(fetch, &source.list)?;
+    newest(source, fetch).map_err(|failed| match failed {
+        Failed::NoAnswer(why) | Failed::Refused(why) => why,
+    })
+}
+
+fn newest(source: &Source, fetch: &Fetch) -> Result<Option<Update>, Failed> {
+    let releases: Vec<Release> = get_json(fetch, &source.list).map_err(Failed::NoAnswer)?;
     let Some(newest) = releases.first() else {
         return Ok(None);
     };
     let version = newest.tag_name.trim_start_matches('v');
-    let offered = numbers(version).ok_or("The newest release has no usable version.")?;
+    let no_version = || Failed::Refused("The newest release has no usable version.".into());
+    let offered = numbers(version).ok_or_else(no_version)?;
     if Some(offered) <= numbers(VERSION) {
         return Ok(None);
     }
-    let signed: Signed = get_json(fetch, &format!("{}/v{version}/update.json", source.files))?;
-    let update = signed.check(&source.key)?;
+    let address = format!("{}/v{version}/update.json", source.files);
+    let signed: Signed = get_json(fetch, &address).map_err(Failed::NoAnswer)?;
+    let update = signed.check(&source.key).map_err(Failed::Refused)?;
     // Otherwise an old release with known holes could be passed off as a new one.
     if update.version != version {
-        return Err("The update is not the version it claims to be. It was not used.".into());
+        let why = "The update is not the version it claims to be. It was not used.";
+        return Err(Failed::Refused(why.into()));
     }
     Ok(Some(update))
 }
@@ -179,6 +275,24 @@ mod tests {
     }
 
     /// Aegis and its installer agree on the names of these files and on what is in them.
+    #[test]
+    fn the_user_is_told_once_and_one_window_asks_for_all() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = folder.path().join("browser");
+        let turn = |now| turn(&base, now).unwrap();
+        assert_eq!(turn(1_000_000), Turn::First);
+        assert_eq!(turn(1_000_000), Turn::Nothing);
+        assert_eq!(turn(1_000_000 + ONCE_IN - 1), Turn::Nothing);
+        assert_eq!(turn(1_000_000 + ONCE_IN), Turn::Ask);
+        assert_eq!(turn(1_000_001 + ONCE_IN), Turn::Nothing);
+        // The clock was set back.
+        assert_eq!(turn(5_000), Turn::Ask);
+        assert_eq!(Asked::read(&base).unwrap().answered, 5_000);
+        // Who told it is not known, so it is told again.
+        fs::write(folder.path().join(Asked::FILE), "{").unwrap();
+        assert_eq!(turn(6_000), Turn::First);
+    }
+
     #[test]
     fn windows_know_why_they_close_and_are_listed() {
         let home = tempfile::tempdir().unwrap();

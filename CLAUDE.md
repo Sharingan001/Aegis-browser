@@ -23,7 +23,8 @@ Parts the current phase needs. The full text in one file is only in the Git hist
    structured events only.
 5. Fail closed. Never silently fall back (especially in Tor mode).
 6. Every control needs an enforcement test that runs against the running browser.
-7. Local-first, no telemetry. Off-device data is opt-in and disclosed.
+7. Local-first, no telemetry. Off-device data is opt-in and disclosed. One exception, decided by the
+   owner: the check for updates starts on, and says so the first time (D-085).
 8. Honest claims: never say "anonymous" or "safe". HTTPS is not safety; no warning is not safe.
 9. Automatic protection changes may only escalate; only the user may lower protection.
 10. Warnings and trust indicators live in Aegis chrome, never in page space.

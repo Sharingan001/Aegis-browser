@@ -111,8 +111,7 @@ impl Cell {
                 ads_allowed: Vec::new(),
                 near_allowed: Vec::new(),
                 cell_color: named(base).len().saturating_sub(1),
-                // The user agreed to these for the other window only.
-                check_updates: false,
+                // The user agreed to this for the other window only.
                 renew_lists: false,
                 developer: false,
                 home: String::new(),
@@ -291,7 +290,7 @@ mod tests {
         main.settings.cross_site_cookies = vec!["kept.example".into()];
         main.settings.ads_allowed = vec!["kept.example".into()];
         main.settings.near_allowed = vec!["kept.example".into()];
-        main.settings.check_updates = true;
+        main.settings.check_updates = false;
         main.settings
             .link_cleaner_keep
             .insert("site.example".into(), vec!["id".into()]);

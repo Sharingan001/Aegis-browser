@@ -26,7 +26,7 @@ use aegis::ledger::{Change, Level};
 use aegis::profile::Profile;
 use aegis::settings::{Settings, Theme};
 use aegis::system::now;
-use aegis::update::{Source, Update};
+use aegis::update::{Source, Turn, Update};
 use aegis::window::check_controls;
 use aegis::xray::Finding;
 use arti_client::config::{TorClientConfigBuilder, dir::FallbackDir};
@@ -88,6 +88,14 @@ const SCENARIOS: &[Scenario] = &[
     ),
     ("site_xray", site_xray),
     ("updates_must_be_signed", updates_must_be_signed),
+    ("windows_look_for_updates", windows_look_for_updates),
+    ("no_answer_about_updates", no_answer_about_updates),
+    ("tor_windows_do_not_look_for_updates", |dir| {
+        no_look_for_updates("research_tor", dir)
+    }),
+    ("disposable_windows_do_not_look_for_updates", |dir| {
+        no_look_for_updates("standard~", dir)
+    }),
     ("session_sweeper", session_sweeper),
     ("other_sites_get_no_cookies", other_sites_get_no_cookies),
     (
@@ -690,6 +698,7 @@ struct Browser {
     near: Vec<(String, String)>,
     opened: Vec<WebView>,
     updates: Vec<Result<Option<Update>, String>>,
+    looked: Vec<Result<Option<Update>, String>>,
     installers: Vec<Result<PathBuf, String>>,
     sign_ins: Vec<AuthenticationRequest>,
     found: Vec<(usize, usize)>,
@@ -782,6 +791,7 @@ impl Browser {
             near: Vec::new(),
             opened: Vec::new(),
             updates: Vec::new(),
+            looked: Vec::new(),
             installers: Vec::new(),
             sign_ins: Vec::new(),
             found: Vec::new(),
@@ -818,6 +828,7 @@ impl Browser {
                 Event::Near(_, site, host) => self.near.push((site, host)),
                 Event::Opened(webview) => self.opened.push(webview),
                 Event::UpdateChecked(result) => self.updates.push(result),
+                Event::UpdateLooked(result) => self.looked.push(result),
                 Event::UpdateReady(result) => self.installers.push(result),
                 Event::SignIn(_, request) => self.sign_ins.push(request),
                 Event::Found(_, current, count) => self.found.push((current, count)),
@@ -1418,6 +1429,7 @@ fn updates_must_be_signed(dir: &Path) {
         list: server.url("127.0.0.1", "/list").into(),
         files: server.url("127.0.0.1", "/files").into(),
         key: key.public_key().as_ref().to_vec(),
+        ..Source::default()
     };
     b.settle();
     assert!(server.requests().is_empty(), "asked without being told to");
@@ -1457,6 +1469,130 @@ fn updates_must_be_signed(dir: &Path) {
     assert_eq!(fs::read(&saved).unwrap(), b"new");
     assert!(server.asked_for("/files/v99.0.0/aegis-setup.exe").is_some());
     b.close();
+}
+
+/// The project's page with version 99.0.0, and a window that opens.
+struct Looking {
+    b: Browser,
+    server: Server,
+    answer: Arc<Mutex<String>>,
+    file: PathBuf,
+}
+
+impl Looking {
+    fn start(id: &str, dir: &Path, list: &str) -> Self {
+        let key = Ed25519KeyPair::generate().unwrap();
+        let sha256 = "0".repeat(64);
+        let signature = key.sign(format!("aegis-update 99.0.0 {sha256}").as_bytes());
+        let signature = BASE64_STANDARD.encode(signature);
+        let answer = Arc::new(Mutex::new(format!(
+            r#"{{"version":"99.0.0","sha256":"{sha256}","signature":"{signature}"}}"#
+        )));
+        let answers = answer.clone();
+        let server = Server::start(move |path| match path {
+            "/list" => page("", r#"[{"tag_name":"v99.0.0"}]"#),
+            "/none" => page("", "nothing that can be read"),
+            _ => page("", &answers.lock().unwrap()),
+        });
+        // A folder below `dir`, because the file about updates is beside the one of the profiles.
+        let base = dir.join("browser");
+        fs::create_dir(&base).unwrap();
+        let mut b = Browser::start(id, &base);
+        b.engine.updates = Source {
+            list: server.url("127.0.0.1", list).into(),
+            files: server.url("127.0.0.1", "/files").into(),
+            key: key.public_key().as_ref().to_vec(),
+            calm: Duration::from_millis(200),
+        };
+        let file = dir.join("updates.json");
+        Self {
+            b,
+            server,
+            answer,
+            file,
+        }
+    }
+
+    /// When a window asked, and when there was an answer, in seconds before now.
+    fn last(&self, asked: u64, answered: u64) {
+        let now = aegis::system::now();
+        let (asked, answered) = (now - asked, now - answered);
+        let last = format!(r#"{{"asked":{asked},"answered":{answered}}}"#);
+        fs::write(&self.file, last).unwrap();
+    }
+
+    fn opens(&mut self) -> Turn {
+        self.b.engine.look_for_updates().unwrap()
+    }
+
+    fn found(&mut self) -> Result<Option<Update>, String> {
+        self.b.wait("the answer", |b| !b.looked.is_empty());
+        self.b.looked.remove(0)
+    }
+
+    fn wants(&self, on: bool) {
+        let mut new = self.b.engine.with_profile(|p| p.settings.clone());
+        new.check_updates = on;
+        self.b.engine.set_settings(new).unwrap();
+    }
+}
+
+const HOUR: u64 = 3_600;
+const DAY: u64 = 24 * HOUR;
+
+/// A window that opens asks by itself, once for all windows, and only if the user wants it
+/// (D-085).
+fn windows_look_for_updates(dir: &Path) {
+    let mut l = Looking::start("standard", dir, "/list");
+    // The first time the user can still say no.
+    assert_eq!(l.opens(), Turn::First);
+    l.wants(false);
+    assert_eq!(l.found(), Ok(None));
+    l.last(HOUR, HOUR);
+    assert_eq!(l.opens(), Turn::Nothing);
+    assert!(l.server.requests().is_empty(), "asked against the user");
+    l.wants(true);
+    fs::remove_file(&l.file).unwrap();
+
+    assert_eq!(l.opens(), Turn::First);
+    // Another window that opens at the same time.
+    assert_eq!(l.opens(), Turn::Nothing);
+    let update = l.found().unwrap().expect("a newer release");
+    assert_eq!(update.version, "99.0.0");
+    assert_eq!(l.server.requests().len(), 2, "{:?}", l.server.requests());
+    // It does not look like an answer to a question of the user.
+    assert!(l.b.updates.is_empty());
+
+    l.last(HOUR, HOUR);
+    let other = l.answer.lock().unwrap().replace("99.0.0", "98.0.0");
+    *l.answer.lock().unwrap() = other;
+    assert_eq!(l.opens(), Turn::Ask);
+    assert!(l.found().is_err(), "nobody hears of a wrong signature");
+    l.b.close();
+}
+
+fn no_answer_about_updates(dir: &Path) {
+    let mut l = Looking::start("guarded", dir, "/none");
+    l.last(HOUR, DAY);
+    assert_eq!(l.opens(), Turn::Ask);
+    assert_eq!(l.found(), Ok(None));
+    l.last(HOUR, 8 * DAY);
+    assert_eq!(l.opens(), Turn::Ask);
+    assert!(l.found().is_err(), "nobody hears that there is no answer");
+    l.b.close();
+}
+
+/// Not one request that nobody asked for.
+fn no_look_for_updates(id: &str, dir: &Path) {
+    let mut l = Looking::start(id, dir, "/list");
+    l.wants(true);
+    assert_eq!(l.opens(), Turn::Nothing);
+    l.last(HOUR, 30 * DAY);
+    assert_eq!(l.opens(), Turn::Nothing);
+    thread::sleep(Duration::from_secs(1));
+    l.b.settle();
+    assert!(l.b.looked.is_empty() && l.server.requests().is_empty());
+    l.b.close();
 }
 
 fn site_xray(dir: &Path) {

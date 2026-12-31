@@ -258,9 +258,9 @@ installer, the About panel and the README say so.
   nothing more and brings back no icon that the user removed (D-073).
 - **Removing Aegis** deletes only the files the installer wrote. Your Cells, cookies and logs are
   deleted only if you say so twice. The uninstaller itself stays in Windows' temporary files.
-- **Updates** are looked for when you choose "Check for Updates", or each time a window opens if you
-  turn that on for its Cell. Then GitHub sees your IP address and the time. In Research (Tor) the
-  request goes through Tor.
+- **Updates** are looked for when you choose "Check for updates", and shortly after a window opens unless
+  you turn that off (D-085). Then GitHub sees your IP address and the time. A message says so the first
+  time. Research (Tor) and disposable windows look only when you ask, and in Tor the request goes through Tor.
 - **An update is used only if** its version is newer, that version and the installer's SHA-256 are
   signed with the project's key, and the installer matches. Whoever controls the download page can
   hold an update back, but not change it or pass off an old release as new.
@@ -271,6 +271,7 @@ installer, the About panel and the README say so.
 | `setup/src/tests.rs` | The wizard, icons, updates, closing Aegis, cancelling and removing, on small files in a place of their own |
 | `setup/tests/install.rs` | Installing, refusing while Aegis runs, updating, removing, on the files of the release |
 | `updates_must_be_signed` | Other key, changed fingerprint, old version, changed installer, nothing asked without the user |
+| `windows_look_for_updates`, `no_answer_about_updates`, `tor_windows_do_not_look_for_updates`, `disposable_windows_do_not_look_for_updates` | One request for all windows, none when it is off or in these windows; what is said without an answer |
 | By hand, 2026-12-24, Windows 11, published files | 0.3.0 updated itself to 0.4.0. A setting, a Cell and the cookies of both profiles stayed. Removing left nothing but the uninstaller |
 
 ## What 0.4.0 adds: a complete browser

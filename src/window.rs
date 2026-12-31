@@ -44,7 +44,7 @@ use crate::profile::{Kept, LastTab, Profile};
 use crate::settings::{Background, Motion, Settings, Startup};
 use crate::system::{animations, now, transparency};
 use crate::theme::{self, icon};
-use crate::update::{self, Update};
+use crate::update::{self, Turn, Update};
 use crate::xray::Finding;
 
 mod act;
@@ -711,9 +711,7 @@ impl App {
         })?;
         let (settings, last) =
             engine.with_profile(|p| (p.settings.clone(), mem::take(&mut p.last_tabs)));
-        if settings.check_updates {
-            engine.check_updates();
-        }
+        let updates = engine.look_for_updates();
         if settings.renew_lists && engine.cell().keeps_data() {
             engine.renew_lists(false);
         }
@@ -788,6 +786,15 @@ impl App {
             let view = browser.engine().open(first, scale);
             browser.add_tab(Tab::new(view, Some(Page::Start)), false);
             browser.pages.start.focus = empty;
+        }
+        match updates {
+            // The settings say who learns what by it.
+            Ok(Turn::First) => {
+                let text = "Aegis is checking for updates.";
+                browser.tell_with(text, Some(("Settings", Do::Section(pages::Section::About))));
+            }
+            Ok(Turn::Ask | Turn::Nothing) => {}
+            Err(e) => browser.tell(format!("Could not check for updates: {e}")),
         }
         Ok(browser)
     }
@@ -1353,17 +1360,19 @@ impl Browser {
                         ),
                     });
                 }
-                Event::UpdateChecked(found) => match &mut self.panel {
-                    Some(Panel::Updates { result, .. }) => *result = Some(found),
-                    // The check when the window opens speaks up only if there is something to say.
-                    _ => match found {
-                        Ok(None) => {}
-                        Ok(update) => self.ask(Panel::Updates {
-                            result: Some(Ok(update)),
-                            loading: false,
-                        }),
-                        Err(e) => self.tell(format!("Could not check for updates: {e}")),
-                    },
+                Event::UpdateChecked(found) => {
+                    if let Some(Panel::Updates { result, .. }) = &mut self.panel {
+                        *result = Some(found);
+                    }
+                }
+                // Nobody waits for this one, so it does not stand in the way.
+                Event::UpdateLooked(found) => match found {
+                    Ok(None) => {}
+                    Ok(Some(update)) => {
+                        let text = format!("Aegis {} is available.", update.version);
+                        self.tell_with(text, Some(("Update", Do::Run(Action::Updates))));
+                    }
+                    Err(e) => self.tell(format!("Could not check for updates: {e}")),
                 },
                 Event::UpdateReady(installer) => self.start_update(installer),
                 Event::Xray(url, findings) => {
