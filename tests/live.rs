@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use aegis::camera::{Cameras, Eye, Fault, Picture as CameraPicture};
 use aegis::cell::{self, Cell};
 use aegis::diagnostics::{Element, Elements, Inspection, MOVED};
 use aegis::downloads::{Saved, State};
@@ -168,6 +169,19 @@ const SCENARIOS: &[Scenario] = &[
     ("same_ids_are_found", same_ids_are_found),
     ("visible_parts_are_noticed", visible_parts_are_noticed),
     ("layers_lie_in_order", layers_lie_in_order),
+    ("the_camera_needs_a_yes", the_camera_needs_a_yes),
+    (
+        "the_camera_is_only_for_the_page_in_sight",
+        the_camera_is_only_for_the_page_in_sight,
+    ),
+    (
+        "no_page_gets_the_camera_by_a_trick",
+        no_page_gets_the_camera_by_a_trick,
+    ),
+    (
+        "guarded_asks_for_the_camera_each_time",
+        guarded_asks_for_the_camera_each_time,
+    ),
     ("scroll_bars_work", scroll_bars_work),
     (
         "tabs_rest_only_if_nothing_is_lost",
@@ -712,6 +726,8 @@ struct Browser {
     element: Vec<Option<Box<Element>>>,
     sources: Vec<String>,
     rests: usize,
+    camera: Arc<MadeUp>,
+    camera_asks: Vec<String>,
     controls: Vec<EmbedderControl>,
     icons: usize,
     pictures: Vec<(u32, u32)>,
@@ -765,6 +781,7 @@ impl Browser {
         let dns = Dns::start();
         let mut profile = cell.open(dir).unwrap();
         profile.settings.dns_resolver = dns.url.clone();
+        let camera = Arc::new(MadeUp::default());
         let engine = Engine::new(Config {
             cell,
             profile,
@@ -775,6 +792,7 @@ impl Browser {
             host_file: Some(host_file),
             certificates: Some(dir.join(TRUSTED)).filter(|file| file.exists()),
             counts_as_internet: Some(INTERNET.parse().unwrap()),
+            cameras: camera.clone(),
         })
         .unwrap();
         let tab = engine.open(Url::parse("about:blank").unwrap(), 1.0);
@@ -806,6 +824,8 @@ impl Browser {
             element: Vec::new(),
             sources: Vec::new(),
             rests: 0,
+            camera,
+            camera_asks: Vec::new(),
             controls: Vec::new(),
             icons: 0,
             pictures: Vec::new(),
@@ -844,6 +864,7 @@ impl Browser {
                 Event::Element(_, found) => self.element.push(found),
                 Event::Source(_, text) => self.sources.push(text),
                 Event::Rests(_) => self.rests += 1,
+                Event::Camera(_, site) => self.camera_asks.push(site),
                 // The place where an input method would write is nothing to answer.
                 Event::Control(_, EmbedderControl::InputMethod(_)) => {}
                 Event::Control(_, control) => self.controls.push(control),
@@ -1197,7 +1218,6 @@ fn no_permission_features(preset: &str, dir: &Path) {
         "permissions",
         "storage",
         "geolocation",
-        "mediaDevices",
         "bluetooth",
         "clipboard",
     ] {
@@ -1208,6 +1228,362 @@ fn no_permission_features(preset: &str, dir: &Path) {
         );
     }
     assert_eq!(b.js("typeof window.Notification"), text("undefined"));
+    // Calls would connect past the relay.
+    assert_eq!(b.js("typeof window.RTCPeerConnection"), text("undefined"));
+    // Only everyday windows can ask for the camera (D-092).
+    let camera = match preset {
+        "banking" => "undefined",
+        _ => "object",
+    };
+    assert_eq!(b.js("typeof navigator.mediaDevices"), text(camera));
+}
+
+/// A camera that sees white on the left and black on the right. Counts how often it was opened,
+/// and whether it is on.
+#[derive(Default)]
+struct MadeUp {
+    on: Arc<AtomicUsize>,
+    opened: AtomicUsize,
+    missing: AtomicBool,
+}
+
+struct MadeUpEye(Arc<AtomicUsize>);
+
+impl Drop for MadeUpEye {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Eye for MadeUpEye {
+    fn look(&mut self) -> Result<CameraPicture, Fault> {
+        std::thread::sleep(Duration::from_millis(20));
+        let row = [[235_u8; 32], [16; 32]].concat();
+        let mut data = row.repeat(48);
+        data.extend([128; 64 * 24]);
+        Ok(CameraPicture {
+            size: (64, 48),
+            data,
+        })
+    }
+}
+
+impl Cameras for MadeUp {
+    fn open(&self, _: (u32, u32)) -> Result<Box<dyn Eye>, Fault> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        if self.missing.load(Ordering::SeqCst) {
+            return Err(Fault::Missing);
+        }
+        self.on.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(MadeUpEye(self.on.clone())))
+    }
+}
+
+impl MadeUp {
+    fn is_on(&self) -> bool {
+        self.on.load(Ordering::SeqCst) > 0
+    }
+
+    fn opened(&self) -> usize {
+        self.opened.load(Ordering::SeqCst)
+    }
+}
+
+const CAMERA_PAGE: &str =
+    "<title>ready</title><video id=v muted></video><canvas id=c></canvas><script>
+    let said = '', stream, ended = 0;
+    const ask = wish => {
+        said = '';
+        navigator.mediaDevices.getUserMedia(wish ?? { video: true }).then(s => {
+            stream = s;
+            v.srcObject = s;
+            v.play();
+            s.getTracks()[0].onended = () => ended++;
+            said = 'yes';
+        }, e => said = e.name);
+        return 0;
+    };
+    const work = ms => { const end = performance.now() + ms; while (performance.now() < end); };
+    const point = (x, y) => {
+        c.width = 64; c.height = 48;
+        const d = c.getContext('2d');
+        d.drawImage(v, 0, 0);
+        return d.getImageData(x, y, 1, 1).data[0];
+    };
+</script>";
+
+impl Browser {
+    /// Loads the page that wants the camera, in the tab that the user looks at.
+    fn open_camera_page(&mut self, server: &Server) {
+        self.js("var old = 1; 0");
+        self.engine
+            .navigate(&self.tab, server.url("127.0.0.1", "/camera"));
+        self.wait("the page", |b| {
+            b.js("typeof old + location.pathname + typeof ask") == text("undefined/camerafunction")
+        });
+        self.camera_asks.clear();
+        self.engine.camera_is_seen_by(Some(self.tab.id()));
+    }
+
+    /// Asks as the page, and returns what it hears without the user doing anything.
+    #[track_caller]
+    fn hears(&mut self, wish: &str) -> JSValue {
+        self.js(&format!("ask({wish})"));
+        self.wait("an answer for the page", |b| b.js("said") != text(""));
+        assert!(self.camera_asks.is_empty(), "the user was asked");
+        self.js("said")
+    }
+
+    /// Asks as the page, and answers as the user.
+    #[track_caller]
+    fn answers(&mut self, yes: bool) -> JSValue {
+        self.js("ask()");
+        self.wait("the question", |b| !b.camera_asks.is_empty());
+        let site = self.camera_asks.remove(0);
+        assert_eq!(site, "127.0.0.1");
+        self.engine.answer_camera(&self.tab, &site, yes);
+        self.wait("an answer for the page", |b| b.js("said") != text(""));
+        self.js("said")
+    }
+}
+
+/// No page sees anything before the user says yes, and nothing after a no or a stop (D-092).
+fn the_camera_needs_a_yes(dir: &Path) {
+    let server = Server::start(|path| match path {
+        "/early" => page("", &format!("{CAMERA_PAGE}<script>ask()</script>")),
+        _ => page("", CAMERA_PAGE),
+    });
+    let mut b = Browser::start("standard", dir);
+    // Many pages ask before they are loaded, some of them from another site than the one before.
+    b.engine.camera_is_seen_by(Some(b.tab.id()));
+    for site in ["localhost", "127.0.0.1", "127.0.0.1"] {
+        b.camera_asks.clear();
+        b.engine.navigate(&b.tab, server.url(site, "/early"));
+        b.wait("the early question", |b| b.camera_asks == [site]);
+        b.wait_title("ready");
+        b.settle();
+        assert_eq!((b.camera.opened(), b.js("said")), (0, text("")), "{site}");
+    }
+    b.engine.answer_camera(&b.tab, "127.0.0.1", false);
+    b.wait("the refusal", |b| b.js("said") == text("NotAllowedError"));
+    b.open_camera_page(&server);
+    b.js("ask()");
+    b.wait("the question", |b| !b.camera_asks.is_empty());
+    b.settle();
+    assert_eq!((b.camera.opened(), b.js("said")), (0, text("")));
+    assert_eq!(b.camera_asks, ["127.0.0.1"]);
+    b.engine.answer_camera(&b.tab, "127.0.0.1", false);
+    b.wait("the refusal", |b| b.js("said") == text("NotAllowedError"));
+    b.camera_asks.clear();
+    // No means no, without another question, until the page is loaded anew.
+    assert_eq!(b.hears(""), text("NotAllowedError"));
+    assert_eq!(b.camera.opened(), 0);
+
+    b.open_camera_page(&server);
+    b.js("ask()");
+    b.wait("the question", |b| !b.camera_asks.is_empty());
+    // An answer for another site is none for this one.
+    b.engine.answer_camera(&b.tab, "other.example", true);
+    b.settle();
+    assert_eq!((b.camera.opened(), b.js("said")), (0, text("")));
+    b.camera_asks.clear();
+    b.engine.answer_camera(&b.tab, "127.0.0.1", true);
+    b.wait("the picture", |b| {
+        b.js("`${said} ${v.videoWidth}x${v.videoHeight} ${v.paused}`") == text("yes 64x48 false")
+    });
+    assert_eq!(b.engine.camera_is_on(), Some(b.tab.id()));
+    // The page can read it, as for a photo or a QR code. The colors are a little off on purpose.
+    b.wait("what the camera sees", |b| {
+        b.js("String(point(10, 10) > 200 && point(50, 10) < 50)") == text("true")
+    });
+    assert_eq!(
+        b.js("(t => [t.kind, t.label, t.readyState, t.getSettings().width, stream.active].join())(stream.getVideoTracks()[0])"),
+        text("video,Camera,live,64,true")
+    );
+
+    // The page ends it, and may begin again.
+    b.js("stream.getTracks()[0].stop(); 0");
+    b.wait("the camera to go off", |b| !b.camera.is_on());
+    assert_eq!(
+        b.js("[stream.getTracks()[0].readyState, stream.active, ended].join()"),
+        text("ended,false,0")
+    );
+    assert_eq!(b.hears(""), text("yes"));
+    assert!(b.camera.is_on());
+    // The user ends it, and the page hears of it and cannot begin again.
+    b.engine.stop_camera(&b.tab);
+    b.wait("the camera to go off", |b| !b.camera.is_on());
+    b.wait("the page to hear of it", |b| {
+        b.js("String(ended)") == text("1")
+    });
+    assert_eq!(b.js("stream.getTracks()[0].readyState"), text("ended"));
+    let opened = b.camera.opened();
+    assert_eq!(b.hears(""), text("NotAllowedError"));
+    assert_eq!(b.camera.opened(), opened);
+    let told: Vec<String> = b.engine.with_profile(|p| {
+        let all = p.audit.entries().iter().map(|e| e.event.clone());
+        all.filter(|event| event.starts_with("camera-")).collect()
+    });
+    let expected = ["refused", "refused", "allowed", "stopped"];
+    assert_eq!(told, expected.map(|what| format!("camera-{what}")));
+}
+
+/// The camera is on only while the user can see the page together with the sign for it.
+fn the_camera_is_only_for_the_page_in_sight(dir: &Path) {
+    let server = Server::start(|path| {
+        if path == "/slow" {
+            thread::sleep(Duration::from_secs(2));
+        }
+        page("", CAMERA_PAGE)
+    });
+    let mut b = Browser::start("standard", dir);
+    b.open_camera_page(&server);
+    assert_eq!(b.answers(true), text("yes"));
+    assert!(b.camera.is_on());
+    // Another tab, a minimized window, or a page that fills the screen.
+    b.engine.camera_is_seen_by(None);
+    b.wait("the camera to go off", |b| !b.camera.is_on());
+    b.settle();
+    assert!(!b.camera.is_on() && b.engine.camera_is_on().is_none());
+    assert_eq!(b.js("stream.getTracks()[0].readyState"), text("live"));
+    b.engine.camera_is_seen_by(Some(b.tab.id()));
+    b.wait("the camera to go on again", |b| b.camera.is_on());
+    // A page that hangs does not keep it on.
+    b.tab
+        .evaluate_javascript("setTimeout(() => work(9000), 0); 0", |_| {});
+    let began = Instant::now();
+    b.wait("the camera to go off by itself", |b| !b.camera.is_on());
+    assert!(
+        began.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        began.elapsed()
+    );
+    b.wait("the page to go on", |b| b.camera.is_on());
+    // The yes was for this page, not for the next one, also not for one of the same site.
+    b.engine
+        .navigate(&b.tab, server.url("127.0.0.1", "/camera?next"));
+    b.wait("the camera to go off", |b| !b.camera.is_on());
+    b.wait("the next page", |b| {
+        b.js("location.search + typeof ask") == text("?nextfunction")
+    });
+    b.camera_asks.clear();
+    assert_eq!(b.answers(false), text("NotAllowedError"));
+    // A page asks while the next site is on its way. The yes is for the old one only.
+    b.open_camera_page(&server);
+    b.engine.navigate(&b.tab, server.url("localhost", "/slow"));
+    b.wait("the way to the next site", |b| b.engine.is_loading(&b.tab));
+    assert_eq!(b.answers(true), text("yes"));
+    b.wait("the next site", |b| {
+        b.js("location.pathname + typeof ask") == text("/slowfunction")
+    });
+    b.wait("the camera to go off", |b| !b.camera.is_on());
+    b.camera_asks.clear();
+    let opened = b.camera.opened();
+    b.js("ask()");
+    b.wait("the question", |b| b.camera_asks == ["localhost"]);
+    b.engine.answer_camera(&b.tab, "localhost", false);
+    b.wait("the refusal", |b| b.js("said") == text("NotAllowedError"));
+    assert_eq!(b.camera.opened(), opened);
+}
+
+/// Ways around the question.
+fn no_page_gets_the_camera_by_a_trick(dir: &Path) {
+    let server = Server::start(|path| {
+        match path {
+        "/inside" => page(
+            "",
+            "<script>
+            const tell = said => parent.postMessage(said, '*');
+            if (!navigator.mediaDevices) tell('nothing');
+            else navigator.mediaDevices.getUserMedia({ video: true }).then(() => tell('yes'), e => tell(e.name));
+            </script>",
+        ),
+        "/around" => page(
+            "",
+            "<script>
+            var inside = '';
+            onmessage = e => inside = e.data;
+            document.write(`<iframe allow=camera src='http://localhost:${location.port}/inside'></iframe>`);
+            </script>",
+        ),
+        _ => page("", CAMERA_PAGE),
+    }
+    });
+    let mut b = Browser::start("standard", dir);
+    // Not over a connection that others can change.
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("ready");
+    assert_eq!(b.js("typeof navigator.mediaDevices"), text("undefined"));
+
+    b.open_camera_page(&server);
+    // A page of another site inside this one would ask in its name.
+    let inside = server.url("localhost", "/inside");
+    b.js(&format!(
+        "var inside = ''; onmessage = e => inside = e.data;
+        const f = document.createElement('iframe'); f.allow = 'camera'; f.src = '{inside}';
+        document.body.append(f); 0"
+    ));
+    b.wait("the page inside", |b| b.js("inside") != text(""));
+    assert_eq!(b.js("inside"), text("NotAllowedError"));
+    // Also not while both are still loading.
+    b.engine
+        .navigate(&b.tab, server.url("127.0.0.1", "/around"));
+    b.wait("the page inside", |b| {
+        b.js("location.pathname + inside") == text("/aroundNotAllowedError")
+    });
+    assert!(b.camera_asks.is_empty());
+    b.open_camera_page(&server);
+    // The way that the engine takes is closed for scripts.
+    b.js(
+        "var tried = 0; const place = 'https://camera.invalid/look?64,48';
+        for (const headers of [{}, { 'Sec-Aegis-Camera': '1' }])
+            fetch(place, { mode: 'no-cors', headers }).catch(() => tried++);
+        const i = new Image(); i.onerror = () => tried++; i.src = place; 0",
+    );
+    b.wait("the tries", |b| b.js("String(tried)") == text("3"));
+    // Sound is never recorded, and asking for it opens nothing.
+    for wish in ["{ audio: true }", "{ audio: true, video: true }"] {
+        assert_eq!(b.hears(wish), text("NotFoundError"), "{wish}");
+    }
+    assert_eq!(b.hears("{}"), text("TypeError"));
+    // Whether there is a camera, only a yes tells.
+    assert_eq!(
+        b.js("navigator.mediaDevices.enumerateDevices().then(all =>
+            said = all.map(d => d.kind + d.label + d.deviceId).join()); 'asked'"),
+        text("asked")
+    );
+    b.wait("the list", |b| b.js("said") == text("videoinput"));
+    assert!(b.camera_asks.is_empty());
+    assert_eq!(b.camera.opened(), 0);
+
+    // The user wants no questions at all.
+    b.engine.with_profile(|p| p.settings.camera_asks = false);
+    assert_eq!(b.hears(""), text("NotAllowedError"));
+    // A site that is always allowed.
+    b.engine
+        .with_profile(|p| p.settings.camera_allowed = vec!["127.0.0.1".into()]);
+    b.open_camera_page(&server);
+    assert_eq!(
+        b.hears("{ video: { width: { ideal: 1280 } } }"),
+        text("yes")
+    );
+    b.engine.stop_camera(&b.tab);
+    b.open_camera_page(&server);
+    b.camera.missing.store(true, Ordering::SeqCst);
+    assert_eq!(b.hears(""), text("NotFoundError"));
+    assert!(!b.camera.is_on());
+}
+
+/// Guarded asks each time, also for a site that was allowed for good.
+fn guarded_asks_for_the_camera_each_time(dir: &Path) {
+    let server = Server::start(|_| page("", CAMERA_PAGE));
+    let mut b = Browser::start_set("guarded", dir, |s| {
+        s.camera_allowed = vec!["127.0.0.1".into()];
+    });
+    b.open_camera_page(&server);
+    assert_eq!(b.answers(true), text("yes"));
+    b.open_camera_page(&server);
+    assert_eq!(b.answers(false), text("NotAllowedError"));
 }
 
 /// Servo alone ignores an address given while another page is loading.

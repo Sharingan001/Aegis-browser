@@ -189,6 +189,10 @@ pub struct Settings {
     pub ads_allowed: Vec<String>,
     /// Sites that may reach this computer and its network.
     pub near_allowed: Vec<String>,
+    /// Pages may ask for the camera. Otherwise they are refused without a question.
+    pub camera_asks: bool,
+    /// Sites that see through the camera without a question.
+    pub camera_allowed: Vec<String>,
     /// The encrypted DNS server. Its address must be a number.
     pub dns_resolver: String,
     /// Which of the window's colors marks this Cell.
@@ -294,6 +298,8 @@ impl Default for Settings {
             block_ads: true,
             ads_allowed: Vec::new(),
             near_allowed: Vec::new(),
+            camera_asks: true,
+            camera_allowed: Vec::new(),
             dns_resolver: DEFAULT_RESOLVER.into(),
             cell_color: 0,
             check_updates: true,
@@ -421,6 +427,7 @@ impl Settings {
             &mut self.cross_site_cookies,
             &mut self.ads_allowed,
             &mut self.near_allowed,
+            &mut self.camera_allowed,
         ] {
             sites.retain(|site| crate::address::sites_in(site) == Ok(vec![site.clone()]));
         }

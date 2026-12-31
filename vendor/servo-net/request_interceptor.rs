@@ -92,8 +92,14 @@ impl RequestInterceptor {
                         error!("Received unexpected FinishLoad message");
                         break;
                     };
-                    *response.body.lock() =
-                        ResponseBody::Done(accumulated_body.into_iter().flatten().collect());
+                    // Aegis patch 84: a picture of the camera has a million bytes, thirty times a
+                    // second. One piece needs no copy, let alone one byte after the other.
+                    let body = if accumulated_body.len() == 1 {
+                        accumulated_body.pop().unwrap_or_default()
+                    } else {
+                        accumulated_body.concat()
+                    };
+                    *response.body.lock() = ResponseBody::Done(body);
                     break;
                 },
                 WebResourceResponseMsg::CancelLoad => {

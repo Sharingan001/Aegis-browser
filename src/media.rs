@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use aegis_pieces::live::{Live, Look, Seen};
 use aegis_pieces::{Codec, Film, Kind};
 use servo_base::generic_channel::{self, GenericCallback};
 use servo_malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
@@ -902,6 +903,28 @@ fn pixels_of(
     Some((width, height, turned))
 }
 
+/// A picture of the camera as the page draws it, or a black one of the same size.
+fn picture_of(look: &Look, dark: bool, spare: &Spare) -> Option<VideoFrame> {
+    let picture = Picture {
+        stride: look.width,
+        rows: look.height,
+        left: 0,
+        top: 0,
+        width: look.width,
+        height: look.height,
+        turn: 0,
+        colors: Colors::new(None, None, look.height),
+    };
+    let (width, height, mut pixels) = pixels_of(&look.data, picture, false, spare)?;
+    if dark {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            *pixel = [0, 0, 0, 255];
+        }
+    }
+    let pixels = Arc::new(Pixels(Arc::new(pixels), spare.clone()));
+    VideoFrame::new(width as i32, height as i32, pixels)
+}
+
 struct Pixels(Arc<Vec<u8>>, Spare);
 
 impl Drop for Pixels {
@@ -1497,6 +1520,69 @@ impl Shared {
         }
     }
 
+    /// Shows what a camera sees, always the newest picture. There is nothing to go back to.
+    fn show_live(&self, live: &Live) {
+        const A_WHILE: Duration = Duration::from_millis(250);
+        let spare = Spare::default();
+        let since = Instant::now();
+        let mut told = Instant::now();
+        let mut last = 0;
+        self.state.lock().unwrap().sound_ended = true;
+        loop {
+            let seen = live.next(last, A_WHILE);
+            let mut state = self.state.lock().unwrap();
+            if state.stopped {
+                return;
+            }
+            let runs = state.playing && !state.suspended;
+            let (jumped, first) = (state.seek.take(), last == 0);
+            let playing = state.playing;
+            state.ready |= matches!(seen, Seen::New(..));
+            drop(state);
+            if jumped.is_some() {
+                self.change(|state| state.ready = true);
+                self.tell(PlayerEvent::SeekDone(since.elapsed().as_secs_f64()));
+            }
+            match seen {
+                Seen::Ended => return self.tell(PlayerEvent::EndOfStream),
+                Seen::New(number, look) if runs || first => {
+                    let Some(frame) = picture_of(&look, live.is_dark(), &spare) else {
+                        return self.tell(PlayerEvent::Error("not a picture".into()));
+                    };
+                    last = number;
+                    if first {
+                        self.tell(PlayerEvent::MetadataUpdated(Metadata {
+                            duration: None,
+                            width: look.width,
+                            height: look.height,
+                            format: String::new(),
+                            is_seekable: false,
+                            video_tracks: vec!["video".into()],
+                            audio_tracks: Vec::new(),
+                            is_live: true,
+                            title: None,
+                        }));
+                    }
+                    self.show(frame);
+                    if first {
+                        self.tell(PlayerEvent::StateChanged(if playing {
+                            PlaybackState::Playing
+                        } else {
+                            PlaybackState::Paused
+                        }));
+                    }
+                }
+                // Paused: it stays at the picture that it shows.
+                Seen::New(number, _) => last = number,
+                Seen::Nothing => {}
+            }
+            if runs && told.elapsed() >= A_WHILE {
+                told = Instant::now();
+                self.tell(PlayerEvent::PositionChanged(since.elapsed().as_secs_f64()));
+            }
+        }
+    }
+
     fn show(&self, frame: VideoFrame) {
         if let Some(film) = self.film.get() {
             film.see(|seen| seen.shown += 1);
@@ -1722,8 +1808,15 @@ impl Player for FilePlayer {
             .collect()
     }
 
-    /// The page brings the film itself, piece by piece.
+    /// The page brings the film itself, piece by piece, or it is a camera.
     fn set_stream(&self, id: &MediaStreamId, _: bool) -> Done {
+        if let Some(live) = aegis_pieces::live::find(id.id().as_u128()) {
+            self.started.get_or_init(|| {
+                let shared = self.shared.clone();
+                std::thread::spawn(move || shared.show_live(&live));
+            });
+            return Ok(());
+        }
         let film = aegis_pieces::find(id.id().as_u128()).ok_or(PlayerError::SetStreamFailed)?;
         let _ = self.shared.film.set(film);
         self.started.get_or_init(|| {

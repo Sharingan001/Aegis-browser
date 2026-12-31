@@ -6,25 +6,23 @@ use dom_struct::dom_struct;
 use js::context::JSContext;
 use js::realm::CurrentRealm;
 use script_bindings::reflector::reflect_dom_object;
-use servo_media::ServoMedia;
-use servo_media::streams::MediaStreamType;
 use servo_media::streams::capture::{Constrain, ConstrainRange, MediaTrackConstraintSet};
 
-use crate::conversions::Convert;
+use crate::dom::bindings::codegen::Bindings::MediaDeviceInfoBinding::MediaDeviceKind;
 use crate::dom::bindings::codegen::Bindings::MediaDevicesBinding::{
-    MediaDevicesMethods, MediaStreamConstraints,
+    MediaDevicesMethods, MediaStreamConstraints, MediaTrackSupportedConstraints,
 };
 use crate::dom::bindings::codegen::UnionTypes::{
     BooleanOrMediaTrackConstraints, ClampedUnsignedLongOrConstrainULongRange as ConstrainULong,
     DoubleOrConstrainDoubleRange as ConstrainDouble,
 };
+use crate::dom::bindings::error::Error;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::media::camera;
 use crate::dom::media::mediadeviceinfo::MediaDeviceInfo;
-use crate::dom::media::mediastream::MediaStream;
-use crate::dom::media::mediastreamtrack::MediaStreamTrack;
 use crate::dom::promise::{Promise, RootedPromise};
 
 #[dom_struct]
@@ -51,24 +49,30 @@ impl MediaDevicesMethods<crate::DomTypeHolder> for MediaDevices {
         cx: &mut CurrentRealm,
         constraints: &MediaStreamConstraints,
     ) -> RootedPromise {
-        let p = Promise::new_in_realm(cx);
-        let media = ServoMedia::get();
-        let stream = MediaStream::new(cx, &self.global());
-        if let Some(constraints) = convert_constraints(&constraints.audio) &&
-            let Some(audio) = media.create_audioinput_stream(constraints)
-        {
-            let track = MediaStreamTrack::new(cx, &self.global(), audio, MediaStreamType::Audio);
-            stream.add_track(&track);
+        // Aegis patch 84. Upstream gives the camera without asking anybody.
+        let promise = Promise::new_in_realm(cx);
+        let sound = convert_constraints(&constraints.audio).is_some();
+        let Some(wish) = convert_constraints(&constraints.video) else {
+            let error = if sound {
+                // Aegis cannot record sound, as if there were no microphone.
+                Error::NotFound(Some("There is no microphone.".into()))
+            } else {
+                Error::Type(c"Neither audio nor video was asked for".to_owned())
+            };
+            promise.reject_error(cx, error);
+            return promise;
+        };
+        if sound {
+            promise.reject_error(cx, Error::NotFound(Some("There is no microphone.".into())));
+            return promise;
         }
-        if let Some(constraints) = convert_constraints(&constraints.video) &&
-            let Some(video) = media.create_videoinput_stream(constraints)
-        {
-            let track = MediaStreamTrack::new(cx, &self.global(), video, MediaStreamType::Video);
-            stream.add_track(&track);
-        }
+        camera::ask(&self.global(), &promise, &wish);
+        promise
+    }
 
-        p.resolve_native(cx, &stream);
-        p
+    /// <https://w3c.github.io/mediacapture-main/#dom-mediadevices-getsupportedconstraints>
+    fn GetSupportedConstraints(&self) -> MediaTrackSupportedConstraints {
+        MediaTrackSupportedConstraints::empty()
     }
 
     /// <https://w3c.github.io/mediacapture-main/#dom-mediadevices-enumeratedevices>
@@ -77,32 +81,10 @@ impl MediaDevicesMethods<crate::DomTypeHolder> for MediaDevices {
         let mut realm = CurrentRealm::assert(cx);
         let p = Promise::new_in_realm(&mut realm);
 
-        // Step 2.
-        // XXX These steps should be run in parallel.
-        // XXX Steps 2.1 - 2.4
-
-        // Step 2.5
-        let media = ServoMedia::get();
-        let device_monitor = media.get_device_monitor();
-        let result_list = device_monitor
-            .enumerate_devices()
-            .map(|devices| {
-                devices
-                    .iter()
-                    .map(|device| {
-                        // XXX The media backend has no way to group devices yet.
-                        MediaDeviceInfo::new(
-                            cx,
-                            &self.global(),
-                            &device.device_id,
-                            device.kind.convert(),
-                            &device.label,
-                            "",
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        // Aegis patch 84: the same answer on every computer. Whether there is a camera, and which,
+        // a page learns only when the user lets it see something.
+        let kind = MediaDeviceKind::Videoinput;
+        let result_list = vec![MediaDeviceInfo::new(cx, &self.global(), "", kind, "", "")];
 
         p.resolve_native(cx, &result_list);
 

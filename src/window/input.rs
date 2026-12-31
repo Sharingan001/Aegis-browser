@@ -153,6 +153,7 @@ impl Browser {
                             tab.view.show();
                         }
                     }
+                    self.look_after_camera();
                     self.apply_look();
                 }
                 if !minimized {

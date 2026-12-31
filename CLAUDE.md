@@ -18,7 +18,7 @@ Parts the current phase needs. The full text in one file is only in the Git hist
 2. No custom browser engine, TLS, cryptography, or password vault.
 3. Order of preference: Servo preferences -> Servo's embedding API -> built-in Rust
    modules and Aegis UI -> engine patches (numbered, each with reason + test). They
-   are in `vendor/servo-net`, `vendor/servo-script`, `vendor/servo-script-bindings`, `vendor/servo-layout`, `vendor/servo-paint`, `vendor/servo-pixels`, `vendor/servo-constellation`, `vendor/stylo`, `vendor/servo-fonts` and `vendor/surfman` (D-035, D-043, D-046, D-051, D-052, D-053, D-055, D-056, D-058, D-059, D-060, D-061, D-062, D-063, D-064, D-065, D-066, D-067, D-068, D-069, D-070, D-071, D-072, D-074, D-075, D-076, D-078, D-079, D-080, D-084). Search for `Aegis patch`.
+   are in `vendor/servo-net`, `vendor/servo-script`, `vendor/servo-script-bindings`, `vendor/servo-layout`, `vendor/servo-paint`, `vendor/servo-pixels`, `vendor/servo-constellation`, `vendor/stylo`, `vendor/servo-fonts` and `vendor/surfman` (D-035, D-043, D-046, D-051, D-052, D-053, D-055, D-056, D-058, D-059, D-060, D-061, D-062, D-063, D-064, D-065, D-066, D-067, D-068, D-069, D-070, D-071, D-072, D-074, D-075, D-076, D-078, D-079, D-080, D-084, D-092). Search for `Aegis patch`.
 4. Web content is untrusted; never expose privileged APIs to it. Services consume
    structured events only.
 5. Fail closed. Never silently fall back (especially in Tor mode).
@@ -52,6 +52,7 @@ are checked against this version. Re-run every check before changing it.
 - Code: `src/`; the window and Aegis's own pages are in `src/window/`. Colors, fonts and icons of the window are in `src/theme.rs` only, movements in `src/window/motion.rs`, glass in `src/window/glass.rs`, buttons and other parts in `src/window/widgets.rs`, the tabs beside the page in `src/window/column.rs` and above it in `src/window/tabs.rs`, wheel and touchpad in `src/window/wheel.rs` (D-053, D-082, D-086 to D-089): use these, do not draw new ones. There is one light in the window (`theme::glow`); do not add others. The logo: `branding/`; after a change run `branding\icons.ps1` (D-083). Tests against the running engine: `tests/live.rs`.
 - Sound and video: `src/media.rs` plays in the page sandbox with the decoders in `src/decoder.rs`, `src/sound.rs` mixes, `src/speaker.rs` plays in the starter process (D-052).
   Films in pieces (YouTube): `vendor/aegis-pieces` is our own reader of MP4 and WebM (D-058, D-075). Test it with `cargo test -p aegis-pieces --lib`.
+- Camera: `src/camera.rs` opens it in the window's process, only after a yes, and gives a page one picture for each question (D-092). Never open it in the page sandbox.
 - Set `CARGO_TARGET_DIR` to a short path first, or linking can fail with LNK1104.
 - Build: `cargo build --release`. Run: `cargo run --release -- [standard|guarded|banking|research_tor] [address]`.
   A Cell is `"standard+Name"`, a disposable one `standard~` (D-034). `aegis.exe link <address>` is for links of other programs (D-049).
@@ -71,8 +72,8 @@ are checked against this version. Re-run every check before changing it.
 - Release: replace the three files in `src/lists/` with new ones (D-050, D-078), then raise the version in Cargo.toml (and `Cargo.lock`) on `main`. GitHub then builds, signs and
   publishes it (D-039). Never commit, print or read the private update key.
 - Tests use servers on this computer only, except `real_tor`, which runs only when named.
-- `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032, D-080), `vendor/adblock` (D-050), `vendor/servo-net` (D-035, D-043, D-046, D-053, D-056, D-060, D-072, D-076, D-079),
-  `vendor/servo-script` (D-046, D-051, D-052, D-055, D-058, D-060, D-063, D-064, D-066 to D-069, D-071, D-072, D-074, D-075, D-076, D-078, D-079, D-080), `vendor/servo-script-bindings` (D-058, D-064, D-068, D-075, D-078),
+- `vendor/derive_more` (D-031), `vendor/ipc-channel` (D-032, D-080), `vendor/adblock` (D-050), `vendor/servo-net` (D-035, D-043, D-046, D-053, D-056, D-060, D-072, D-076, D-079, D-092),
+  `vendor/servo-script` (D-046, D-051, D-052, D-055, D-058, D-060, D-063, D-064, D-066 to D-069, D-071, D-072, D-074, D-075, D-076, D-078, D-079, D-080, D-092), `vendor/servo-script-bindings` (D-058, D-064, D-068, D-075, D-078, D-092),
   `vendor/servo-layout` (D-061 to D-072, D-080), `vendor/servo-paint` (D-067, D-072, D-075, D-084), `vendor/servo-pixels` (D-072), `vendor/servo-constellation` (D-074), `vendor/stylo` (D-061, D-063, D-064, D-068 to D-070), `vendor/surfman` (D-059) and `vendor/servo-fonts` (D-055, D-065) are changed copies. Check them when updating Servo or Arti. GitHub compiles them again only through `.github/changed-libraries.ps1` (D-045). Test the second with `cargo test -p ipc-channel --lib`, `surfman` with `cargo test -p surfman --lib`, and the layout and the painter with `cargo test --release -p servo-layout --lib` and `-p servo-paint --lib`.
 - `cargo run --release --example site -- <folder> on 12 <address>` opens a real site and prints its errors. For looking by hand.
 - `main` is the main branch and must stay green in `.github/workflows/windows.yml`.

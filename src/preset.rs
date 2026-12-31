@@ -103,6 +103,17 @@ impl Preset {
             && settings.start_recent
     }
 
+    /// Whether a page can ask the user for the camera (D-092). A bank has no use for it, and a
+    /// picture tells who somebody is, which Tor cannot hide.
+    pub fn may_ask_for_camera(&self) -> bool {
+        matches!(self.name, "standard" | "guarded")
+    }
+
+    /// Whether a "yes" can count for a site also the next time. Guarded asks each time (Part 5.2).
+    pub fn keeps_yes_for_camera(&self) -> bool {
+        self.name == "standard"
+    }
+
     /// Whether unfinished parts of the engine can be tried. They are no place to bank, and with
     /// them a page could tell one visitor from another, which Tor is there to prevent.
     pub fn may_experiment(&self) -> bool {
@@ -140,7 +151,11 @@ impl Preset {
             ),
             (
                 true,
-                "Features that need a site permission are off (location, camera, notifications)",
+                "Location, microphone and notifications are off for every page",
+            ),
+            (
+                !self.may_ask_for_camera() || !settings.camera_asks,
+                "No page can use the camera (otherwise Aegis asks you, for each site)",
             ),
             (
                 true,
@@ -305,13 +320,18 @@ mod tests {
             check_updates: false,
             search: String::new(),
             start_recent: false,
+            camera_asks: false,
             ..usual.clone()
         };
-        for start in ["ontact", "Words typed", "No pictures"] {
+        for start in ["ontact", "Words typed", "No pictures", "the camera"] {
             assert!(says("standard", true, &quiet, start).0, "{start}");
         }
         assert!(!says("standard", true, &usual, "Words typed").0);
         assert!(says("banking", true, &usual, "Words typed").0);
+        assert!(!says("standard", true, &usual, "the camera").0);
+        assert!(!says("guarded", true, &usual, "the camera").0);
+        assert!(says("banking", true, &usual, "the camera").0);
+        assert!(says("research_tor", false, &usual, "the camera").0);
         assert!(!says("guarded", true, &usual, "No pictures").0);
         assert!(says("banking", true, &usual, "No pictures").0);
         assert!(says("research_tor", false, &usual, "No pictures").0);

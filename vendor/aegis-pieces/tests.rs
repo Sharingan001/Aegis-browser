@@ -367,3 +367,49 @@ fn only_what_can_be_played_is_promised() {
         assert_eq!(understands(bad), None, "{bad}");
     }
 }
+
+#[test]
+fn what_a_camera_sees_is_checked_and_never_kept() {
+    use std::time::Duration;
+
+    use crate::live::{Live, Look, Seen, find};
+
+    let sent = |width: u32, height: u32, points: usize| {
+        let mut bytes = [width.to_le_bytes(), height.to_le_bytes()].concat();
+        bytes.extend(vec![7; points]);
+        bytes
+    };
+    assert_eq!(Look::read(sent(4, 2, 12)).unwrap().data, [7; 12]);
+    for wrong in [
+        sent(4, 2, 11),
+        sent(4, 2, 13),
+        sent(3, 2, 9),
+        sent(0, 2, 0),
+        sent(u32::MAX, u32::MAX, 0),
+        sent(8192, 2, 24576),
+        vec![1, 2, 3],
+        Vec::new(),
+    ] {
+        assert!(Look::read(wrong).is_none());
+    }
+    let live = Live::new(5);
+    let long = Duration::from_millis(1);
+    assert!(matches!(live.next(0, long), Seen::Nothing));
+    for _ in 0..3 {
+        live.show(Look::read(sent(4, 2, 12)).unwrap());
+    }
+    // The newest one, and only once.
+    let Seen::New(number, _) = live.next(0, long) else {
+        panic!("no picture");
+    };
+    assert_eq!(number, 3);
+    assert!(matches!(live.next(number, long), Seen::Nothing));
+    live.add_track();
+    assert!(!live.drop_track() && live.drop_track());
+    live.end();
+    live.show(Look::read(sent(4, 2, 12)).unwrap());
+    assert!(matches!(live.next(0, long), Seen::Ended) && live.size().is_none());
+    assert!(find(5).is_some());
+    drop(live);
+    assert!(find(5).is_none());
+}

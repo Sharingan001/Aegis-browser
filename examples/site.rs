@@ -57,6 +57,7 @@ fn main() -> ExitCode {
         host_file: None,
         certificates: None,
         counts_as_internet: None,
+        cameras: std::sync::Arc::new(aegis::camera::Windows),
     })
     .unwrap();
     let tab = engine.open(url.clone(), 1.0);

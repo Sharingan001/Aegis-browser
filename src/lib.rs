@@ -6,6 +6,7 @@ pub mod address;
 pub mod audit;
 pub mod blocker;
 pub mod bookmarks;
+pub mod camera;
 pub mod cell;
 mod decoder;
 pub mod diagnostics;

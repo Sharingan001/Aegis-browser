@@ -105,6 +105,19 @@ impl MediaStreamMethods<crate::DomTypeHolder> for MediaStream {
         Ok(new)
     }
 
+    /// Aegis patch 84: that of its first track.
+    /// <https://w3c.github.io/mediacapture-main/#dom-mediastream-id>
+    fn Id(&self) -> DOMString {
+        let tracks = self.tracks.borrow();
+        let id = tracks.first().map(|track| track.id().id().to_string());
+        id.unwrap_or_default().into()
+    }
+
+    /// <https://w3c.github.io/mediacapture-main/#dom-mediastream-active>
+    fn Active(&self) -> bool {
+        self.tracks.borrow().iter().any(|track| track.is_live())
+    }
+
     /// <https://w3c.github.io/mediacapture-main/#dom-mediastream-gettracks>
     fn GetTracks(&self) -> Vec<DomRoot<MediaStreamTrack>> {
         self.tracks

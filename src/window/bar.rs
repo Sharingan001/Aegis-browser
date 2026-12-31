@@ -159,6 +159,9 @@ impl View<'_> {
             self.star(right);
             self.shield(right);
         }
+        if self.camera {
+            self.camera_sign(right, area.width() < 560.0);
+        }
         inside.max.x = right.min_rect().min.x.min(inside.max.x) - 8.0;
         // The start page has a larger field for the same.
         if self.on_start_page() {
@@ -588,6 +591,7 @@ impl View<'_> {
             (&self.settings.ads_allowed, "ads and trackers"),
             (&self.settings.cross_site_cookies, "cookies of other sites"),
             (&self.settings.near_allowed, "a way into your network"),
+            (&self.settings.camera_allowed, "the camera"),
         ]
         .into_iter()
         .filter(|(sites, _)| sites.contains(&site))
@@ -609,6 +613,27 @@ impl View<'_> {
         }
         if clicked {
             self.actions.push(Do::Run(Action::SiteInfo));
+        }
+    }
+
+    /// Says that the page sees something, and ends it. No page can draw here or hide it.
+    fn camera_sign(&mut self, ui: &mut Ui, narrow: bool) {
+        let color = colors().light;
+        let sign = theme::icon(icon::CAMERA, size::ICON).color(color);
+        let button = if narrow {
+            Button::new(sign)
+        } else {
+            let text = RichText::new("Camera is on").font(theme::strong(12.5));
+            Button::new((sign, text.color(color)))
+        };
+        let mut look = Look::bare();
+        look.rest = chosen_color();
+        ui.spacing_mut().button_padding = vec2(10.0, 4.0);
+        let button = faded(ui, true, button.min_size(vec2(32.0, 30.0)), look);
+        let name = "The camera is on. Turn it off";
+        super::widgets::name_it(&button, egui::WidgetType::Button, true, name);
+        if button.on_hover_text(name).clicked() {
+            self.actions.push(Do::StopCamera);
         }
     }
 

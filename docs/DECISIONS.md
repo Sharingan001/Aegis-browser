@@ -2622,3 +2622,35 @@ missing in "What this preset protects", and two in what Research does:
 - **Research turns every page by the usual three lines,** whatever Windows is set to (D-089).
 
 **Tests:** `the_posture_tells_what_aegis_does_by_itself`, `experiments_are_for_everyday_windows_only`.
+
+## D-092 - 2026-12-31 - The camera, for photos and QR codes
+
+**Asked by the owner:** camera and microphone with proper privacy. Of the ways proposed, the owner chose photos and QR codes first: off by default, asked for each site, no sound and no video calls yet.
+
+**How it works:** the process of a page never opens the camera, and its sandbox still cannot. The engine (patch 84) asks for each single picture with a request to `https://camera.invalid/`, which never leaves the
+computer. The process of the window takes it out before anything else sees it, asks the user, and answers with a picture or a refusal (`src/camera.rs`). So the camera ends by itself as soon as nobody asks.
+
+**The rules** (Part 5.2; S1 asks, S2 asks with "no" as the first answer, S3 and S4 refuse):
+
+- **Nothing is opened before a yes.** Whether there is a camera at all, a page learns only then. The list of devices is the same on every computer.
+- **Who asks is the site in the address bar.** Pages inside it from other sites are refused, because the user would answer for somebody else. Only encrypted pages and pages of this computer can ask.
+- **A yes counts for one page.** Each question names the page that it comes from, so the answer cannot go over to the next one, also not to the same page loaded again. Standard can also remember it for the site. A no
+  or a stop counts for the page as well, so it cannot ask again and again.
+- **"Do not allow" is the button that is offered.** The other two work only after 0.7 seconds, so a page cannot have the user click where they will be a moment later.
+- **The camera is on only while the user sees the page and the sign "Camera is on" in the toolbar.** It goes off in another tab, in a minimized window and while a page fills the screen, and on again when the user
+  comes back. A page that hangs loses it after three seconds. The sign is also the button that turns it off.
+- **Banking and Research (Tor) have none,** and pages see no `mediaDevices` there: a face tells who somebody is, which Tor cannot hide.
+- Yes, no and stop are in the audit log. Without the entry, a yes counts as a no.
+- **No sound.** A page that asks for a microphone hears that there is none, also when it asks for both.
+- `RTCPeerConnection` stays off. It would connect to others past the relay of Aegis and tell them the IP address.
+
+**Found while looking at the real window:** pages often ask while they are still loading. That question arrives before the engine says that the page is there, and in no fixed order. It waits until then; at first it was
+refused.
+
+**What this does not do:** Aegis cannot know what a site does with a picture after a yes, and the question says so.
+
+**Alternatives:** opening the camera in the page's process, as the engine has it for Linux (the sandbox would need a hole, and a mistake in the engine would be enough to look); GStreamer (large, and not on Windows here);
+the camera window of Windows, which takes one photo (no QR codes); microphone and calls now (a large project of its own, see above).
+
+**Tests:** `the_camera_needs_a_yes`, `the_camera_is_only_for_the_page_in_sight`, `no_page_gets_the_camera_by_a_trick`, `guarded_asks_for_the_camera_each_time`, `no_permission_features_*` in the running engine with a made-up
+camera; unit tests in `src/camera.rs` and `vendor/aegis-pieces/tests.rs`. The part that reads from Windows is tested with a film in place of the camera. **No real camera was turned on.**

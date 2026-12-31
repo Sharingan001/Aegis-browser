@@ -34,6 +34,7 @@ use url::Url;
 use crate::address::{site_of, sites_in};
 use crate::blocker;
 use crate::bookmarks;
+use crate::camera::{self, Fault};
 use crate::cell::{self, Cell as Compartment, Kind};
 use crate::diagnostics::{self, CookieInfo, Diagnostics, Element, Elements, Inspection};
 use crate::downloads::{self, Fetch, Progress, Record, Saved};
@@ -93,6 +94,9 @@ pub enum Event {
     /// A site of the internet wanted to reach a host on this computer or in its network, and was
     /// stopped. Its name is in [`Settings::near_allowed`] once the user allows it.
     Near(WebView, String, String),
+    /// A page of this site wants to see through the camera. Give the answer to
+    /// [`Engine::answer_camera`]. The page waits, and the camera is off.
+    Camera(WebView, String),
     /// A page wants to put a command on the clipboard. [`Engine::copy`] allows it.
     Command(WebView, String, Sign),
     /// Whether there is a newer release.
@@ -312,6 +316,7 @@ enum Finished {
     UpdateReady(Result<PathBuf, String>),
     /// Whether the user asked, and whether a list was new.
     Lists(bool, Result<bool, String>),
+    Camera(camera::News),
 }
 
 const MAX_DOWNLOADS: usize = 1_000;
@@ -339,6 +344,8 @@ pub struct Config {
     pub certificates: Option<PathBuf>,
     /// An address of this computer that counts as the internet. Set by the tests only.
     pub counts_as_internet: Option<IpAddr>,
+    /// Those of this computer. The tests bring some of their own.
+    pub cameras: Arc<dyn camera::Cameras>,
 }
 
 /// A request that waits, and the tab it is for.
@@ -357,6 +364,9 @@ struct Rules {
     held: RefCell<HashMap<String, Vec<Held>>>,
     /// Sites the user was asked about because they wanted to reach the network. Once is enough.
     near_asked: RefCell<HashSet<String>>,
+    camera: RefCell<camera::Gate<WebViewId, WebResourceLoad>>,
+    /// Questions for the camera from pages that are not in the address bar yet.
+    early: RefCell<Vec<(WebView, WebResourceLoad)>>,
     cell: Compartment,
     preset: &'static Preset,
     profile: RefCell<Profile>,
@@ -446,6 +456,8 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     // Features that reveal the device or its network, or that Aegis has no
     // interface for. Off in every preset.
     prefs.dom_webrtc_enabled = false;
+    // Stands for the camera alone (patch 84). Pages may ask for it, and the user answers (D-092).
+    prefs.dom_webrtc_transceiver_enabled = preset.may_ask_for_camera();
     prefs.dom_geolocation_enabled = false;
     prefs.dom_permissions_enabled = false;
     prefs.dom_storage_manager_api_enabled = false;
@@ -829,8 +841,6 @@ impl Rules {
     }
 }
 
-/// Whether a request only takes the tab somewhere. A link may lead into the network, as in every
-/// browser, but a form could give orders there.
 /// Ends what two fingers enlarged. The size that the user chose for the site stays.
 pub fn not_magnified(webview: &WebView) {
     if webview.pinch_zoom() > 1.0 {
@@ -839,8 +849,43 @@ pub fn not_magnified(webview: &WebView) {
     }
 }
 
+/// Whether a request only takes the tab somewhere. A link may lead into the network, as in every
+/// browser, but a form could give orders there.
 fn is_visit(request: &WebResourceRequest) -> bool {
     request.is_for_main_frame && matches!(request.method, Method::GET | Method::HEAD)
+}
+
+fn give(loads: Vec<WebResourceLoad>, answer: camera::Reply) {
+    for load in loads {
+        reply(load, answer.clone());
+    }
+}
+
+/// What a page hears that looks for the camera on its own, as in every other browser.
+fn no_such_place(load: WebResourceLoad) {
+    let url = load.request().url.as_url().clone();
+    load.intercept(WebResourceResponse::new(url)).cancel();
+}
+
+/// What the engine makes of an answer is in `camera.rs` of `vendor/servo-script`.
+fn reply(load: WebResourceLoad, reply: camera::Reply) {
+    let (code, body) = match reply {
+        camera::Reply::Picture(picture) => (StatusCode::OK, picture.into_bytes()),
+        camera::Reply::Refused => (StatusCode::FORBIDDEN, Vec::new()),
+        camera::Reply::Ended => (StatusCode::GONE, Vec::new()),
+        camera::Reply::Failed(Fault::Missing) => (StatusCode::NOT_FOUND, Vec::new()),
+        camera::Reply::Failed(_) => (StatusCode::SERVICE_UNAVAILABLE, Vec::new()),
+    };
+    let url = load.request().url.as_url().clone();
+    let mut load = load.intercept(WebResourceResponse::new(url).status_code(code));
+    if !body.is_empty() {
+        load.send_body_data(body);
+    }
+    load.finish();
+}
+
+fn has_ended(status: LoadStatus) -> bool {
+    matches!(status, LoadStatus::Complete | LoadStatus::Stopped)
 }
 
 /// Whether a request opens a WebSocket.
@@ -989,6 +1034,9 @@ impl Rules {
 /// Requests that belong to no tab, such as those of shared workers.
 impl ServoDelegate for Rules {
     fn load_web_resource(&self, load: WebResourceLoad) {
+        if load.request().url.host_str() == Some(camera::HOST) {
+            return no_such_place(load);
+        }
         self.diagnose(|d| d.request(None, load.request()));
         if let Some(load) = self.permitted(load)
             && let Some(load) = self.wanted_part(None, load)
@@ -1190,6 +1238,145 @@ impl Rules {
     }
 }
 
+/// The camera (D-092).
+impl Rules {
+    /// Changes who sees something, and tells the window if the camera went on or off.
+    fn with_camera<T>(
+        &self,
+        change: impl FnOnce(&mut camera::Gate<WebViewId, WebResourceLoad>) -> T,
+    ) -> T {
+        let mut gate = self.camera.borrow_mut();
+        let before = gate.on();
+        let result = change(&mut gate);
+        if gate.on() != before {
+            self.push(Event::Changed);
+        }
+        result
+    }
+
+    /// Takes out the questions for the camera. None of them ever goes to the network, also not one
+    /// that a page made up.
+    fn camera_asked(&self, webview: &WebView, load: WebResourceLoad) -> Option<WebResourceLoad> {
+        let request = load.request();
+        let url = request.url.as_url().clone();
+        if url.host_str() != Some(camera::HOST) {
+            return Some(load);
+        }
+        let mark = request.headers.get(camera::MARK);
+        let Some(number) = mark.and_then(|m| m.to_str().ok()).map(str::to_owned) else {
+            no_such_place(load);
+            return None;
+        };
+        let id = webview.id();
+        let page = webview.url();
+        let asks = request.referrer_url.as_ref().map(|u| u.as_url().origin());
+        if page.as_ref().map(Url::origin) != asks {
+            // The question of a page can arrive before the message that the page is there.
+            let watches = self.watches.borrow();
+            let next = watches.get(&id).and_then(|w| w.next.as_ref());
+            let comes = next.is_some_and(|next| Some(next.origin()) == asks);
+            let mut early = self.early.borrow_mut();
+            let count = early.iter().filter(|(view, _)| view == webview).count();
+            if (comes || !has_ended(webview.load_status())) && count < camera::MOST {
+                early.push((webview.clone(), load));
+            } else {
+                // A page inside another one would ask in the name of a site that the user does not
+                // see.
+                reply(load, camera::Reply::Refused);
+            }
+            return None;
+        }
+        let is_private =
+            |page: &Url| page.scheme() == "https" || downloads::may_connect(page, true);
+        let site = page.as_ref().filter(|p| is_private(p)).and_then(site_of);
+        let (Some(page), Some(site)) = (page, site) else {
+            reply(load, camera::Reply::Refused);
+            return None;
+        };
+        if url.path() == "/stop" {
+            give(
+                self.with_camera(|gate| gate.end(id, false)),
+                camera::Reply::Ended,
+            );
+            reply(load, camera::Reply::Ended);
+            return None;
+        }
+        let (asked, always) = {
+            let settings = &self.profile.borrow().settings;
+            let always = settings.camera_allowed.contains(&site);
+            (
+                settings.camera_asks,
+                always && self.preset.keeps_yes_for_camera(),
+            )
+        };
+        if !self.preset.may_ask_for_camera() || !(asked || always) {
+            reply(load, camera::Reply::Refused);
+            return None;
+        }
+        let mut numbers = url.query().unwrap_or("").split(',').map(|n| n.parse().ok());
+        let wish = (numbers.next().flatten(), numbers.next().flatten());
+        let wish = camera::sensible(wish);
+        let origin = page.origin().ascii_serialization();
+        let page = camera::Page { origin, number };
+        let (refused, question) = self.with_camera(|gate| gate.ask(id, page, load, wish, always));
+        give(refused, camera::Reply::Refused);
+        if question {
+            self.push(Event::Camera(webview.clone(), site));
+        }
+        None
+    }
+
+    /// Looks again at the questions that came too early.
+    fn camera_arrived(&self, webview: &WebView) {
+        let all = self.early.take();
+        let (mine, others) = all.into_iter().partition(|(view, _)| view == webview);
+        self.early.replace(others);
+        let mine: Vec<(WebView, WebResourceLoad)> = mine;
+        for (view, load) in mine {
+            self.camera_asked(&view, load);
+        }
+    }
+
+    /// The tab shows this page now. Ends what belongs to one of another site.
+    fn camera_shows(&self, id: WebViewId, page: &Url) {
+        let origin = page.origin().ascii_serialization();
+        give(
+            self.with_camera(|gate| gate.shows(id, &origin)),
+            camera::Reply::Ended,
+        );
+    }
+
+    /// The page in this tab is gone, and with it what the user allowed it.
+    fn left_by_camera(&self, id: WebViewId) {
+        give(
+            self.with_camera(|gate| gate.leave(id)),
+            camera::Reply::Ended,
+        );
+    }
+
+    fn camera_saw(&self, news: camera::News) {
+        let answers = self.with_camera(|gate| gate.hear(news));
+        for (load, answer) in answers {
+            let fault = match &answer {
+                camera::Reply::Failed(Fault::Missing) => {
+                    Some("Aegis found no camera on this computer.".to_owned())
+                }
+                camera::Reply::Failed(Fault::Forbidden) => Some(
+                    "Windows does not let programs use the camera. You can change that in Windows settings, Privacy and security, Camera.".to_owned(),
+                ),
+                camera::Reply::Failed(Fault::Broken(why)) => {
+                    Some(format!("The camera could not be used: {why}"))
+                }
+                _ => None,
+            };
+            if let Some(text) = fault {
+                self.push(Event::Notice(text));
+            }
+            reply(load, answer);
+        }
+    }
+}
+
 impl WebViewDelegate for Rules {
     /// The page's own size instead of the screen's, which would tell computers apart. Without an
     /// answer the engine says 0, and sites then take the window for a closed one.
@@ -1212,6 +1399,8 @@ impl WebViewDelegate for Rules {
     }
 
     fn notify_url_changed(&self, webview: WebView, url: Url) {
+        self.camera_shows(webview.id(), &url);
+        self.camera_arrived(&webview);
         self.record_visit(&url);
         if self.keeps_history() {
             self.profile.borrow_mut().history.add(&url, now());
@@ -1252,6 +1441,11 @@ impl WebViewDelegate for Rules {
         self.progressed(&webview);
         if status == LoadStatus::Started {
             not_magnified(&webview);
+            let ended = self.with_camera(|gate| gate.begins(webview.id()));
+            give(ended, camera::Reply::Ended);
+        }
+        if has_ended(status) {
+            self.camera_arrived(&webview);
         }
         if status == LoadStatus::HeadParsed {
             let mut hiding = self.hiding.borrow_mut();
@@ -1301,6 +1495,7 @@ impl WebViewDelegate for Rules {
     fn notify_crashed(&self, webview: WebView, reason: String, _: Option<String>) {
         let id = webview.id();
         self.crashed.borrow_mut().insert(id, webview.url());
+        self.left_by_camera(id);
         let text = format!("The page stopped working: {reason}");
         self.diagnose(|d| d.message(id, ConsoleLogLevel::Error, &text, false));
         self.push(Event::Changed);
@@ -1329,6 +1524,9 @@ impl WebViewDelegate for Rules {
     }
 
     fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
+        let Some(load) = self.camera_asked(&webview, load) else {
+            return;
+        };
         self.diagnose(|d| d.request(Some(webview.id()), load.request()));
         let Some(load) = self.permitted(load) else {
             return;
@@ -1501,6 +1699,17 @@ impl Engine {
                 )));
             }
         }
+        let sees = {
+            let told = (Mutex::new(config.waker.clone_box()), sender.clone());
+            Arc::new(move |news| {
+                let (waker, sender) = &told;
+                if sender.send(Finished::Camera(news)).is_ok()
+                    && let Ok(waker) = waker.lock()
+                {
+                    waker.wake();
+                }
+            })
+        };
         let id = config.cell.id();
         let stand_ins = Rc::new(UserContentManager::new(&servo));
         stand_ins.add_script(Rc::new(UserScript::new(STAND_INS.into(), None)));
@@ -1514,6 +1723,8 @@ impl Engine {
             waker: config.waker.clone_box(),
             held: RefCell::default(),
             near_asked: RefCell::default(),
+            early: RefCell::default(),
+            camera: RefCell::new(camera::Gate::new(config.cameras, sees)),
             cell: config.cell,
             preset,
             profile: RefCell::new(config.profile),
@@ -1650,6 +1861,56 @@ impl Engine {
         self.rules.crashed.borrow_mut().remove(&webview.id());
         self.rules.watches.borrow_mut().remove(&webview.id());
         self.rules.used.borrow_mut().remove(&webview.id());
+        self.rules.left_by_camera(webview.id());
+        self.rules
+            .early
+            .borrow_mut()
+            .retain(|(view, _)| view != webview);
+    }
+
+    /// The user's answer to [`Event::Camera`]. It counts for the page that is open now, or with
+    /// `always` for its site. Too late if another page has come since.
+    pub fn answer_camera(&self, webview: &WebView, site: &str, yes: bool) {
+        let now = webview.url().and_then(|url| site_of(&url));
+        if now.as_deref() != Some(site) || !self.waits_for_camera(webview) {
+            return;
+        }
+        let event = if yes {
+            "camera-allowed"
+        } else {
+            "camera-refused"
+        };
+        // Without a trace of it, nobody gets to see anything.
+        let yes = self.rules.record(event, site, "") && yes;
+        let refused = self
+            .rules
+            .with_camera(|gate| gate.answer(webview.id(), yes));
+        give(refused, camera::Reply::Refused);
+    }
+
+    /// Whether the page in this tab waits for that answer.
+    pub fn waits_for_camera(&self, webview: &WebView) -> bool {
+        self.rules.camera.borrow().waits_for_user(webview.id())
+    }
+
+    /// Which tab the user sees, together with the sign that the camera is on. No other tab sees
+    /// anything.
+    pub fn camera_is_seen_by(&self, tab: Option<WebViewId>) {
+        self.rules.with_camera(|gate| gate.show(tab));
+    }
+
+    /// The tab whose page sees through the camera now.
+    pub fn camera_is_on(&self) -> Option<WebViewId> {
+        self.rules.camera.borrow().on()
+    }
+
+    /// The user turns it off. The page cannot turn it on again until it is loaded anew.
+    pub fn stop_camera(&self, webview: &WebView) {
+        let site = webview.url().and_then(|url| site_of(&url));
+        self.rules
+            .record("camera-stopped", &site.unwrap_or_default(), "");
+        let ended = self.rules.with_camera(|gate| gate.end(webview.id(), true));
+        give(ended, camera::Reply::Ended);
     }
 
     /// Whether the page in this tab has ended because of a mistake in the engine.
@@ -1666,7 +1927,8 @@ impl Engine {
     pub fn next_work(&self) -> Option<Instant> {
         let hiding = self.rules.hiding.borrow();
         let due = |h: &Hiding| (h.round < ASK_AGAIN.len() || h.moves).then_some(h.next);
-        hiding.iter().filter_map(due).min()
+        let rests = self.rules.camera.borrow().rests_at();
+        hiding.iter().filter_map(due).chain(rests).min()
     }
 
     /// Whether nothing was ever opened in this tab.
@@ -1676,10 +1938,7 @@ impl Engine {
 
     pub fn is_loading(&self, webview: &WebView) -> bool {
         let watches = self.rules.watches.borrow();
-        !matches!(
-            webview.load_status(),
-            LoadStatus::Complete | LoadStatus::Stopped
-        ) && !watches.get(&webview.id()).is_some_and(|w| w.halted)
+        !has_ended(webview.load_status()) && !watches.get(&webview.id()).is_some_and(|w| w.halted)
     }
 
     /// Warning signs of an address, before anything is requested.
@@ -1781,6 +2040,7 @@ impl Engine {
             });
         }
         self.rules.hide_places();
+        self.rules.with_camera(|gate| gate.rest(Instant::now()));
         for finished in self.receiver.try_iter() {
             let event = match finished {
                 Finished::Download(id, result) => {
@@ -1809,6 +2069,10 @@ impl Engine {
                     Event::Notice("The block lists are the newest.".into())
                 }
                 Finished::Lists(false, Ok(false)) => continue,
+                Finished::Camera(news) => {
+                    self.rules.camera_saw(news);
+                    continue;
+                }
                 Finished::Lists(_, Err(e)) => {
                     Event::Notice(format!("The block lists are the same as before. {e}"))
                 }

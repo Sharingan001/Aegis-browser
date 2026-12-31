@@ -129,5 +129,7 @@ version was removed (D-029).
 | Scrolling and two fingers with a real touchpad (D-089) | Tested with messages as Windows sends them, and in the engine. Whether Windows sends exactly these for every touchpad is not known | 7 |
 | The new window with Windows 10, which lacks its font, and on graphics cards other than the one of this computer | Without the font it shows Segoe UI. Pictures of sites are left out if the card cannot make them (D-086). Seen only here | 7 |
 | Whether the new mark is too close to a registered one | Registers were not searched (D-083) | 7 |
+| A real camera: whether it opens, its colors, and how fast it is (D-092) | The part that reads from Windows is tested with a film in its place. Finding and turning on a real one is not, because its owner has to agree | 7 |
+| Sites that scan QR codes or take photos, such as banks and WhatsApp Web | Only pages of our own were tried (D-092) | 7 |
 | Whether Gmail still asks to sign in on every visit | Only its user can see that (D-079) | 7 |
 | A real film with Dolby Digital sound, and Dolby Atmos for Headphones in Windows | The tests make their own sound (D-078) | 7 |

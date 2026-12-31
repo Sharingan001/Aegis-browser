@@ -42,7 +42,8 @@ removed in phase 3 (decision D-026) and from the Git history in phase 4 (D-029).
 | Unencrypted pages and downloads | Allowed | Refused, except on this computer | Refused, except on this computer |
 | Continuing past a certificate error | Refused | Refused | Refused |
 | Link Cleaner, Site X-ray, Session Sweeper | On | On | Off |
-| Features that need a site permission (location, camera, notifications) | Off | Off | Off |
+| Location, microphone, notifications | Off | Off | Off |
+| Camera (D-092) | Asks; can remember a yes | Asks each time, "no" is the first answer | Off |
 | Words typed in the address bar | Go to your search engine, DuckDuckGo at first | The same | Refused |
 | Own cookies and storage | Yes | Yes | Yes |
 

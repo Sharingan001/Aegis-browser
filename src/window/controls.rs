@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use egui::accesskit::{Action as Can, Node, NodeId, Role, Toggled};
 use egui::{Event, PointerButton, Pos2, RawInput, Rect, vec2};
@@ -79,6 +80,7 @@ impl Stage<'_> {
             settings,
             applied: &self.applied,
             has_signs: true,
+            camera: self.active == 0,
             raised: false,
             loading: false,
             crashed: self.crashed,
@@ -471,6 +473,14 @@ fn panels<'a>(engine: &'a Engine, webview: &'a WebView) -> Vec<(&'static str, Pa
                 origin: "https://example.com".into(),
                 text: "powershell".into(),
                 sign: sign(),
+            }),
+        ),
+        (
+            "camera",
+            Box::new(move || Panel::Camera {
+                site: "example.com".into(),
+                view: webview.clone(),
+                since: Instant::now().checked_sub(Duration::from_secs(9)),
             }),
         ),
         (

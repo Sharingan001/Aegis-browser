@@ -1192,8 +1192,22 @@ impl View<'_> {
     /// What pages may do here. The engine offers none of the first group to any page.
     fn permissions(&mut self, rows: &mut Rows, new: &mut Settings) {
         rows.group("On every site");
+        if self.preset.may_ask_for_camera() {
+            rows.switch(
+                "Sites may ask for the camera",
+                "Aegis asks you first. A page sees something only while its tab is in front, and the toolbar shows it. When off, every page is refused.",
+                &mut new.camera_asks,
+                Settings::default().camera_asks,
+            );
+        } else {
+            rows.fact(
+                "Camera",
+                "Not in Banking and Research. A picture tells who you are.",
+                "Refused",
+            );
+        }
         rows.fact(
-            "Camera, microphone and screen",
+            "Microphone and screen",
             "Not supported in this version. No page can use them.",
             "Refused",
         );
@@ -1227,6 +1241,14 @@ impl View<'_> {
             "Sites embedded in another site get no cookies or storage. If a sign-in or payment field does not work, add the site here and reload. Separate sites with spaces.",
             &mut new.cross_site_cookies,
         );
+        if self.preset.keeps_yes_for_camera() {
+            self.site_list(
+                rows,
+                "Sites that may use the camera without asking",
+                "The toolbar still shows when it is on. Separate sites with spaces.",
+                &mut new.camera_allowed,
+            );
+        }
         if !self.preset.uses_tor() {
             self.site_list(
                 rows,

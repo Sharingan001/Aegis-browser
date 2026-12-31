@@ -423,6 +423,7 @@ pub mod icon {
     pub const MAXIMIZE: char = '\u{e922}';
     pub const RESTORE: char = '\u{e923}';
     pub const GLOBE: char = '\u{e774}';
+    pub const CAMERA: char = '\u{e722}';
     pub const SHIELD: char = '\u{ea18}';
     pub const UP: char = '\u{e70e}';
     pub const DOWN: char = '\u{e70d}';

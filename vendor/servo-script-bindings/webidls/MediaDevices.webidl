@@ -4,23 +4,30 @@
 
 // https://w3c.github.io/mediacapture-main/#dom-mediadevices
 
+// Aegis patch 84: without the preference for calls, which stays off. This one belongs to a part
+// of calls that is never reached, and says here whether pages may ask for the camera.
 [Exposed=Window,
-SecureContext, Pref="dom_webrtc_enabled"]
+SecureContext, Pref="dom_webrtc_transceiver_enabled"]
 interface MediaDevices : EventTarget {
     //                attribute EventHandler ondevicechange;
     Promise<sequence<MediaDeviceInfo>> enumerateDevices();
 };
 
 partial interface Navigator {
-    // [SameObject, SecureContext]
-    [Pref="dom_webrtc_enabled"] readonly        attribute MediaDevices mediaDevices;
+    // [SameObject]
+    [SecureContext, Pref="dom_webrtc_transceiver_enabled"] readonly        attribute MediaDevices mediaDevices;
 };
 
 partial interface MediaDevices {
-    // MediaTrackSupportedConstraints getSupportedConstraints();
+    MediaTrackSupportedConstraints getSupportedConstraints();
     Promise<MediaStream> getUserMedia(optional MediaStreamConstraints constraints = {});
 };
 
+
+dictionary MediaTrackSupportedConstraints {
+        boolean width = true;
+        boolean height = true;
+};
 
 dictionary MediaStreamConstraints {
         (boolean or MediaTrackConstraints) video = false;

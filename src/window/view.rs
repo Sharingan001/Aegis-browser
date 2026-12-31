@@ -36,6 +36,8 @@ pub(super) struct View<'a> {
     pub applied: &'a Settings,
     pub has_signs: bool,
     pub raised: bool,
+    /// The page in front sees through the camera now.
+    pub camera: bool,
     pub loading: bool,
     /// The page in front has ended because of a mistake in the engine.
     pub crashed: bool,

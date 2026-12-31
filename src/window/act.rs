@@ -188,6 +188,21 @@ impl Browser {
             Do::Ask(panel) => self.ask(*panel),
             Do::Accept => self.answer(true),
             Do::Dismiss => self.answer(false),
+            Do::AllowCamera(always) => {
+                if let Some(Panel::Camera { site, .. }) = &self.panel
+                    && always
+                {
+                    let site = site.clone();
+                    self.change_settings(|s| s.camera_allowed.push(site));
+                }
+                self.answer(true);
+            }
+            Do::StopCamera => {
+                if let Some(tab) = self.tab() {
+                    self.engine().stop_camera(&tab.view);
+                }
+                self.tell("The camera is off. This page can ask again after you reload it.");
+            }
             Do::ClearNotice => self.notice = None,
             Do::NoticeButton => {
                 if let Some((_, does)) = self.notice.take().and_then(|n| n.does) {
@@ -957,6 +972,9 @@ impl Browser {
             Some(Panel::Near { site, view, .. }) if accept => {
                 self.change_settings(|s| s.near_allowed.push(site));
                 view.reload();
+            }
+            Some(Panel::Camera { site, view, .. }) => {
+                self.engine().answer_camera(&view, &site, accept);
             }
             Some(Panel::Select { select }) => select.submit(),
             Some(Panel::Color {

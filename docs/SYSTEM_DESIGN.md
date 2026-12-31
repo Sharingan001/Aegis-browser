@@ -161,7 +161,8 @@ one of three kinds:
 | Pictures a second of the screen | Real, so that pages move smoothly (D-067) | Always 60 |
 | Time zone | Real, because calendars and shops need it | UTC |
 | Language | Real | English (US) |
-| Graphics card, sound hardware, battery, sensors, cameras | No such feature | No such feature |
+| Graphics card, sound hardware, battery, sensors | No such feature | No such feature |
+| Cameras | One without a name, whether there is one or not, until the user says yes (D-092) | No such feature |
 | Browser and system | Real: Servo is rare | Real |
 
 **What stays visible:** that it is Aegis, the size and zoom of the page, and small differences in how text is measured. Aegis has few users,

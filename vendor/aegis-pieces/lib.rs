@@ -7,6 +7,7 @@
 //! single pictures and sound out. Both run in the sandbox of the page. The pieces come from the
 //! web: every size and place is checked, and what does not fit is refused.
 
+pub mod live;
 mod mp4;
 mod webm;
 

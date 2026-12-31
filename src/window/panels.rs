@@ -1,6 +1,8 @@
 //! The panels above the page: Aegis's questions, warnings and lists. They hang from the toolbar,
 //! so that nobody can take them for a part of the page (`View::panel_window`).
 
+use std::time::{Duration, Instant};
+
 use egui::{Align, Key as EguiKey, Layout, RichText, Sense, TextEdit, Ui, vec2};
 use servo::{
     AuthenticationRequest, PermissionRequest, SelectElementOptionOrOptgroup, SimpleDialog,
@@ -109,6 +111,7 @@ impl View<'_> {
             Panel::Dialog { origin, dialog } => self.dialog_panel(ui, origin, dialog),
             Panel::Permission { origin, request } => self.permission_panel(ui, origin, request),
             Panel::Near { site, host, .. } => self.near_panel(ui, site, host),
+            Panel::Camera { site, since, .. } => self.camera_panel(ui, site, since),
             Panel::Select { .. } => {} // see `select_list`
         }
         *self.panel = Some(panel);
@@ -269,6 +272,14 @@ impl View<'_> {
                 if switch(ui, &mut true, "Reach your network", about) {
                     let without = |s: &mut Settings| s.near_allowed.retain(|s| *s != site);
                     actions.push(change(&self.settings, &without));
+                }
+            }
+            if self.settings.camera_allowed.contains(&site) {
+                let about = "You let this site use the camera without asking you.";
+                if switch(ui, &mut true, "Use the camera", about) {
+                    let without = |s: &mut Settings| s.camera_allowed.retain(|s| *s != site);
+                    actions.push(change(&self.settings, &without));
+                    actions.push(Do::StopCamera);
                 }
             }
         }
@@ -854,6 +865,37 @@ impl View<'_> {
         };
         let accept = (cancel == "Cancel").then_some(("OK", Do::Accept));
         buttons(ui, actions, accept, cancel);
+    }
+
+    fn camera_panel(&mut self, ui: &mut Ui, site: &str, since: &mut Option<Instant>) {
+        /// A page could have the user click where "allow" will be a moment later.
+        const TIME_TO_READ: Duration = Duration::from_millis(700);
+        let since = since.get_or_insert_with(Instant::now);
+        let left = TIME_TO_READ.saturating_sub(since.elapsed());
+        let can = left.is_zero();
+        if !can {
+            ui.ctx().request_repaint_after(left);
+        }
+        let actions = &mut *self.actions;
+        ui.heading(format!("{site} wants to use your camera"));
+        ui.label("The camera is off. If you allow it, the site can see and keep what the camera sees, until you leave the page or press \"Camera is on\" in the toolbar.");
+        ui.label("Aegis never records sound.");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            // Whoever answers without reading should not have let somebody look.
+            if primary(ui, "Do not allow").clicked() {
+                actions.push(Do::Dismiss);
+            }
+            if button_if(ui, can, "Allow this time").clicked() {
+                actions.push(Do::AllowCamera(false));
+            }
+            if self.preset.keeps_yes_for_camera()
+                && sites_in(site) == Ok(vec![site.to_owned()])
+                && button_if(ui, can, "Always allow this site").clicked()
+            {
+                actions.push(Do::AllowCamera(true));
+            }
+        });
     }
 
     fn near_panel(&mut self, ui: &mut Ui, site: &str, host: &str) {

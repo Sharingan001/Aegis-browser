@@ -7,5 +7,6 @@
 4. `cookie.rs` and its callers: `SameSite`, and no cookies for sites inside other sites (D-046).
 5. is in `servo-script`.
 6. `request_interceptor.rs`: the browser can answer a page's request with a redirect (D-046).
+7. (patch 84) `request_interceptor.rs`: a large answer of the browser is not copied byte by byte (D-092).
 
 Tests and their dependencies were removed. Compare it again at every Servo update.

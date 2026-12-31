@@ -413,6 +413,13 @@ enum Panel {
         host: String,
         view: WebView,
     },
+    /// A page wants to see through the camera, which is off until the user answers.
+    Camera {
+        site: String,
+        view: WebView,
+        /// When the user first saw it.
+        since: Option<Instant>,
+    },
     SignIn {
         request: AuthenticationRequest,
         user: String,
@@ -462,6 +469,9 @@ impl Panel {
 
 /// What the user did in the interface, carried out after it is drawn.
 enum Do {
+    /// Lets the page that asks see something, now or always.
+    AllowCamera(bool),
+    StopCamera,
     Run(Action),
     /// Goes to what was typed, in the tab in front.
     Go(String),
@@ -735,6 +745,7 @@ impl App {
             host_file: None,
             certificates: None,
             counts_as_internet: None,
+            cameras: Arc::new(crate::camera::Windows),
         })?;
         let (settings, last) =
             engine.with_profile(|p| (p.settings.clone(), mem::take(&mut p.last_tabs)));
@@ -1263,6 +1274,13 @@ impl Browser {
         self.page_has_keys = !self.is_warned() && self.tab().is_some_and(|t| t.page().is_none());
         self.fit_page();
         self.update_title();
+        self.look_after_camera();
+        let asks = self.tab().map(|t| t.view.clone());
+        if let Some(view) = asks.filter(|view| self.engine().waits_for_camera(view))
+            && let Some(site) = view.url().and_then(|url| site_of(&url))
+        {
+            self.ask_for_camera(view, site);
+        }
         self.window.request_redraw();
     }
 
@@ -1421,6 +1439,7 @@ impl Browser {
                     });
                 }
                 Event::Near(view, site, host) => self.ask(Panel::Near { site, host, view }),
+                Event::Camera(view, site) => self.ask_for_camera(view, site),
                 Event::SignIn(_, request) => {
                     let signs = self.engine().check(request.url());
                     self.page_has_keys = false;
@@ -1677,6 +1696,33 @@ impl Browser {
         }
     }
 
+    /// Asks the user, if the page is the one on screen. Nobody can answer for a page that they do
+    /// not see, so the others wait until their tab is opened.
+    fn ask_for_camera(&mut self, view: WebView, site: String) {
+        let there = |p: &Panel| matches!(p, Panel::Camera { view: other, .. } if *other == view);
+        let known = self.panel.as_ref().is_some_and(there) || self.waiting.iter().any(there);
+        if !known && self.tab().is_some_and(|t| t.view == view) {
+            let since = None;
+            self.ask(Panel::Camera { site, view, since });
+        }
+    }
+
+    /// The page in front sees something only together with the sign in the toolbar that the camera
+    /// is on. A minimized window has none, and neither has a page that fills the screen.
+    fn look_after_camera(&mut self) {
+        let seen = !self.minimized && self.full.is_none();
+        let front = self.tab().filter(|_| seen).map(|t| t.view.id());
+        self.engine().camera_is_seen_by(front);
+        // The page that asked may be gone, or the user went to another tab. Coming back asks again.
+        let stays = |view| self.tab().map(|t| &t.view) == Some(view);
+        if let Some(Panel::Camera { view, .. }) = &self.panel
+            && !(stays(view) && self.engine().waits_for_camera(view))
+        {
+            self.panel = None;
+            self.next_question();
+        }
+    }
+
     fn update_title(&mut self) {
         let Some(tab) = self.tab() else { return };
         let label = self.engine().cell().label();
@@ -1756,6 +1802,7 @@ impl Browser {
         // Nobody can see what they type into a page behind one of Aegis's own.
         self.page_has_keys &= own.is_none();
         self.pages.start.editing &= own == Some(Page::Start);
+        self.look_after_camera();
         self.glide();
         if !self.editing {
             self.address = self.shown_address();
@@ -1823,6 +1870,8 @@ impl Browser {
             crashed: self
                 .tab()
                 .is_some_and(|t| self.engine().has_crashed(&t.view)),
+            camera: self.tab().map(|t| t.view.id()) == self.engine().camera_is_on()
+                && self.engine().camera_is_on().is_some(),
             raised: site.is_some_and(|s| self.engine().with_profile(|p| p.ledger.is_raised(&s))),
             preset: cell.preset,
             cell,

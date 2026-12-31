@@ -70,6 +70,8 @@ closes, except files you download.
   address bar shows how many. You can allow them on a site that needs them.
 - **Pages learn little about your computer:** the same number of processors, screen and fonts for everybody, and canvas
   pictures that differ for each site. Research (Tor) also hides your time zone and language.
+- **The camera is off** until you allow it for a page, for photos and QR codes. It works only while you see that page,
+  and the toolbar shows it and turns it off. Banking and Research (Tor) have none. There is no microphone, and no video calls yet.
 - **Link Guard** looks for signs of phishing before a page is requested, on your computer only,
   and says exactly what it found. It asks before the first password on each site, and holds back
   commands that pages put on your clipboard.
