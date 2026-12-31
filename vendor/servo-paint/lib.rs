@@ -22,6 +22,7 @@ pub use crate::scroll_steps::SCROLLED_PICTURES;
 #[macro_use]
 mod tracing;
 
+mod page_color;
 mod paint;
 mod painter;
 mod pinch_zoom;

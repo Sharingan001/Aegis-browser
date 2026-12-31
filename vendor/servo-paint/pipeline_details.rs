@@ -14,6 +14,7 @@ use style_traits::CSSPixel;
 use webrender_api::units::{DevicePixel, LayoutRect};
 use webrender_api::{Epoch as WebRenderEpoch, PipelineId as WebRenderPipelineId};
 
+use crate::page_color::PageColors;
 use crate::painter::PaintMetricState;
 use crate::web_content_animation::PipelineAnimations;
 
@@ -76,6 +77,9 @@ pub(crate) struct PipelineDetails {
     /// Note: This does not manage animations and transitions from CSS or for user input
     /// interaction.
     pub animations: PipelineAnimations,
+
+    /// Aegis patch 83.
+    pub colors: PageColors,
 }
 
 impl PipelineDetails {
@@ -107,6 +111,7 @@ impl PipelineDetails {
             exited: PipelineExitSource::empty(),
             display_list_epoch: None,
             animations: Default::default(),
+            colors: Default::default(),
         }
     }
 

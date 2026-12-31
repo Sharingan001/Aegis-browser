@@ -59,6 +59,7 @@ use webrender_api::{
 use wr_malloc_size_of::MallocSizeOfOps;
 
 use crate::Paint;
+use crate::page_color::page_color;
 use crate::paint::{RepaintReason, WebRenderDebugOption};
 use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
 use crate::render_notifier::RenderNotifier;
@@ -332,7 +333,7 @@ impl Painter {
             property_binding_key_counter: Default::default(),
         };
         painter.assert_gl_framebuffer_complete();
-        painter.clear_background();
+        painter.clear_background(clear_color);
         painter
     }
 
@@ -464,10 +465,14 @@ impl Painter {
                 if let Some(renderer) = self.webrender_renderer.as_mut() {
                     renderer.update();
                 }
+                let color = self.background();
+                if let Some(renderer) = self.webrender_renderer.as_mut() {
+                    renderer.set_clear_color(color);
+                }
 
                 // Paint the scene.
                 // TODO(gw): Take notice of any errors the renderer returns!
-                self.clear_background();
+                self.clear_background(color);
                 if let Some(renderer) = self.webrender_renderer.as_mut() {
                     let size = self.rendering_context.size2d().to_i32();
                     renderer.render(size, 0 /* buffer_age */).ok();
@@ -487,19 +492,34 @@ impl Painter {
         self.send_pending_paint_metrics_messages_after_composite();
     }
 
-    fn clear_background(&self) {
+    /// Aegis patch 83: what shows where the page has not painted yet.
+    fn background(&mut self) -> ColorF {
+        let mut visible = self.webview_renderers.values_mut().filter(|w| !w.hidden());
+        let page = match (visible.next(), visible.next()) {
+            (Some(webview), None) => webview.root_pipeline_id.and_then(|pipeline_id| {
+                let epoch = self
+                    .webrender_renderer
+                    .as_ref()?
+                    .current_epoch(self.webrender_document, pipeline_id.into())?;
+                webview.pipelines.get_mut(&pipeline_id)?.colors.at(epoch)
+            }),
+            _ => None,
+        };
+        page.unwrap_or_else(|| {
+            let color = servo_config::pref!(shell_background_color_rgba);
+            let [r, g, b, a] = color.map(|part| part as f32);
+            ColorF::new(r, g, b, a)
+        })
+    }
+
+    fn clear_background(&self, color: ColorF) {
         self.assert_gl_framebuffer_complete();
 
         // Always clear the entire RenderingContext, regardless of how many WebViews there are
         // or where they are positioned. This is so WebView actually clears even before the
         // first WebView is ready.
-        let color = servo_config::pref!(shell_background_color_rgba);
-        self.webrender_gl.clear_color(
-            color[0] as f32,
-            color[1] as f32,
-            color[2] as f32,
-            color[3] as f32,
-        );
+        self.webrender_gl
+            .clear_color(color.r, color.g, color.b, color.a);
         self.webrender_gl.clear(gleam::gl::COLOR_BUFFER_BIT);
     }
 
@@ -1105,6 +1125,14 @@ impl Painter {
         details.viewport_scale = Some(display_list_info.viewport_details.hidpi_scale_factor);
 
         let epoch = display_list_info.epoch.into();
+        // Aegis patch 83.
+        let viewport: LayoutSize = display_list_info.viewport_details.size.cast_unit();
+        let whole = LayoutRect::from_size(viewport.max(display_list_info.content_size));
+        let frame = details
+            .scroll_tree
+            .webrender_id(display_list_info.root_scroll_node_id);
+        let color = page_color(&built_display_list, whole, frame);
+        details.colors.add(epoch, color);
         let first_reflow = display_list_info.first_reflow;
         if details.first_paint_metric == PaintMetricState::Waiting &&
             display_list_info
