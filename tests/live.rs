@@ -1125,8 +1125,16 @@ fn run_pages(token: String) {
     servo::run_content_process(token);
 }
 
-/// Whether Windows runs this process with little power.
-fn saves_power(process: u32) -> bool {
+#[derive(Debug, PartialEq)]
+enum Power {
+    Full,
+    Less,
+    /// It is being changed, one part after the other.
+    Between,
+}
+
+/// How Windows runs this process.
+fn power_of(process: u32) -> Power {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::*;
     let mut state = PROCESS_POWER_THROTTLING_STATE {
@@ -1134,7 +1142,7 @@ fn saves_power(process: u32) -> bool {
         ..Default::default()
     };
     // SAFETY: plain questions about a process of this test.
-    unsafe {
+    let (known, class) = unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
         let size = size_of_val(&state) as u32;
         let known = GetProcessInformation(
@@ -1145,10 +1153,19 @@ fn saves_power(process: u32) -> bool {
         );
         let class = GetPriorityClass(process);
         CloseHandle(process);
-        assert!(known != 0 && class != 0);
-        // The process changes one after the other, in this order.
-        let slow = state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0;
-        slow || class == IDLE_PRIORITY_CLASS
+        (known != 0, class)
+    };
+    assert!(class != 0, "process {process} has ended");
+    let is_last = class == IDLE_PRIORITY_CLASS;
+    // Windows Server 2022, which GitHub has, does not answer this one.
+    let is_slow = match known {
+        true => state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0,
+        false => is_last,
+    };
+    match (is_slow, is_last) {
+        (false, false) => Power::Full,
+        (true, true) => Power::Less,
+        _ => Power::Between,
     }
 }
 
@@ -5989,14 +6006,14 @@ fn hidden_pages_take_less_power(dir: &Path) {
         let begin = Instant::now();
         while begin.elapsed() < Duration::from_millis(150) {
             b.turn();
-            assert!(!saves_power(page));
+            assert_eq!(power_of(page), Power::Full);
         }
     }
     b.wait_title("start");
     b.tab.hide();
-    b.wait("less power", |_| saves_power(page));
+    b.wait("less power", |_| power_of(page) == Power::Less);
     b.tab.show();
-    b.wait("full power", |_| !saves_power(page));
+    b.wait("full power", |_| power_of(page) == Power::Full);
     // The user hears it in another tab.
     b.click(5.0, 5.0);
     b.js("a.volume = 0.02; a.play(); 0");
@@ -6007,10 +6024,10 @@ fn hidden_pages_take_less_power(dir: &Path) {
     let hidden = Instant::now();
     while hidden.elapsed() < Duration::from_secs(4) {
         b.turn();
-        assert!(!saves_power(page));
+        assert_eq!(power_of(page), Power::Full);
     }
     b.js("a.pause(); 0");
-    b.wait("less power", |_| saves_power(page));
+    b.wait("less power", |_| power_of(page) == Power::Less);
 }
 
 /// A film with sound plays, jumps and ends, but makes no sound before the user has clicked (D-052).
