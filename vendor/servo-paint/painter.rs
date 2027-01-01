@@ -41,7 +41,7 @@ use servo_geometry::DeviceIndependentPixel;
 use smallvec::SmallVec;
 use style_traits::CSSPixel;
 use webrender::{
-    MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, SceneBuilderHooks,
+    ClearCache, DebugCommand, MemoryReport, ONE_TIME_USAGE_HINT, RenderApi, RenderBackendHooks, SceneBuilderHooks,
     ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
@@ -67,6 +67,7 @@ use crate::screenshot::ScreenshotTaker;
 use crate::scroll_steps::ScrollSteps;
 use crate::shader_store::ShaderStore;
 use crate::shared_pictures::{Handlers, SharedPictures, has_place};
+use crate::spare_surfaces::SpareSurfaces;
 use crate::web_content_animation::WebContentAnimator;
 #[cfg(feature = "webgl")]
 use crate::webrender_external_images::WebGLExternalImages;
@@ -150,6 +151,9 @@ pub(crate) struct Painter {
     /// Aegis patch 86: in so many pictures something may lie elsewhere than before. The next one can
     /// still be from before the change.
     moved: Cell<u8>,
+
+    /// Aegis patch 95.
+    spare_surfaces: SpareSurfaces,
 }
 
 impl Drop for Painter {
@@ -340,6 +344,10 @@ impl Painter {
             property_binding_key_counter: Default::default(),
             opacities_changed: Default::default(),
             moved: Cell::new(2),
+            spare_surfaces: SpareSurfaces::new(
+                paint.event_loop_waker.clone_box(),
+                (*timer_refresh_driver).clone(),
+            ),
         };
         painter.assert_gl_framebuffer_complete();
         painter.clear_background(clear_color);
@@ -374,6 +382,17 @@ impl Painter {
             dynamic_properties_updated,
             scroll_offset_updates,
         );
+
+        // Aegis patch 95.
+        if self.spare_surfaces.are_due() {
+            let surfaces = ClearCache::RENDER_TARGETS;
+            self.webrender_api
+                .send_debug_cmd(DebugCommand::ClearCaches(surfaces));
+            let mut transaction = Transaction::new();
+            self.generate_frame(&mut transaction, RenderReasons::TESTING);
+            self.send_transaction(transaction);
+            self.spare_surfaces.are_given_up();
+        }
     }
 
     #[track_caller]
@@ -677,6 +696,7 @@ impl Painter {
     pub(crate) fn generate_frame(&self, transaction: &mut Transaction, reason: RenderReasons) {
         transaction.generate_frame(0, true /* present */, false /* tracked */, reason);
         self.pending_frames.set(self.pending_frames.get() + 1);
+        self.spare_surfaces.picture_is_made();
         // Aegis patch 92: it shows all lists that have come so far.
         let webviews = self.webview_renderers.values();
         for details in webviews.flat_map(|webview| webview.pipelines.values()) {
@@ -1711,7 +1731,9 @@ impl Painter {
             self.refresh_cursor()
         }
 
-        if repaint_needed || self.animation_callbacks_running() {
+        // Aegis patch 95.
+        let needs_picture = self.spare_surfaces.take_needs_picture();
+        if repaint_needed || needs_picture || self.animation_callbacks_running() {
             self.set_needs_repaint(RepaintReason::NewWebRenderFrame);
         }
 

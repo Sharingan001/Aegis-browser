@@ -8,8 +8,9 @@
 //! brightness and thin edges. What floats above the page is glass ([`glass`], `window/glass.rs`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use egui::ecolor::Hsva;
 use egui::epaint::text::VariationCoords;
@@ -531,11 +532,11 @@ fn fonts(name: &str) -> FontDefinitions {
     ] {
         let mut names = ordinary.clone();
         let found = files.iter().find_map(|file| {
-            let data = std::fs::read(folder.as_ref()?.join(file)).ok()?;
+            let data = file_of_font(&folder.as_ref()?.join(file))?;
             Some((*file, data))
         });
         if let Some((file, data)) = found {
-            let mut data = FontData::from_owned(data);
+            let mut data = FontData::from_static(data);
             if file.starts_with("SegoeIcons") || file == "segmdl2.ttf" {
                 // Letters lie a little lower in their line than icons do.
                 data.tweak.y_offset_factor = 0.06;
@@ -552,6 +553,19 @@ fn fonts(name: &str) -> FontDefinitions {
         fonts.families.insert(family, names);
     }
     fonts
+}
+
+/// The letters in this file. They stay in the memory until Aegis ends, each file once: three weights
+/// can come from the same one, and the interface made a copy of what it did not get for good.
+fn file_of_font(path: &std::path::Path) -> Option<&'static [u8]> {
+    static READ: Mutex<BTreeMap<PathBuf, &[u8]>> = Mutex::new(BTreeMap::new());
+    let mut read = READ.lock().unwrap();
+    if let Some(known) = read.get(path) {
+        return Some(known);
+    }
+    let data: &[u8] = std::fs::read(path).ok()?.leak();
+    read.insert(path.to_owned(), data);
+    Some(data)
 }
 
 /// Puts the user's choices in place, also before the first frame. `moving` is false where

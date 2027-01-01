@@ -2,6 +2,7 @@
 //! page that it is drawing anyway, and they stay in its memory: they are never written to a disk,
 //! and closing the window ends them. Windows that keep no history make none ([`allowed`]).
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::TextureId;
@@ -33,20 +34,23 @@ struct Shot {
     id: TextureId,
 }
 
+/// Between the page and a picture, or the small one would be coarse. It is made for each picture, and
+/// whoever has drawn it ends it: it would take 3 MB all the time.
+type Large = Arc<Mutex<Option<(glow::Framebuffer, glow::Texture)>>>;
+
 /// The pictures, the newest last.
 #[derive(Default)]
 pub(super) struct Shots {
     all: Vec<Shot>,
-    /// Between the page and a picture, or the small one would be coarse.
-    large: Option<(glow::Framebuffer, glow::Texture)>,
+    large: Large,
     /// This graphics card or its driver cannot do it.
     failed: bool,
 }
 
 /// What draws one picture while the page is drawn.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Job {
-    large: glow::Framebuffer,
+    large: Large,
     small: glow::Framebuffer,
 }
 
@@ -74,12 +78,28 @@ impl Shots {
             return Err(Some(left));
         }
         let index = known.or_else(|| self.room(painter, host)).ok_or(None)?;
+        let mut large = self.large.lock().unwrap();
+        if large.is_none() {
+            let twice = (2 * SIZE.0, 2 * SIZE.1);
+            // SAFETY: the context is current while the window is drawn, and only new objects are made.
+            match unsafe { target(painter.gl(), twice) } {
+                Ok(made) => *large = Some(made),
+                Err(e) => {
+                    drop(large);
+                    self.fails(&e);
+                    return Err(None);
+                }
+            }
+        }
+        drop(large);
         let mut shot = self.all.remove(index);
         shot.at = Some(Instant::now());
         let small = shot.target.0;
         self.all.push(shot);
-        let large = self.large.ok_or(None)?.0;
-        Ok(Job { large, small })
+        Ok(Job {
+            large: self.large.clone(),
+            small,
+        })
     }
 
     /// Makes a place for one more site, or takes that of the oldest.
@@ -89,18 +109,10 @@ impl Shots {
             oldest.host = host.to_owned();
             return Some(0);
         }
-        // SAFETY: the context is current while the window is drawn, and only new objects are made.
-        let made = unsafe {
-            let gl = painter.gl();
-            if self.large.is_none() {
-                let twice = (2 * SIZE.0, 2 * SIZE.1);
-                self.large = target(gl, twice).map_err(|e| self.fails(&e)).ok();
-            }
-            target(gl, SIZE)
-        };
+        // SAFETY: as in `due`.
+        let made = unsafe { target(painter.gl(), SIZE) };
         let target = match made {
-            Ok(target) if self.large.is_some() => target,
-            Ok(_) => return None,
+            Ok(target) => target,
             Err(e) => {
                 self.fails(&e);
                 return None;
@@ -146,21 +158,24 @@ impl Job {
     /// Copies the upper part of a page. It begins at `left` and ends below `top`, in pixels from
     /// the lower left corner of the window. Call it right after the page was drawn there, before
     /// anything lies above it.
-    pub fn run(self, gl: &glow::Context, left: i32, top: i32, page: (i32, i32)) {
+    pub fn run(&self, gl: &glow::Context, left: i32, top: i32, page: (i32, i32)) {
         let (wide, high) = part(page);
         if wide < 8 || high < 8 {
             return;
         }
-        // SAFETY: `room` made both objects with this context, which is current while the interface
-        // is drawn. What egui needs afterwards is put back.
+        let Some((large, texture)) = self.large.lock().unwrap().take() else {
+            return;
+        };
+        // SAFETY: `due` and `room` made the objects with this context, which is current while the
+        // interface is drawn. What egui needs afterwards is put back.
         unsafe {
             let window = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
             gl.disable(glow::SCISSOR_TEST);
             let twice = (2 * SIZE.0, 2 * SIZE.1);
             let page = [left, top - high, left + wide, top];
             for (from, [x0, y0, x1, y1], to, (width, height)) in [
-                (window, page, self.large, twice),
-                (Some(self.large), [0, 0, twice.0, twice.1], self.small, SIZE),
+                (window, page, large, twice),
+                (Some(large), [0, 0, twice.0, twice.1], self.small, SIZE),
             ] {
                 gl.bind_framebuffer(glow::READ_FRAMEBUFFER, from);
                 gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(to));
@@ -179,6 +194,8 @@ impl Job {
             }
             gl.bind_framebuffer(glow::FRAMEBUFFER, window);
             gl.enable(glow::SCISSOR_TEST);
+            gl.delete_framebuffer(large);
+            gl.delete_texture(texture);
         }
     }
 }

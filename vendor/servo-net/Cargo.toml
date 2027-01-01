@@ -371,6 +371,10 @@ version = "1.0"
 [dependencies.webrender_api]
 version = "0.70"
 
+[dependencies.zstd]
+version = "0.14.6"
+default-features = false
+
 [lints.clippy]
 manual_string_new = "warn"
 

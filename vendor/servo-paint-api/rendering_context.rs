@@ -119,12 +119,10 @@ impl SurfmanRenderingContext {
         connection: &Connection,
         adapter: &Adapter,
         refresh_driver: Option<Rc<dyn RefreshDriver>>,
+        flags: ContextAttributeFlags,
     ) -> Result<Self, Error> {
         let device = connection.create_device(adapter)?;
 
-        let flags = ContextAttributeFlags::ALPHA |
-            ContextAttributeFlags::DEPTH |
-            ContextAttributeFlags::STENCIL;
         let gl_api = connection.gl_api();
         let version = match &gl_api {
             GLApi::GLES => surfman::GLVersion { major: 3, minor: 0 },
@@ -324,8 +322,11 @@ impl SoftwareRenderingContext {
 
         let connection = Connection::new()?;
         let adapter = connection.create_software_adapter()?;
+        let flags = ContextAttributeFlags::ALPHA |
+            ContextAttributeFlags::DEPTH |
+            ContextAttributeFlags::STENCIL;
         let surfman_rendering_info =
-            SurfmanRenderingContext::new(&connection, &adapter, refresh_driver)?;
+            SurfmanRenderingContext::new(&connection, &adapter, refresh_driver, flags)?;
 
         let surfman_size = Size2D::new(size.width as i32, size.height as i32);
         let surface =
@@ -478,7 +479,11 @@ impl WindowRenderingContext {
 
         let connection = Connection::from_display_handle(display_handle)?;
         let adapter = connection.create_adapter()?;
-        let surfman_context = SurfmanRenderingContext::new(&connection, &adapter, refresh_driver)?;
+        // Aegis patch 95: pages are drawn to a surface with a depth buffer of its own, and what is
+        // around them needs none. It was as large as the window.
+        let flags = ContextAttributeFlags::ALPHA;
+        let surfman_context =
+            SurfmanRenderingContext::new(&connection, &adapter, refresh_driver, flags)?;
 
         let native_widget = connection
             .create_native_widget_from_window_handle(
@@ -652,16 +657,14 @@ impl Framebuffer {
 
         let texture_ids = gl.gen_textures(1);
         gl.bind_texture(gl::TEXTURE_2D, texture_ids[0]);
-        gl.tex_image_2d(
+        // Aegis patch 95: in one size only. With `tex_image_2d`, ANGLE also makes all the smaller
+        // ones, which nobody uses, and they take a third more.
+        gl.tex_storage_2d(
             gl::TEXTURE_2D,
-            0,
-            gl::RGBA as gl::GLint,
-            size.width as gl::GLsizei,
-            size.height as gl::GLsizei,
-            0,
-            gl::RGBA,
-            gl::UNSIGNED_BYTE,
-            None,
+            1,
+            gl::RGBA8,
+            size.width.max(1) as gl::GLsizei,
+            size.height.max(1) as gl::GLsizei,
         );
         gl.tex_parameter_i(
             gl::TEXTURE_2D,

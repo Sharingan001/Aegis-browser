@@ -195,6 +195,8 @@ const SCENARIOS: &[Scenario] = &[
         "small_pictures_leave_the_page",
         small_pictures_leave_the_page,
     ),
+    ("cached_text_is_packed", cached_text_is_packed),
+    ("spare_surfaces_go", spare_surfaces_go),
     ("opacity_changes_alone", opacity_changes_alone),
     (
         "questions_about_one_place_are_quick",
@@ -3227,15 +3229,38 @@ fn memory_of(processes: &[u32]) -> i64 {
     answer.trim().parse().unwrap()
 }
 
+/// Bytes without any order, which no program can pack. Always the same for the same number.
+fn noise(number: u64, length: usize) -> Vec<u8> {
+    let mut state = number.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = || {
+        state = state
+            .wrapping_mul(0x5851_F42D_4C95_7F2D)
+            .wrapping_add(0x1405_7B7E_F767_814F);
+        (state >> 56) as u8
+    };
+    (0..length).map(|_| next()).collect()
+}
+
+fn answer_to_keep(kind: &str, body: &[u8]) -> Vec<u8> {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: max-age=3600\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    [head.as_bytes(), body].concat()
+}
+
 /// Files that a page loaded are kept for the next time, but not all of them (patch 58, D-072).
 fn files_do_not_fill_the_memory(dir: &Path) {
-    let server = Server::start(|path| match path {
-        "/" => page("", "<title>start</title>"),
-        // Each has 2 MB.
-        _ => page(
-            "Cache-Control: max-age=3600\r\n",
-            &path[1..2].repeat(2 << 20),
-        ),
+    // Each has 2 MB.
+    let server = Server::listen(|mut stream: TcpStream, seen| {
+        let request = read_request(&mut stream);
+        let path = request.split(' ').nth(1).unwrap_or_default();
+        let answer = match path[1..].parse() {
+            Ok(number) => answer_to_keep("application/octet-stream", &noise(number, 2 << 20)),
+            Err(_) => page("", "<title>start</title>"),
+        };
+        seen.lock().unwrap().push(request);
+        let _ = stream.write_all(&answer);
     });
     let mut b = Browser::start("standard", dir);
     b.engine.navigate(&b.tab, server.url("plain.test", "/"));
@@ -3245,8 +3270,8 @@ fn files_do_not_fill_the_memory(dir: &Path) {
         b.js(&format!(
             "(async () => {{
                 for (let n = {from}; n < {to}; n++) {{
-                    const text = await (await fetch('/' + n)).text();
-                    if (text.length !== 2 << 20 || text[5] !== String(n)[0]) throw n;
+                    const file = await (await fetch('/' + n)).arrayBuffer();
+                    if (file.byteLength !== 2 << 20) throw n;
                 }}
                 document.title = 'loaded {to}';
             }})(); 0"
@@ -3263,6 +3288,114 @@ fn files_do_not_fill_the_memory(dir: &Path) {
     let asked = server.seen.lock().unwrap().len();
     load(&mut b, 140, 150);
     assert_eq!(server.seen.lock().unwrap().len(), asked);
+}
+
+/// Text in the cache is packed, and nobody who gets it notices (D-097).
+fn cached_text_is_packed(dir: &Path) {
+    // Each has 3 MB and no line twice, as the scripts of large sites.
+    fn script(number: u32) -> String {
+        let line = |n: u32| {
+            let other = n.wrapping_mul(2_654_435_761) ^ number;
+            format!("function f{n}(a, b) {{ return a * {other} + b.length; }}\n")
+        };
+        let text: String = (0..56_000).map(line).collect();
+        format!("{text}window.last = {number};\n")
+    }
+    let server = Server::listen(|mut stream: TcpStream, seen| {
+        let request = read_request(&mut stream);
+        let path = request.split(' ').nth(1).unwrap_or_default();
+        let answer = match path[1..].parse() {
+            Ok(number) => answer_to_keep("text/javascript", script(number).as_bytes()),
+            Err(_) => page("", "<title>start</title>"),
+        };
+        seen.lock().unwrap().push(request);
+        let _ = stream.write_all(&answer);
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    let sum = |text: &str| {
+        text.bytes().fold(7_u32, |sum, byte| {
+            sum.wrapping_mul(31).wrapping_add(byte.into())
+        })
+    };
+    let load = |b: &mut Browser, title: &str| {
+        b.js(&format!(
+            "window.sums = []; (async () => {{
+                for (let n = 0; n < 20; n++) {{
+                    const file = new Uint8Array(await (await fetch('/' + n)).arrayBuffer());
+                    let sum = 7;
+                    for (const byte of file) sum = (Math.imul(sum, 31) + byte) >>> 0;
+                    sums.push(sum);
+                }}
+                document.title = '{title}';
+            }})(); 0"
+        ));
+        b.wait_title(title);
+        b.js("sums.join()")
+    };
+    let before = memory_of(&[std::process::id()]);
+    let expected: Vec<String> = (0..20).map(|n| sum(&script(n)).to_string()).collect();
+    let expected = text(&expected.join(","));
+    assert_eq!(load(&mut b, "first"), expected);
+    b.settle();
+    let more = memory_of(&[std::process::id()]) - before;
+    let asked = server.seen.lock().unwrap().len();
+    assert_eq!(load(&mut b, "again"), expected);
+    // As a script, and only a part of it.
+    b.js("const s = document.createElement('script'); s.src = '/7'; s.onload = () => document.title = 'ran';
+        document.head.append(s); 0");
+    b.wait_title("ran");
+    assert_eq!(b.js("String(last) + f9('', 'abc')"), text("73"));
+    b.js(
+        "fetch('/8', { headers: { Range: 'bytes=9-18' } }).then(async r =>
+        document.title = r.status + (await r.text())); 0",
+    );
+    b.wait_title(&format!("206{}", &script(8)[9..19]));
+    assert_eq!(server.seen.lock().unwrap().len(), asked);
+    assert!(more < 30, "{more} MB for 60 MB of scripts");
+}
+
+/// What the painter needed for shadows and blurs does not stay for ever (D-097).
+fn spare_surfaces_go(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>ready</title><style>body { margin: 0; background: white } div { position: absolute; left: 0 }
+            </style><div id=a></div><div id=b></div><div id=c></div><script>
+            const put = (e, top, wide, high, color, blur) => e.style.cssText = `top: ${top}px; width: ${wide}px;
+                height: ${high}px; background: ${color}; filter: blur(${blur}px)`;
+            const show = n => { put(a, 0, 790 - n * 20, 300 - n * 7, `rgb(${n * 9} 0 0)`, 3);
+                put(b, 310, 300 + n * 24, 60 + n * 6, 'green', 4); put(c, 320, 780 - n * 9, 250, 'blue', 2); };
+            </script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("ready");
+    let given_up = || paint::SURFACES_GIVEN_UP.load(Ordering::Relaxed);
+    let show = |b: &mut Browser, n: u8| {
+        b.js(&format!("show({n}); 0"));
+        let seen = b.see(|at| at(100, 60));
+        assert!(seen[0].abs_diff(n * 9) < 9 && seen[1] < 9, "{n}: {seen:?}");
+    };
+    let begin = Instant::now();
+    let before = given_up();
+    for n in 0..20 {
+        show(&mut b, n);
+    }
+    // While pictures come, at most every ten seconds.
+    let most = begin.elapsed().as_secs() / 10 + 1;
+    assert!(given_up() - before <= most, "{} times", given_up() - before);
+    let before = given_up();
+    b.wait("the surfaces to go", |_| given_up() > before);
+    // Nothing more happens while the page rests.
+    let after = given_up();
+    b.settle();
+    b.settle();
+    assert_eq!(given_up(), after);
+    // Others are made at once.
+    show(&mut b, 5);
 }
 
 /// A bitmap with two colors, the first on the left half. Small as a file, large when unpacked.

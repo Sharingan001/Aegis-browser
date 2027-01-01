@@ -13,5 +13,6 @@
 9. Patch 86, `painter.rs`: pages are asked what lies under the mouse only after something has moved (D-093).
 10. Patch 88, `shared_pictures.rs`: only pictures that WebRender has a place for (D-094).
 11. Patch 92, `screenshot.rs`: a picture of a page is not taken before its newest list is drawn (D-094).
+12. Patch 95, `spare_surfaces.rs`: surfaces that no picture needs go when it is quiet (D-097).
 
 The dependency for tests was removed. Compare it again at every Servo update.

@@ -1921,6 +1921,7 @@ impl Browser {
                 None => {}
             }
             if let Some(picture) = shows.clone() {
+                let shot = shot.clone();
                 ui.painter().add(egui::PaintCallback {
                     rect: page,
                     callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
@@ -1935,7 +1936,7 @@ impl Browser {
                             painter.gl(),
                             Rect::new(Point2D::new(at.left_px, below), *size),
                         );
-                        if let Some(shot) = shot {
+                        if let Some(shot) = &shot {
                             let top = below + size.height;
                             let size = (size.width, size.height);
                             shot.run(painter.gl(), at.left_px, top, size);

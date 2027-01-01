@@ -15,6 +15,7 @@ pub mod embedder;
 pub mod filemanager_thread;
 mod hosts;
 pub mod hsts;
+mod cached_body;
 pub mod http_cache;
 pub mod http_loader;
 pub mod image_cache;

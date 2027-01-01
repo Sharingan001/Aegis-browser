@@ -2784,3 +2784,40 @@ The smallest value of before is from a run in which YouTube had loaded less. Wha
 
 **Tests:** `equal_elements_share_their_values` (each of them can still change alone, by its own style, a class, a variable, an animation and a picture; 30,000 elements stay below 100 MB), `small_pictures_leave_the_page` (600 of them take less than half of their pixels, scripts can still
 draw with them), `equal_ones_are_shared_and_the_oldest_go` (`cargo test -p stylo --lib`), `lists_of_children_keep_no_room` (`-p servo-layout`).
+
+## D-097 - 2027-01-02 - The process of the window needs less memory
+
+**Asked by the owner:** to look at its 320 to 350 MB on a long YouTube page, as the next step after D-096.
+
+**Measured first,** by recording who asks for memory there, and each texture of the graphics card with its owner. About 120 MB were ordinary memory, and about 200 MB belonged to the graphics card's driver: it keeps normal memory of the same
+size for each large texture, and there were 158 MB of them. An empty window has 135 MB, mostly for the same reason.
+
+| Cause | Repair |
+|---|---|
+| WebRender keeps up to 64 MB of surfaces for shadows, blurs and groups, for as long as the window is open. Each place of a page needs others, so they were soon that many | **Patch 95** (`vendor/servo-paint/spare_surfaces.rs`): they go two seconds after the last picture, and every ten seconds where pictures never stop. The next picture makes what it needs |
+| The network cache kept scripts and styles unpacked: 33 of its 36 MB | **Patch 96** (`vendor/servo-net/cached_body.rs`): it packs what gets at least a quarter smaller, with zstd, which was in Aegis for downloads already. YouTube's files take about 11 MB. The limit of 64 MB (D-072) counts what they take, so more of them have room |
+| The window had a depth buffer of its own size, which only pages use, and those have one of their own. The surface of the page also had all smaller copies of itself | **Patch 95** (`vendor/servo-paint-api`): neither is made. 8 MB |
+| The fonts of the window were in the memory twice, and a file with three weights was read three times | `src/theme.rs`: each file once, 6 MB less |
+| The surface between a page and its small picture for the start page stayed | `src/window/shots.rs`: it is made for each picture. 3 MB |
+
+**Measured after it**
+
+| | Before | Now |
+|---|---|---|
+| Process of the window on YouTube, ten seconds after scrolling, three times side by side | 329, 326, 319 MB | 266, 247, 244 MB |
+| The same, all processes | 991, 1,100, 1,047 MB | 857, 962, 980 MB |
+| Textures in the recording | 158 MB | 85 MB |
+| `tests/smooth.ps1`, a page that never ends, all processes | 325 MB | 275 MB |
+
+Scrolling is as smooth as before: 90 to 101 pictures a second on YouTube in two runs each, 90 to 99 before. The longest pause was 0.87 and 0.95 seconds, 0.80 before, which two runs cannot tell apart from chance.
+
+**What stays:** tiles of the page (25 MB), small pictures and letters on shared surfaces (25 MB), the surface of the window and that of the page (15 MB), the rules of the ad blocker (7 MB), and what the driver needs itself.
+
+**Alternatives:** a smaller limit inside WebRender, which would need a changed copy of it for one number; clearing all its caches, after which everything in sight is made again.
+
+**Tests:** `spare_surfaces_go` (they go once, and not again while the page rests; a first version that compared the memory of the process could not tell the change from its absence, so it was replaced), `cached_text_is_packed` (60 MB of scripts take less than 30 MB, come back the
+same, also as a script and in parts, and do not come from the server again), three tests in `cached_body.rs` (`cargo test -p servo-net --lib`: also that a damaged file is loaded again). `files_do_not_fill_the_memory` now uses files that cannot be packed.
+
+**Found on the way: a program can open the sandbox of pages a little.** From one day to the next, no live test started. A page process could reach the ports of this computer (127.0.0.1), which Windows forbids it. The cause was OpenNetLimit, a program that limits
+the network, with its driver WinDivert, installed the evening before. Without it, the ports were closed again at once. Pages could still not reach the internet on their own, and ordinary requests of a page for this computer are refused by Aegis itself (D-076). What was missing
+is the second wall, for a page that has taken over its process. The tests noticed, but Aegis itself does not. See `VERIFY.md`.

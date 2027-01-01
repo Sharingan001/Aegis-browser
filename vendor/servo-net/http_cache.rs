@@ -36,6 +36,7 @@ use servo_url::ServoUrl;
 use tokio::sync::mpsc::{UnboundedSender as TokioSender, unbounded_channel as unbounded};
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock as TokioRwLock};
 
+use crate::cached_body::CachedBody;
 use crate::disk_cache::DiskCache;
 use crate::fetch::methods::{Data, DoneChannel};
 
@@ -158,8 +159,8 @@ impl CacheKey {
 #[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct CachedResource {
     request_headers: Serde<HeaderMap>,
-    #[conditional_malloc_size_of]
-    body: Arc<ParkingLotMutex<ResponseBody>>,
+    /// Aegis patch 96.
+    body: CachedBody,
     #[conditional_malloc_size_of]
     aborted: Arc<AtomicBool>,
     #[conditional_malloc_size_of]
@@ -179,7 +180,7 @@ pub struct CachedResource {
 
 impl CachedResource {
     pub(crate) fn is_done(&self) -> bool {
-        self.body.lock().is_done()
+        self.body.is_done()
     }
 
     /// Whether this [`CachedResource`] can be used to answer the given `Request`. This
@@ -375,12 +376,11 @@ impl HttpCache {
                 let resources = entry.try_read().ok()?;
                 let mut bytes = 0;
                 for resource in resources.iter() {
-                    match &*resource.body.lock() {
-                        ResponseBody::Done(body) => bytes += body.len(),
-                        ResponseBody::Empty => {},
-                        // It is still on its way, and somebody waits for it.
-                        ResponseBody::Receiving(_) => return None,
+                    // It is still on its way, and somebody waits for it.
+                    if resource.body.is_receiving() {
+                        return None;
                     }
+                    bytes += resource.body.room();
                 }
                 let age = resources.iter().map(|resource| resource.last_validated).max();
                 Some((bytes < LARGE_FILE, age, bytes, key))
@@ -702,8 +702,8 @@ fn create_cached_response(
     let resource_timing = ResourceFetchTiming::new(request.timing_type());
     let mut response = Response::new(cached_resource.metadata.final_url.clone(), resource_timing);
     response.headers = cached_headers.clone();
-    response.body = cached_resource.body.clone();
-    if let ResponseBody::Receiving(_) = *cached_resource.body.lock() {
+    response.body = cached_resource.body.get()?;
+    if let ResponseBody::Receiving(_) = *response.body.lock() {
         debug!("existing body is in progress");
         let (done_sender, done_receiver) = unbounded();
         *done_chan = Some((done_sender.clone(), done_receiver));
@@ -763,7 +763,7 @@ fn create_resource_with_bytes_from_resource(
 ) -> CachedResource {
     CachedResource {
         request_headers: resource.request_headers.clone(),
-        body: Arc::new(ParkingLotMutex::new(ResponseBody::Done(bytes.to_owned()))),
+        body: CachedBody::of(bytes.to_owned()),
         aborted: Arc::new(AtomicBool::new(false)),
         awaiting_body: Arc::new(ParkingLotMutex::new(vec![])),
         metadata: resource.metadata.clone(),
@@ -799,7 +799,8 @@ fn handle_range_request(
         // see <https://tools.ietf.org/html/rfc7233#section-4.3>.
         // TODO: add support for complete and partial resources,
         // whose body is in the ResponseBody::Receiving state.
-        let body_len = match *complete_resource.body.lock() {
+        let complete_body = complete_resource.body.get()?;
+        let body_len = match *complete_body.lock() {
             ResponseBody::Done(ref body) => body.len(),
             _ => 0,
         };
@@ -809,7 +810,7 @@ fn handle_range_request(
             .unwrap();
         match bound {
             (Bound::Included(beginning), Bound::Included(end)) => {
-                if let ResponseBody::Done(ref body) = *complete_resource.body.lock() {
+                if let ResponseBody::Done(ref body) = *complete_body.lock() {
                     if end == u64::MAX {
                         // Prevent overflow on the addition below.
                         return None;
@@ -834,7 +835,7 @@ fn handle_range_request(
                 }
             },
             (Bound::Included(beginning), Bound::Unbounded) => {
-                if let ResponseBody::Done(ref body) = *complete_resource.body.lock() {
+                if let ResponseBody::Done(ref body) = *complete_body.lock() {
                     let b = beginning as usize;
                     let requested = body.get(b..);
                     if let Some(bytes) = requested {
@@ -876,7 +877,10 @@ fn handle_range_request(
                         _ => continue,
                     };
                     if res_beginning <= beginning && res_end >= end {
-                        let resource_body = &*partial_resource.body.lock();
+                        let Some(resource_body) = partial_resource.body.get() else {
+                            continue;
+                        };
+                        let resource_body = &*resource_body.lock();
                         let requested = match resource_body {
                             ResponseBody::Done(body) => {
                                 let b = beginning as usize - res_beginning as usize;
@@ -913,7 +917,10 @@ fn handle_range_request(
                         continue;
                     };
                     if res_beginning <= beginning && res_end == total - 1 {
-                        let resource_body = &*partial_resource.body.lock();
+                        let Some(resource_body) = partial_resource.body.get() else {
+                            continue;
+                        };
+                        let resource_body = &*resource_body.lock();
                         let requested = match resource_body {
                             ResponseBody::Done(body) => {
                                 let from_byte = beginning as usize - res_beginning as usize;
@@ -1020,10 +1027,7 @@ pub fn refresh(
         // Otherwise, create a new dedicated channel to update the consumer.
         // The response constructed here will replace the 304 one from the network.
         let cached_resource = &mut cached_resources[cached_resource_index];
-        let in_progress_channel = match &*cached_resource.body.lock() {
-            ResponseBody::Receiving(..) => Some(unbounded()),
-            ResponseBody::Empty | ResponseBody::Done(..) => None,
-        };
+        let in_progress_channel = cached_resource.body.is_receiving().then(unbounded);
         match in_progress_channel {
             Some((done_sender, done_receiver)) => {
                 *done_chan = Some((done_sender.clone(), done_receiver));
@@ -1038,7 +1042,7 @@ pub fn refresh(
         let mut constructed_response =
             Response::new(cached_resource.metadata.final_url.clone(), resource_timing);
 
-        constructed_response.body = cached_resource.body.clone();
+        constructed_response.body = cached_resource.body.get()?;
 
         constructed_response
             .status
@@ -1119,12 +1123,17 @@ impl HttpCache {
         let lock = cached_resources.read().await;
         let relevant_cached_resources = lock.iter().filter(|resource| {
             if actual_response.is_network_error() {
-                return *resource.body.lock() == ResponseBody::Empty;
+                return resource.body.is_empty();
             }
             resource.status == actual_response.status
         });
 
         for cached_resource in relevant_cached_resources {
+            // Aegis patch 96: after the responses have got it.
+            if cached_resource.is_done() {
+                let body = cached_resource.body.clone();
+                tokio::task::spawn_blocking(move || body.pack());
+            }
             let mut awaiting_consumers = cached_resource.awaiting_body.lock();
             if awaiting_consumers.is_empty() {
                 continue;
@@ -1136,12 +1145,10 @@ impl HttpCache {
                 // TODO: Wake-up only one consumer, and make it the producer on which others wait.
                 Data::Cancelled
             } else {
-                match *cached_resource.body.lock() {
-                    ResponseBody::Done(_) | ResponseBody::Empty => Data::Done,
-                    ResponseBody::Receiving(_) => {
-                        continue;
-                    },
+                if cached_resource.body.is_receiving() {
+                    continue;
                 }
+                Data::Done
             };
             for done_sender in awaiting_consumers.drain(..) {
                 let _ = done_sender.send(to_send.clone());
@@ -1296,7 +1303,7 @@ impl<'a> CachedResourcesOrGuard<'a> {
         };
         let entry_resource = CachedResource {
             request_headers: Serde(request.headers.clone()),
-            body: response.body.clone(),
+            body: CachedBody::new(response.body.clone()),
             aborted: response.aborted.clone(),
             awaiting_body: Arc::new(ParkingLotMutex::new(vec![])),
             metadata: cacheable_metadata,

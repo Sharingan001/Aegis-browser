@@ -18,6 +18,7 @@ use servo_constellation_traits::EmbedderToConstellationMessage;
 
 pub use crate::paint::{Paint, WebRenderDebugOption};
 pub use crate::scroll_steps::SCROLLED_PICTURES;
+pub use crate::spare_surfaces::SURFACES_GIVEN_UP;
 
 #[macro_use]
 mod tracing;
@@ -33,6 +34,7 @@ mod screenshot;
 mod scroll_steps;
 mod shader_store;
 mod shared_pictures;
+mod spare_surfaces;
 mod touch;
 mod web_content_animation;
 #[cfg(feature = "webgl")]
