@@ -20,6 +20,7 @@ use cssparser::Parser;
 use crate::device::Device;
 use crate::parser::ParserContext;
 use crate::selector_parser::PseudoElement;
+use crate::servo::same_values::Recent;
 use crate::stylist::Stylist;
 use style_traits::{CssStringWriter, CssWriter, KeywordsCollectFn, ParseError, SpecifiedValueInfo, StyleParseErrorKind, ToCss};
 use crate::derives::*;
@@ -2139,10 +2140,15 @@ where
     }
 
     /// Returns an `Arc` to the internal struct, constructing one if
-    /// appropriate.
-    pub fn build(self) -> Arc<T> {
+    /// appropriate. Aegis patch 93: if it is as `usual` or like a recent one, it is that one.
+    pub fn build(self, usual: &'a T, recent: &mut Recent<T>) -> Arc<T>
+    where
+        T: PartialEq,
+    {
         match self {
-            StyleStructRef::Owned(v) => v.shareable(),
+            // SAFETY: as below.
+            StyleStructRef::Owned(v) if *v == *usual => unsafe { Arc::from_raw_addrefed(usual) },
+            StyleStructRef::Owned(v) => recent.share(v),
             // SAFETY: We know all style structs are arc-allocated.
             StyleStructRef::Borrowed(v) => unsafe { Arc::from_raw_addrefed(v) },
             StyleStructRef::Vacated => panic!("Accessed vacated style struct")
@@ -2160,6 +2166,20 @@ impl<'a, T: 'a> ops::Deref for StyleStructRef<'a, T> {
             StyleStructRef::Vacated => panic!("Accessed vacated style struct")
         }
     }
+}
+
+/// Aegis patch 93: what this thread has made last.
+#[derive(Default)]
+struct RecentValues {
+    /// Nearly all are told apart by their first pointer.
+    whole: Recent<ComputedValues, 128>,
+    % for style_struct in data.active_style_structs():
+    ${style_struct.ident}: Recent<style_structs::${style_struct.name}>,
+    % endfor
+}
+
+thread_local! {
+    static RECENT: std::cell::RefCell<RecentValues> = Default::default();
 }
 
 /// A type used to compute a struct with minimal overhead.
@@ -2548,21 +2568,58 @@ impl<'a> StyleBuilder<'a> {
         self.flags.set(flags);
     }
 
-    /// Turns this `StyleBuilder` into a proper `ComputedValues` instance.
+    /// Turns this `StyleBuilder` into a proper `ComputedValues` instance. Aegis patch 93: or finds
+    /// an equal one.
     pub fn build(self) -> Arc<ComputedValues> {
-        ComputedValues::new(
-            self.pseudo,
-            self.substitution_functions.custom_properties,
-            self.attribute_references,
-            self.writing_mode,
-            self.effective_zoom,
-            self.flags.get(),
-            self.rules,
-            self.visited_style,
+        RECENT.with_borrow_mut(|recent| {
             % for style_struct in data.active_style_structs():
-            self.${style_struct.ident}.build(),
+            % if style_struct.inherited:
+            let usual = &*self.inherited_style.${style_struct.ident};
+            % else:
+            let usual = &*self.reset_style.${style_struct.ident};
+            % endif
+            let ${style_struct.ident} =
+                self.${style_struct.ident}.build(usual, &mut recent.${style_struct.ident});
             % endfor
-        )
+            let custom_properties = self.substitution_functions.custom_properties;
+            let flags = self.flags.get();
+            let is_equal = |known: &ComputedValues| {
+                known.rules == self.rules &&
+                    known.flags == flags &&
+                    known.pseudo.as_ref() == self.pseudo &&
+                    known.writing_mode == self.writing_mode &&
+                    known.effective_zoom == self.effective_zoom &&
+                    known.attribute_references.is_none() &&
+                    self.attribute_references.is_none() &&
+                    match (&known.visited_style, &self.visited_style) {
+                        (Some(known), Some(own)) => Arc::ptr_eq(known, own),
+                        (None, None) => true,
+                        _ => false,
+                    } &&
+                    % for style_struct in data.active_style_structs():
+                    Arc::ptr_eq(&known.${style_struct.ident}, &${style_struct.ident}) &&
+                    % endfor
+                    known.custom_properties == custom_properties
+            };
+            if let Some(known) = recent.whole.find(is_equal) {
+                return known;
+            }
+            let new = ComputedValues::new(
+                self.pseudo,
+                custom_properties,
+                self.attribute_references,
+                self.writing_mode,
+                self.effective_zoom,
+                flags,
+                self.rules,
+                self.visited_style,
+                % for style_struct in data.active_style_structs():
+                ${style_struct.ident},
+                % endfor
+            );
+            recent.whole.keep(&new);
+            new
+        })
     }
 
     /// Get the substitution function maps if necessary.

@@ -58,14 +58,15 @@ pub(crate) struct IndependentFormattingContext {
 #[derive(Debug, MallocSizeOf)]
 pub(crate) enum IndependentFormattingContextContents {
     // Additionally to the replaced contents, replaced boxes may have an inner widget.
+    // Aegis patch 94: this and tables in a box of their own, because they are the largest and rare.
     Replaced(
-        ReplacedContents,
+        Box<ReplacedContents>,
         Option<ArcRefCell<IndependentFormattingContext>>,
     ),
     Flow(BlockFormattingContext),
     Flex(FlexContainer),
     Grid(TaffyContainer),
-    Table(Table),
+    Table(Box<Table>),
     // Other layout modes go here
 }
 
@@ -221,7 +222,7 @@ impl IndependentFormattingContext {
                     Self::construct_for_widget(context, node_and_style_info, propagated_data)
                 });
 
-                return IndependentFormattingContextContents::Replaced(contents, widget);
+                return IndependentFormattingContextContents::Replaced(Box::new(contents), widget);
             },
             Contents::Widget(non_replaced_contents) => {
                 base_fragment_info.flags.insert(FragmentFlags::IS_WIDGET);
@@ -268,13 +269,13 @@ impl IndependentFormattingContext {
                         &node_and_style_info.style,
                     );
                 base_fragment_info.flags.insert(FragmentFlags::DO_NOT_PAINT);
-                IndependentFormattingContextContents::Table(Table::construct(
+                IndependentFormattingContextContents::Table(Box::new(Table::construct(
                     context,
                     node_and_style_info,
                     table_grid_style,
                     non_replaced_contents,
                     propagated_data,
-                ))
+                )))
             },
         }
     }

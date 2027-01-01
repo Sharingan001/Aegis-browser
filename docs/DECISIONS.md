@@ -2750,3 +2750,37 @@ cannot make them fewer. Scrolling itself does not wait for them (D-067).
 
 **Tests:** `nothing_is_far_while_the_size_is_not_known` (a page in a page is laid out once before it has a size), `far_parts_of_a_page_are_left_out` (after jumps, with boxes that scroll, pages in the page, changes while far away, and that 8,000 rows take about the work of 400), `questions_about_one_place_are_quick` (for some 70 elements in all kinds
 of boxes, the same answers as with the whole tree).
+
+## D-096 - 2027-01-01 - Styles and layout need less memory
+
+**Asked by the owner:** less memory for layout and styles on long pages, as the next step after D-095.
+
+**Measured first,** by recording who asks for memory in the page's process, on a YouTube film page after scrolling to 53,000 elements: 1,025 MB (44 MB of it are the tool). Styles took 108 MB, layout and pictures 94 MB, the objects of the page 72 MB.
+
+| Cause | Repair |
+|---|---|
+| The engine copies a group of values, such as all about the background, as soon as a rule names one of them, also if the result is the same as before. Nearly every element had its own copies: 43 MB | **Patch 93** (`vendor/stylo/servo/same_values.rs`): a finished group is compared with the usual one and with the last 24 that the thread has made. If one is equal, it is shared. If then all is equal, also the rules, the whole style is shared. Now 2 MB |
+| Pictures below 256 x 256 points stayed unpacked in the page, although the window had them (patch 56 left them out): 39 MB, mostly faces beside comments | `vendor/servo-net/pictures.rs`: from 16 KB on, if the file is less than half as large |
+| A list of children was made from the list of jobs to build them, and Rust keeps the memory of the first list for the second. Each box with two children kept 800 bytes that nobody used | **Patch 94** (`vendor/servo-layout`): lists get exactly the room that they need |
+| Each box had room for the largest thing that it could be, such as a table or a picture, and each line for what only few have | The same patch: these get memory of their own. A block takes 248 bytes instead of 408, with its counters |
+| Each element had a block of "rare data" only to remember the registry of custom elements | The same patch (`vendor/servo-script`): one pointer in the element |
+
+**Measured after it**
+
+| | Before | Now |
+|---|---|---|
+| A page of our own with 60,007 elements: memory of its process without the tool | 246 MB | 198 MB |
+| YouTube, in the recording, with 52,500 to 53,700 elements | 1,025 MB | 916 MB |
+| YouTube in the real window, ten seconds after scrolling, three times side by side: the page | 609, 876, 887 MB | 662, 715, 715 MB |
+| The same, all processes | 936, 1,218, 1,223 MB | 988, 1,043, 1,052 MB |
+
+Lists of declarations in rules give back what they do not use, too. This was not measured on its own.
+
+The smallest value of before is from a run in which YouTube had loaded less. What a run takes differs by 100 MB and more, because the engine for scripts cleans up when it likes.
+
+**What stays** on that page: about 365 MB are objects of YouTube's scripts, 87 MB translated scripts. They cannot be made fewer from outside (D-095). The process of the window takes 320 to 350 MB, which was not looked at yet.
+
+**Found on the way:** two addresses that are no addresses counted as equal. With shared styles, a script could have read the wrong one of them, so they are compared as they were written.
+
+**Tests:** `equal_elements_share_their_values` (each of them can still change alone, by its own style, a class, a variable, an animation and a picture; 30,000 elements stay below 100 MB), `small_pictures_leave_the_page` (600 of them take less than half of their pixels, scripts can still
+draw with them), `equal_ones_are_shared_and_the_oldest_go` (`cargo test -p stylo --lib`), `lists_of_children_keep_no_room` (`-p servo-layout`).

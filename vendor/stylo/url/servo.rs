@@ -140,9 +140,10 @@ impl CssUrl {
 
 impl PartialEq for CssUrl {
     fn eq(&self, other: &Self) -> bool {
-        // TODO(emilio): maybe we care about equality of the specified values if
-        // present? Seems not.
+        // Aegis patch 93: styles with equal values are shared, and a script can read the wrong ones
+        // as they were written.
         self.resolved == other.resolved
+            && (self.resolved.is_some() || self.original == other.original)
     }
 }
 

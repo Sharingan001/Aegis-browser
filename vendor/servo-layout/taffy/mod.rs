@@ -46,9 +46,7 @@ impl TaffyContainer {
         contents.traverse(context, info, &mut builder);
         let items = builder.finish();
 
-        let children = items
-            .into_iter()
-            .map(|item| {
+        let children = crate::exactly(items.into_iter().map(|item| {
                 let taffy_item_box = match item.kind {
                     ModernItemKind::InFlow(independent_formatting_context) => {
                         ArcRefCell::new(TaffyItemBox::new(TaffyItemBoxInner::InFlowBox(
@@ -71,8 +69,7 @@ impl TaffyContainer {
 
                 item.box_slot.set(LayoutBox::TaffyItemBox(taffy_item_box.clone()));
                 taffy_item_box
-            })
-            .collect();
+            }));
 
         Self {
             children,

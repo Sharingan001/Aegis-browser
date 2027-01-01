@@ -305,7 +305,7 @@ impl<'dom, 'style> BlockContainerBuilder<'dom, 'style> {
             // and child blocks OR this block was a single inline formatting context. In the latter case, we
             // just return the inline formatting context as the block itself.
             if self.block_level_boxes.is_empty() {
-                return BlockContainer::InlineFormattingContext(inline_formatting_context);
+                return BlockContainer::InlineFormattingContext(Box::new(inline_formatting_context));
             }
             self.push_block_level_job_for_inline_formatting_context(inline_formatting_context);
         }
@@ -320,10 +320,8 @@ impl<'dom, 'style> BlockContainerBuilder<'dom, 'style> {
                 .map(|block_level_job| block_level_job.finish(context))
                 .collect()
         } else {
-            self.block_level_boxes
-                .into_iter()
-                .map(|block_level_job| block_level_job.finish(context))
-                .collect()
+            let jobs = self.block_level_boxes.into_iter();
+            crate::exactly(jobs.map(|block_level_job| block_level_job.finish(context)))
         };
 
         BlockContainer::BlockLevelBoxes(block_level_boxes)
@@ -747,7 +745,7 @@ impl<'dom> BlockContainerBuilder<'dom, '_> {
             box_slot,
             kind: BlockLevelCreator::SameFormattingContextBlock(
                 IntermediateBlockContainer::InlineFormattingContext(
-                    BlockContainer::InlineFormattingContext(inline_formatting_context),
+                    BlockContainer::InlineFormattingContext(Box::new(inline_formatting_context)),
                 ),
             ),
             propagated_data: self.propagated_data,

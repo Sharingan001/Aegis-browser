@@ -187,6 +187,14 @@ const SCENARIOS: &[Scenario] = &[
         "large_films_get_their_colors_while_they_are_drawn",
         large_films_get_their_colors_while_they_are_drawn,
     ),
+    (
+        "equal_elements_share_their_values",
+        equal_elements_share_their_values,
+    ),
+    (
+        "small_pictures_leave_the_page",
+        small_pictures_leave_the_page,
+    ),
     ("opacity_changes_alone", opacity_changes_alone),
     (
         "questions_about_one_place_are_quick",
@@ -3272,6 +3280,104 @@ fn two_colors(width: u32, height: u32, colors: [[u8; 3]; 2]) -> Vec<u8> {
     let line: Vec<u8> = (0..row).map(|i| if i < half { 0 } else { 255 }).collect();
     file.extend(line.repeat(height as usize));
     file
+}
+
+const EQUAL_PAGE: &str = "<title>ready</title><style>
+    :root { --line: 1px; --dark: rgb(1 2 3) } * { background: transparent; border: 0; margin: 0; padding: 0 }
+    .row { display: flex; padding: 4px; background: var(--none, transparent); border-bottom: var(--line) solid var(--dark) }
+    .face { width: 40px; height: 40px; border-radius: 50%; background: var(--dark) }
+    .text { position: relative; padding-left: 4px; overflow: hidden } .name { color: var(--dark); font-weight: bold }
+    .later { margin-top: 4px } .loud { color: rgb(200 0 0) } @keyframes go { to { opacity: 0.5 } }
+    </style><div id=all></div><script>
+    const fill = count => all.innerHTML = Array.from({ length: count }, (_, i) =>
+        `<div class=row><div class=face></div><div class=text><span class=name>Name ${i}</span> <span>today</span>
+        <div class=later><span>Words</span></div><div class=later><button>up</button><button>down</button></div></div></div>`).join('');
+    const look = (place, what) => [...document.querySelectorAll(place)].map(e => getComputedStyle(e)[what]);
+    </script>";
+
+/// Elements that look alike share their values, and can still change one by one (D-096).
+fn equal_elements_share_their_values(dir: &Path) {
+    let server = Server::start(|_| page("", EQUAL_PAGE));
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    b.js("fill(4); 0");
+    let changes = "(() => {
+        const wrong = []; const is = (name, found, expected) => {
+            if (found.join() !== expected) wrong.push(`${name}: ${found.join()}`); };
+        const names = [...all.querySelectorAll('.name')], rows = [...all.children];
+        is('at first', look('.name', 'color'), 'rgb(1, 2, 3),rgb(1, 2, 3),rgb(1, 2, 3),rgb(1, 2, 3)');
+        names[1].style.color = 'rgb(9, 9, 9)';
+        is('one', look('.name', 'color'), 'rgb(1, 2, 3),rgb(9, 9, 9),rgb(1, 2, 3),rgb(1, 2, 3)');
+        names[2].className = 'name loud'; names[1].style.color = '';
+        is('by class', look('.name', 'color'), 'rgb(1, 2, 3),rgb(1, 2, 3),rgb(200, 0, 0),rgb(1, 2, 3)');
+        rows[3].style.setProperty('--dark', 'rgb(7, 7, 7)');
+        is('by variable', look('.face', 'backgroundColor'), 'rgb(1, 2, 3),rgb(1, 2, 3),rgb(1, 2, 3),rgb(7, 7, 7)');
+        is('and below', look('.name', 'color'), 'rgb(1, 2, 3),rgb(1, 2, 3),rgb(200, 0, 0),rgb(7, 7, 7)');
+        rows[0].style.fontSize = '50px';
+        is('what is inherited', look('.later', 'fontSize').slice(0, 4), '50px,50px,16px,16px');
+        rows[2].style.animation = 'go 1ms forwards';
+        rows[1].style.backgroundImage = 'url(/a.png)'; rows[2].style.backgroundImage = 'url(/b.png)';
+        is('pictures', look('.row', 'backgroundImage').map(u => u.slice(-7)), 'none,a.png\\\"),b.png\\\"),none');
+        return wrong.join('; '); })()";
+    assert_eq!(b.js(changes), text(""));
+    b.wait("the animation of one", |b| {
+        b.js("look('.row', 'opacity').join()") == text("1,1,0.5,1")
+    });
+
+    // 60,000 elements took 246 MB before, and take 198 now.
+    let page = [*page_processes().last().unwrap()];
+    b.js("fill(0); 0");
+    b.settle();
+    let before = memory_of(&page);
+    b.js("fill(3000); 0");
+    b.settle();
+    let more = memory_of(&page) - before;
+    assert!(more < 100, "{more} MB for 30,000 elements");
+}
+
+/// A page with many small pictures keeps only their files (D-096).
+fn small_pictures_leave_the_page(dir: &Path) {
+    // 200 x 200 points, 156 KB each when they are unpacked. The file has two colors.
+    let server = Server::listen(|mut stream: TcpStream, _| {
+        let request = read_request(&mut stream);
+        let answer = if request.contains(".bmp") {
+            let number: u32 = request.split(['/', '.']).nth(1).unwrap().parse().unwrap();
+            let colors = [[(number % 250) as u8, 200, 0], [0, 0, 250]];
+            let file = two_colors(200, 200, colors);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/bmp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                file.len()
+            );
+            [head.as_bytes(), &file].concat()
+        } else {
+            page(
+                "",
+                "<title>start</title><style>body { margin: 0 } img { width: 40px }</style><div id=all></div>
+                <canvas id=c width=200 height=200></canvas><script>const show = count => {
+                all.innerHTML = Array.from({ length: count }, (_, n) => `<img src=/${n}.bmp>`).join(''); };
+                const ready = () => [...document.images].filter(i => i.complete && i.naturalWidth).length;</script>",
+            )
+        };
+        let _ = stream.write_all(&answer);
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    b.settle();
+    let page = [*page_processes().last().unwrap()];
+    let before = memory_of(&page);
+    b.js("show(600); 0");
+    b.wait("the pictures", |b| b.js("String(ready())") == text("600"));
+    b.settle();
+    let more = memory_of(&page) - before;
+    // Their pixels alone are 91 MB.
+    assert!(more < 45, "{more} MB for 600 small pictures");
+    // Scripts still get the pixels, and the screen shows them.
+    let drawn = "(() => { const d = c.getContext('2d'); return [7, 33, 201].map(n => {
+        d.drawImage(document.images[n], 0, 0); return [...d.getImageData(10, 10, 1, 1).data].slice(0, 3); }).join(';'); })()";
+    assert_eq!(b.js(drawn), text("7,200,0;33,200,0;201,200,0"));
+    assert_eq!(b.see(|at| at(5, 20))[..3], [0, 200, 0]);
 }
 
 /// Pages that the user left long ago do not stay in the memory (patch 64, D-074), unless loading

@@ -23,6 +23,9 @@ use webrender_api::{ImageDescriptor, ImageKey};
 
 /// Smaller ones are not worth it.
 const WATCHED: usize = 256 << 10;
+/// From here on the page forgets the pixels that the browser has got. A page with comments has
+/// hundreds of small pictures of people.
+const FORGOTTEN: usize = 16 << 10;
 /// The browser keeps so much of each process. Pictures that are near do not count as too many.
 const LIMIT: usize = 128 << 20;
 /// Until it is known how large a picture is shown, it gets no more than this.
@@ -131,7 +134,9 @@ pub(crate) fn prepare(image: &mut RasterImage, packed: Option<&Arc<Vec<u8>>>) ->
             }
         },
     };
-    if let Some(packed) = large {
+    let pixels = image.bytes.len();
+    let small = packed.filter(|file| pixels >= FORGOTTEN && file.len() < pixels / 2);
+    if let Some(packed) = large.or(small) {
         image.bytes.let_go(packed.clone(), image.cors_status);
     }
     ready

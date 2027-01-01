@@ -100,7 +100,7 @@ impl<'dom> ModernContainerJob<'dom> {
                     .expect("Did not expect document white space only text runs");
 
                 let block_formatting_context = BlockFormattingContext::from_block_container(
-                    BlockContainer::InlineFormattingContext(inline_formatting_context),
+                    BlockContainer::InlineFormattingContext(Box::new(inline_formatting_context)),
                     /* is_table_cell = */ false,
                     /* textarea_size = */ None,
                 );

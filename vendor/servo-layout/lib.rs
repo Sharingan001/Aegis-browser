@@ -79,3 +79,19 @@ impl PropagatedBoxTreeData {
         }
     }
 }
+
+/// Aegis patch 94: a list with room for these and no more. `collect` keeps the memory of a list that
+/// it was made from, and a job to build a box is a hundred times as large as the pointer to the box.
+/// So each box with two children kept 800 bytes that nobody used.
+fn exactly<T>(items: impl ExactSizeIterator<Item = T>) -> Vec<T> {
+    let mut list = Vec::with_capacity(items.len());
+    list.extend(items);
+    list
+}
+
+#[test]
+fn lists_of_children_keep_no_room() {
+    let jobs = vec![[7_u64; 30], [8; 30]];
+    let children = exactly(jobs.into_iter().map(|job| job[0]));
+    assert_eq!((&*children, children.capacity()), (&[7, 8][..], 2));
+}

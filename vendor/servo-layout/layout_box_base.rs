@@ -145,7 +145,12 @@ impl LayoutBoxBase {
     }
 
     pub(crate) fn add_fragment(&self, fragment: Fragment) {
-        self.fragments.borrow_mut().push(fragment);
+        let mut fragments = self.fragments.borrow_mut();
+        // Aegis patch 94: most boxes have one, and a list that grows takes room for four.
+        if fragments.is_empty() {
+            fragments.reserve_exact(1);
+        }
+        fragments.push(fragment);
     }
 
     pub(crate) fn set_fragment(&self, fragment: Fragment) {

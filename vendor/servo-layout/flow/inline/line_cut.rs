@@ -168,7 +168,7 @@ pub(crate) fn cut_line(
         PhysicalPoint::new(sign_start, end.baseline - metrics.ascent),
         PhysicalSize::new(sign_width, metrics.line_gap),
     );
-    *line.cut.borrow_mut() = Some(LineCut {
+    *line.cut.borrow_mut() = Some(Box::new(LineCut {
         at,
         right_to_left,
         by_clamp,
@@ -193,7 +193,7 @@ pub(crate) fn cut_line(
             is_upright: false,
         }),
         clip_id: ClipId::INVALID,
-    });
+    }));
 }
 
 /// Where the letters and other things in a line begin and end, that can only be hidden as a whole.

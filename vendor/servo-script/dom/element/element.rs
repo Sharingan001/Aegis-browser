@@ -234,6 +234,10 @@ pub struct Element {
     selector_flags: AtomicUsize,
     rare_data: DomRefCell<Option<Box<ElementRareData>>>,
 
+    /// <https://dom.spec.whatwg.org/#dom-element-customelementregistry>
+    /// Aegis patch 94: nearly every element has one, so each had rare data only for it.
+    custom_element_registry: MutNullableDom<CustomElementRegistry>,
+
     /// Style data for this node. This is accessed and mutated by style
     /// passes and is used to lay out this node and populate layout data.
     #[no_trace]
@@ -348,6 +352,7 @@ impl Element {
             state: Cell::new(state),
             selector_flags: Default::default(),
             rare_data: Default::default(),
+            custom_element_registry: Default::default(),
             style_data: Default::default(),
         }
     }
@@ -1985,17 +1990,13 @@ impl Element {
     pub(crate) fn set_custom_element_registry(
         &self,
         registry: Option<&CustomElementRegistry>,
-        no_gc: &NoGC,
+        _: &NoGC,
     ) {
-        self.ensure_rare_data(no_gc).custom_element_registry = registry.map(Dom::from_ref);
+        self.custom_element_registry.set(registry);
     }
 
     pub(crate) fn custom_element_registry(&self) -> Option<DomRoot<CustomElementRegistry>> {
-        self.rare_data()
-            .as_ref()?
-            .custom_element_registry
-            .as_deref()
-            .map(DomRoot::from_ref)
+        self.custom_element_registry.get()
     }
 
     pub(crate) fn attrs(&self) -> &AttributeStorage {

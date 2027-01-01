@@ -11,3 +11,5 @@ say what pages expect of it.
 
 Aegis patches 86, 87, 88, 90 and 91 (D-093 to D-095): the question for the mouse at most ten times a second; hidden pages take less power; films come
 in two parts; the layout finds the place of one element on its own; kinds of elements are found by name.
+
+Aegis patch 94 (D-096): an element points to its registry of custom elements itself.

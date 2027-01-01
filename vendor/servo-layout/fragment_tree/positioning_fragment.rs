@@ -53,14 +53,14 @@ pub(crate) struct PositioningFragment {
     pub line_end: Option<LineEnd>,
 
     /// Aegis patch 26: where the rest of this line is hidden, if it is.
-    pub cut: AtomicRefCell<Option<LineCut>>,
+    pub cut: AtomicRefCell<Option<Box<LineCut>>>,
 
     /// Aegis patch 51: whether this is a column. One can scroll to its edge, also if the text in
     /// it is shorter.
     is_column: bool,
 
     /// Aegis patch 51: set if the box around it was cut and is one that others are placed in.
-    pub column_strip: Option<ColumnStrip>,
+    pub column_strip: Option<Box<ColumnStrip>>,
 
     /// The containing spatial tree node of this [`PositioningFragment`]. This is assigned
     /// during `StackingContextTree` construction, so isn't available before that time.
@@ -134,7 +134,7 @@ impl PositioningFragment {
     ) -> Arc<Self> {
         let info = BaseFragmentInfo::anonymous();
         Arc::new(Self {
-            column_strip,
+            column_strip: column_strip.map(Box::new),
             ..Self::own(info, style, rect, children, is_line_box)
         })
     }

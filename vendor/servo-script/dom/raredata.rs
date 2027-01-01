@@ -19,7 +19,7 @@ use crate::dom::bindings::root::{Dom, MutNullableDom};
 use crate::dom::bindings::trace::HashMapTracedValues;
 use crate::dom::closewatcher::internalclosewatcher::InternalCloseWatcher;
 use crate::dom::customelementregistry::{
-    CustomElementDefinition, CustomElementReaction, CustomElementRegistry, CustomElementState,
+    CustomElementDefinition, CustomElementReaction, CustomElementState,
 };
 use crate::dom::domtokenlist::DOMTokenList;
 use crate::dom::html::htmlelement::{HTMLElement, PopoverState};
@@ -75,8 +75,6 @@ pub(crate) struct ElementRareData {
     pub(crate) custom_element_definition: Option<Rc<CustomElementDefinition>>,
     /// <https://dom.spec.whatwg.org/#concept-element-custom-element-state>
     pub(crate) custom_element_state: CustomElementState,
-    /// <https://dom.spec.whatwg.org/#dom-element-customelementregistry>
-    pub(crate) custom_element_registry: Option<Dom<CustomElementRegistry>>,
     /// The "name" content attribute; not used as frequently as id, but used
     /// in named getter loops so it's worth looking up quickly when present
     #[no_trace]

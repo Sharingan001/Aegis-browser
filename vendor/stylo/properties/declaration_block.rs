@@ -1798,5 +1798,7 @@ pub fn parse_property_declaration_list(
     parser
         .state
         .report_errors_if_needed(parser.context, selectors);
+    // Aegis patch 93: most are never changed, and a large site has a hundred thousand of them.
+    state.output_block.declarations.shrink_to_fit();
     state.output_block
 }

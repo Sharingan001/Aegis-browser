@@ -81,7 +81,8 @@ pub(crate) struct BlockFormattingContext {
 #[derive(Debug, MallocSizeOf)]
 pub(crate) enum BlockContainer {
     BlockLevelBoxes(Vec<ArcRefCell<BlockLevelBox>>),
-    InlineFormattingContext(InlineFormattingContext),
+    /// Aegis patch 94: each block had room for it, also those with only blocks in them.
+    InlineFormattingContext(Box<InlineFormattingContext>),
 }
 
 impl BlockContainer {
