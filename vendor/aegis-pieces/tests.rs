@@ -439,3 +439,62 @@ fn only_large_pictures_come_in_two_parts() {
     assert!(planes::split(&data[1..], width, height).is_none());
     assert!(planes::split(&vec![0; 1280 * 719 * 4], width, height).is_none());
 }
+
+/// What is kept up to date with each sample is what counting all of them would give, in any order and
+/// after anything was removed (D-098).
+#[test]
+fn the_parts_are_right_without_counting_all() {
+    let (film, _) = film(Container::Mp4, H264);
+    let Next::Sample(like) = film.next(Kind::Picture, &mut Place::new(0)) else {
+        panic!("no picture")
+    };
+    let sample = |time: Time, length: Time, key: bool| Sample {
+        time,
+        decode: time,
+        length,
+        key,
+        ..like.clone()
+    };
+    // One after the other, nothing is counted.
+    let mut track = Track::new(like.format.clone());
+    for n in 0..5000 {
+        track.put(sample(n * SECOND / 60, SECOND / 60, n % 60 == 0));
+        assert!(!track.recount && track.ranges.len() == 1);
+    }
+    assert_eq!(track.ranges, track.counted());
+
+    let mut state = 7_u64;
+    let mut number = |below: u64| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        ((state >> 33) % below) as Time
+    };
+    let (mut kept, mut counted) = (0, 0);
+    for _ in 0..60 {
+        let mut track = Track::new(like.format.clone());
+        for _ in 0..200 {
+            match number(12) {
+                0 => {
+                    let from = number(90) * SECOND;
+                    track.remove(from..from + number(8) * SECOND);
+                }
+                1 => track.forget(number(40) * SECOND),
+                2 => track.run = None,
+                _ => {
+                    // Some touch, some leave a small or a large gap, some lie in others.
+                    let time = number(900) * SECOND / 10 + number(3) * JOINED / 2;
+                    let length = SECOND / 20 + number(5) * SECOND / 20;
+                    track.put(sample(time, length, number(3) > 0));
+                }
+            }
+            match track.recount {
+                true => counted += 1,
+                false => kept += 1,
+            }
+            track.look();
+            assert_eq!(track.ranges, track.counted());
+            let bytes: usize = track.samples.values().map(|s| s.data.len()).sum();
+            assert_eq!(track.bytes, bytes);
+        }
+    }
+    assert!(kept > 2000 && counted > 500, "{kept} kept, {counted} counted");
+}

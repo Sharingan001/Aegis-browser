@@ -225,7 +225,10 @@ struct Track {
     format: Arc<Format>,
     samples: BTreeMap<Time, Sample>,
     bytes: usize,
+    /// The parts of the film that are there, in order, with gaps between them.
     ranges: Vec<Range<Time>>,
+    /// Something went, so the parts have to be counted anew.
+    recount: bool,
     /// The end of the last sample of this run of pieces, in the order of decoding and of showing.
     run: Option<(Time, Time)>,
     needs_key: bool,
@@ -238,6 +241,7 @@ impl Track {
             samples: BTreeMap::new(),
             bytes: 0,
             ranges: Vec::new(),
+            recount: false,
             run: None,
             needs_key: true,
         }
@@ -246,6 +250,7 @@ impl Track {
     fn take(&mut self, decode: Time) {
         if let Some(sample) = self.samples.remove(&decode) {
             self.bytes -= sample.data.len();
+            self.recount = true;
         }
     }
 
@@ -258,6 +263,7 @@ impl Track {
             let rest = self.samples.split_off(&keep);
             let gone = std::mem::replace(&mut self.samples, rest);
             self.bytes -= gone.values().map(|s| s.data.len()).sum::<usize>();
+            self.recount = true;
             self.look();
         }
     }
@@ -306,19 +312,45 @@ impl Track {
         self.run = Some((sample.decode + sample.length, shown));
         self.take(sample.decode);
         self.bytes += sample.data.len();
+        if !self.recount {
+            self.add_range(sample.time..sample.end());
+        }
         self.samples.insert(sample.decode, sample);
     }
 
+    /// One more sample is there. Pieces nearly always follow each other, and counting all samples
+    /// for each of them took four times as long for a film of twice the length (D-098).
+    fn add_range(&mut self, part: Range<Time>) {
+        let near = |end: Time| end.saturating_add(JOINED);
+        let first = self.ranges.partition_point(|r| near(r.end) < part.start);
+        let touched = self.ranges[first..].partition_point(|r| r.start <= near(part.end));
+        let touched = first..first + touched;
+        let whole = self.ranges[touched.clone()]
+            .iter()
+            .fold(part, |a, b| a.start.min(b.start)..a.end.max(b.end));
+        self.ranges.splice(touched, [whole]);
+    }
+
+    /// Brings the parts up to date after something went.
     fn look(&mut self) {
+        if std::mem::take(&mut self.recount) {
+            self.ranges = self.counted();
+        }
+    }
+
+    fn counted(&self) -> Vec<Range<Time>> {
         let mut parts: Vec<Range<Time>> = self.samples.values().map(|s| s.time..s.end()).collect();
         parts.sort_unstable_by_key(|part| part.start);
-        self.ranges.clear();
+        let mut ranges: Vec<Range<Time>> = Vec::new();
         for part in parts {
-            match self.ranges.last_mut() {
-                Some(last) if part.start <= last.end + JOINED => last.end = last.end.max(part.end),
-                _ => self.ranges.push(part),
+            match ranges.last_mut() {
+                Some(last) if part.start <= last.end.saturating_add(JOINED) => {
+                    last.end = last.end.max(part.end);
+                }
+                _ => ranges.push(part),
             }
         }
+        ranges
     }
 
     fn remove(&mut self, part: Range<Time>) {

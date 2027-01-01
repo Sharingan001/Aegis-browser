@@ -2821,3 +2821,29 @@ same, also as a script and in parts, and do not come from the server again), thr
 **Found on the way: a program can open the sandbox of pages a little.** From one day to the next, no live test started. A page process could reach the ports of this computer (127.0.0.1), which Windows forbids it. The cause was OpenNetLimit, a program that limits
 the network, with its driver WinDivert, installed the evening before. Without it, the ports were closed again at once. Pages could still not reach the internet on their own, and ordinary requests of a page for this computer are refused by Aegis itself (D-076). What was missing
 is the second wall, for a page that has taken over its process. The tests noticed, but Aegis itself does not. See `VERIFY.md`.
+
+## D-098 - 2027-01-02 - The film reader and the ad blocker, measured with Fast Anything
+
+**Asked by the owner:** to use <https://github.com/EL4CTEO/fast-anything>. It runs a command, names the lines that take the time, and after a change compares speed and result. It fits commands that end, so it cannot measure the browser as a whole, but it can measure parts of it.
+Version 4.5.1 was downloaded with the owner's yes, compared with the published checksum, and run from a folder for tests. Nothing was installed, and Aegis does not contain anything of it.
+
+**What was measured,** in a small project apart from Aegis with the same lists and films:
+
+| Part | Result |
+|---|---|
+| Ad blocker, 300,000 requests | 4 millionths of a second for each. The time is spread over the matching itself. Nothing to repair |
+| Ad blocker, reading the lists | 120 ms at each start, in the background |
+| Film reader (`vendor/aegis-pieces`), 20 minutes each of four kinds of film | 74 % of the time in one place, `Track::look`: for each new part of a film it sorted all its pictures again. A film of twice the length took four times as long |
+
+**Repair:** the list of what is there is kept up to date with each picture. All are counted again only after something was removed.
+
+| Length of each film | Before | Now |
+|---|---|---|
+| 20 minutes | 945 ms | 205 ms |
+| 40 minutes | 3,867 ms | 383 ms |
+
+**What a user notices: hardly anything.** Aegis keeps only some minutes of a film, and there it was about 0.04 ms for each part that arrives. The repair matters where much is kept, such as long sound.
+
+**Not done:** storing the finished rules of the ad blocker, to save the 120 ms. The library does not check such a file against changes, and says so, and nobody waits for it in the usual case.
+
+**Tests:** `the_parts_are_right_without_counting_all` (`cargo test -p aegis-pieces --lib`): 12,000 random steps, each compared with counting everything.
