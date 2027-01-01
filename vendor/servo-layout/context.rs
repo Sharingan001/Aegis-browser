@@ -47,6 +47,9 @@ pub(crate) struct LayoutContext<'a> {
     /// Aegis patch 46: the containers that were laid out.
     pub containers: Mutex<FxHashSet<OpaqueNode>>,
 
+    /// Aegis patch 85: elements that only have another opacity.
+    pub faded: Mutex<Vec<OpaqueNode>>,
+
     /// An [`ImageResolver`] used for resolving images during box and fragment
     /// tree construction. Later passed to display list construction.
     pub image_resolver: Arc<ImageResolver>,

@@ -93,6 +93,7 @@ pub fn install(asks: fs::File, sound: fs::File) {
         windows_can_play() && is_fast && has_decoder(kind, format)
     });
     std::thread::spawn(move || speak(asks, sound));
+    let _ = aegis_pieces::quiet::WATCH.set(save_power);
     ServoMedia::init_with_backend(|| Box::new(Media));
     // Waits until it is there.
     ServoMedia::get();
@@ -1153,13 +1154,20 @@ impl Shared {
         self.download.rest();
         let mut state = self.state.lock().unwrap();
         while !state.stopped && state.seek.is_none() && (over || !state.runs()) {
-            state.resting = true;
+            if !state.resting {
+                state.resting = true;
+                drop(state);
+                save_power();
+                state = self.state.lock().unwrap();
+                continue;
+            }
             state = self.changed.wait(state).unwrap();
         }
         state.resting = false;
         state.ready = false;
         let stopped = state.stopped;
         drop(state);
+        save_power();
         self.download.change(|bytes| bytes.resting = false);
         !stopped
     }
@@ -1875,8 +1883,31 @@ fn players_of(id: &ClientContextId) -> Vec<Arc<Shared>> {
 /// Call it without holding the state of a player.
 fn wake_speakers() {
     // With the lock, so that `speak` cannot miss it between looking and waiting.
-    let _players = PLAYERS.lock().unwrap();
+    let players = PLAYERS.lock().unwrap();
     WAKE.notify_all();
+    drop(players);
+    save_power();
+}
+
+/// A page that nobody sees or hears takes less power (D-094). Call it after each change, and without
+/// holding the state of a player.
+fn save_power() {
+    static SAVES: Mutex<bool> = Mutex::new(false);
+    let is_heard = |player: Arc<Shared>| {
+        let state = player.state.lock().unwrap();
+        state.runs() && !state.resting && state.gain() > 0.0
+    };
+    let mut saves = SAVES.lock().unwrap();
+    let hidden = aegis_pieces::quiet::is_hidden();
+    let wanted = hidden && {
+        let players = PLAYERS.lock().unwrap();
+        let players: Vec<_> = players.iter().filter_map(Weak::upgrade).collect();
+        !players.into_iter().any(is_heard)
+    };
+    if wanted != *saves {
+        *saves = wanted;
+        crate::system::less_power(wanted);
+    }
 }
 
 fn mix(frames: usize, delay: f64) -> Option<Vec<Frame>> {

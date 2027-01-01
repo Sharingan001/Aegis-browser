@@ -70,7 +70,10 @@ fn main() -> ExitCode {
     let mut early = arguments.get(5);
     let early_seconds = arguments.get(6).map_or(10., |s| s.parse().unwrap());
     let (answer, answers) = channel();
-    while started.elapsed() < Duration::from_secs(seconds + 3) {
+    // A large page needs a while to count its memory.
+    let counts = std::env::var_os("AEGIS_MEMORY").is_some();
+    let after = if counts { 15 } else { 3 };
+    while started.elapsed() < Duration::from_secs(seconds + after) {
         let _ = woken.recv_timeout(Duration::from_millis(16));
         for event in engine.pump() {
             match event {
@@ -98,7 +101,7 @@ fn main() -> ExitCode {
         }
         if !asked && started.elapsed() > Duration::from_secs(seconds) {
             asked = true;
-            if std::env::var_os("AEGIS_MEMORY").is_some() {
+            if counts {
                 engine.report_memory(|line| println!("MEMORY {line}"));
             }
             let answer = answer.clone();

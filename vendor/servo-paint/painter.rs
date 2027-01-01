@@ -143,6 +143,13 @@ pub(crate) struct Painter {
 
     /// A counter used to generate new property binding keys for [`WebView`]s.
     property_binding_key_counter: Cell<u64>,
+
+    /// Aegis patch 85: whether WebRender does not know all [`PipelineDetails::opacities`] yet.
+    opacities_changed: Cell<bool>,
+
+    /// Aegis patch 86: in so many pictures something may lie elsewhere than before. The next one can
+    /// still be from before the change.
+    moved: Cell<u8>,
 }
 
 impl Drop for Painter {
@@ -331,6 +338,8 @@ impl Painter {
                 (*timer_refresh_driver).clone(),
             ),
             property_binding_key_counter: Default::default(),
+            opacities_changed: Default::default(),
+            moved: Cell::new(2),
         };
         painter.assert_gl_framebuffer_complete();
         painter.clear_background(clear_color);
@@ -357,8 +366,10 @@ impl Painter {
             })
             .collect();
 
-        let dynamic_properties_updated =
-            self.web_content_animator.update(&self.webview_renderers) || need_zoom;
+        let dynamic_properties_updated = self.web_content_animator.update(&self.webview_renderers) ||
+            need_zoom ||
+            // Aegis patch 85.
+            self.opacities_changed.take();
         self.maybe_send_scroll_and_dynamic_property_updates_transaction(
             dynamic_properties_updated,
             scroll_offset_updates,
@@ -717,9 +728,21 @@ impl Painter {
                 })
             })
             .collect();
+        // Aegis patch 85.
+        let floats = self
+            .webview_renderers
+            .values()
+            .filter(|webview_renderer| !webview_renderer.hidden())
+            .flat_map(|webview_renderer| webview_renderer.pipelines.values())
+            .flat_map(|details| details.opacities.iter())
+            .map(|(key, value)| PropertyValue {
+                key: PropertyBindingKey::new(*key),
+                value: *value,
+            })
+            .collect();
         transaction.append_dynamic_properties(DynamicProperties {
             transforms,
-            floats: Vec::new(),
+            floats,
             colors,
         });
     }
@@ -801,6 +824,7 @@ impl Painter {
     /// for each visible top-level browsing context, applying a transformation on the root for
     /// pinch zoom, page zoom, and HiDPI scaling.
     fn send_root_pipeline_display_list(&mut self) {
+        self.moved.set(2);
         let mut transaction = Transaction::new();
         self.send_root_pipeline_display_list_in_transaction(&mut transaction);
         self.generate_frame(&mut transaction, RenderReasons::SCENE);
@@ -855,6 +879,7 @@ impl Painter {
 
         if !scroll_offset_updates.is_empty() {
             self.scroll_steps.sent_with(&mut transaction);
+            self.moved.set(2);
         }
         for update in scroll_offset_updates {
             transaction.set_scroll_offsets(
@@ -1084,6 +1109,27 @@ impl Painter {
             .display_list_epoch = Some(Epoch(epoch.0));
     }
 
+    /// Aegis patch 85. Goes to WebRender with the next picture (`perform_updates`), always in the
+    /// same way, so that no older number comes after a newer one.
+    pub(crate) fn set_opacities(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: WebRenderPipelineId,
+        opacities: Vec<(u64, f32)>,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
+        for (key, opacity) in opacities {
+            // Only what is in the list of this page.
+            if let Some(known) = details.opacities.get_mut(&key) {
+                *known = opacity;
+                self.opacities_changed.set(true);
+            }
+        }
+    }
+
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn handle_new_display_list(
         &mut self,
@@ -1123,6 +1169,16 @@ impl Painter {
             display_list_info.iframes,
         );
         details.viewport_scale = Some(display_list_info.viewport_details.hidpi_scale_factor);
+
+        // Aegis patch 85: WebRender still has the numbers of before, and takes them rather than
+        // those in the list. The first half of a key says to which process it belongs.
+        let of_this_process = |(key, _): &(u64, f32)| key >> 32 == u64::from(pipeline_id.0);
+        let opacities = display_list_info.opacities.into_iter();
+        let opacities = opacities.filter(of_this_process).collect();
+        if details.opacities != opacities {
+            details.opacities = opacities;
+            self.opacities_changed.set(true);
+        }
 
         let epoch = display_list_info.epoch.into();
         // Aegis patch 83.
@@ -1179,6 +1235,7 @@ impl Painter {
         }
 
         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
+        self.moved.set(2);
 
         self.update_transaction_with_all_scroll_offsets(&mut transaction);
         self.send_transaction(transaction);
@@ -1638,7 +1695,9 @@ impl Painter {
     }
 
     pub(crate) fn handle_new_webrender_frame_ready(&self, repaint_needed: bool) {
-        if repaint_needed {
+        // Aegis patch 86: a film or an animated picture moves nothing below the mouse.
+        if repaint_needed && self.moved.get() > 0 {
+            self.moved.update(|pictures| pictures - 1);
             self.refresh_cursor()
         }
 

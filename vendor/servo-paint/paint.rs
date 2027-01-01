@@ -490,6 +490,11 @@ impl Paint {
                     painter.update_epoch(webview_id, pipeline_id, epoch);
                 }
             },
+            PaintMessage::SetOpacities(webview_id, pipeline_id, opacities) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.set_opacities(webview_id, pipeline_id, opacities);
+                }
+            },
             PaintMessage::SendDisplayList {
                 webview_id,
                 display_list_descriptor,

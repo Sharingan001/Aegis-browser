@@ -2797,8 +2797,9 @@ const_assert!(std::mem::size_of::<longhands::${longhand.ident}::SpecifiedValue>(
 % endfor
 
 % if engine == "servo":
-% for effect_name in ["repaint", "recalculate_overflow", "rebuild_stacking_context", "rebuild_box"]:
-pub(crate) fn restyle_damage_${effect_name} (old: &ComputedValues, new: &ComputedValues) -> bool {
+## Aegis patch 85: once more for all but `opacity`.
+% for effect_name, suffix, left_out in [("repaint", "", ""), ("repaint", "_besides_opacity", "opacity"), ("recalculate_overflow", "", ""), ("rebuild_stacking_context", "", ""), ("rebuild_box", "", "")]:
+pub(crate) fn restyle_damage_${effect_name}${suffix} (old: &ComputedValues, new: &ComputedValues) -> bool {
     % for style_struct in data.active_style_structs():
         <% longhands_affected = [effect_name in longhand.servo_restyle_damage.split() for longhand in style_struct.longhands if not longhand.logical] %>
         % if any(longhands_affected):
@@ -2807,7 +2808,7 @@ pub(crate) fn restyle_damage_${effect_name} (old: &ComputedValues, new: &Compute
         if !std::ptr::eq(old_${style_struct.name_lower}, new_${style_struct.name_lower}) {
             if
             % for longhand in style_struct.longhands:
-            % if effect_name in longhand.servo_restyle_damage.split() and not longhand.logical:
+            % if effect_name in longhand.servo_restyle_damage.split() and not longhand.logical and longhand.ident != left_out:
                 old_${style_struct.name_lower}.${longhand.ident} != new_${style_struct.name_lower}.${longhand.ident} ||
             % endif
             % endfor

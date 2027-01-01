@@ -455,6 +455,13 @@ impl<'a> ElementDamageSet<'a> {
         // structures' style references.
         if !self.on_element.is_empty() && !will_rebuild_box {
             self.node.repair_style(&layout_context.style_context);
+
+            // Aegis patch 85.
+            if self.on_element.contains(RestyleDamage::OPACITY.into()) &&
+                !self.on_element.contains(LayoutDamage::Repaint)
+            {
+                layout_context.faded.lock().push(self.node.opaque());
+            }
         }
 
         damage_for_parent

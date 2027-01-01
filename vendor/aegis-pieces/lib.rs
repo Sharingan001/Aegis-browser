@@ -9,6 +9,7 @@
 
 pub mod live;
 mod mp4;
+pub mod quiet;
 mod webm;
 
 use std::collections::{BTreeMap, HashMap};

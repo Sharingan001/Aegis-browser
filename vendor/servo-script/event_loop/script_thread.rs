@@ -2883,11 +2883,20 @@ impl ScriptThread {
         reports_chan.send(ProcessReports::new(reports));
     }
 
+    /// Aegis patch 87: a process whose pages nobody sees takes less power (D-094).
+    fn tell_whether_hidden(&self) {
+        let documents = self.documents.borrow();
+        let mut all = documents.iter().map(|(_, document)| document);
+        let hidden = all.all(|document| document.window().throttled());
+        aegis_pieces::quiet::set_hidden(hidden);
+    }
+
     fn handle_set_throttled_msg(&self, pipeline_id: PipelineId, throttled: bool) {
         let window = self.documents.borrow().find_window(pipeline_id);
         match window {
             Some(window) => {
                 window.set_throttled(throttled);
+                self.tell_whether_hidden();
                 return;
             },
             None => {
@@ -3953,6 +3962,7 @@ impl ScriptThread {
         if incomplete.throttled {
             window.set_throttled(true);
         }
+        self.tell_whether_hidden();
 
         document
     }

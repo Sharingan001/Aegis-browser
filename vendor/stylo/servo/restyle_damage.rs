@@ -15,7 +15,7 @@ use crate::matching::{StyleChange, StyleDifference};
 use crate::properties::{
     ComputedValues, all_inherited_style_structs_equal, restyle_damage_rebuild_box,
     restyle_damage_rebuild_stacking_context, restyle_damage_recalculate_overflow,
-    restyle_damage_repaint, style_structs,
+    restyle_damage_repaint, restyle_damage_repaint_besides_opacity, style_structs,
 };
 use crate::values::computed::Perspective;
 use crate::values::computed::basic_shape::ClipPath;
@@ -48,6 +48,10 @@ bitflags! {
         ///
         /// Propagates both up and down the flow tree.
         const RELAYOUT = 0b1111;
+
+        /// Aegis patch 85: a translucent box gets another opacity, and nothing else changes. This is
+        /// one of the bits that layout takes for its own, which has it only together with others.
+        const OPACITY = 0b1_0000;
     }
 }
 
@@ -132,6 +136,7 @@ impl fmt::Display for ServoRestyleDamage {
                 "Recalculate overflow",
             ),
             (ServoRestyleDamage::RELAYOUT, "Relayout"),
+            (ServoRestyleDamage::OPACITY, "Opacity"),
         ];
 
         for &(damage, damage_str) in &to_iter {
@@ -179,6 +184,11 @@ fn compute_damage(old: &ComputedValues, new: &ComputedValues) -> ServoRestyleDam
     } else if augmented_restyle_damage_rebuild_stacking_context(old, new) {
         ServoRestyleDamage::REBUILD_STACKING_CONTEXT
     } else if restyle_damage_repaint(old, new) {
+        // Aegis patch 85. What cannot be seen at all counts as not painted (paint timing).
+        let (before, now) = (old.get_effects().opacity, new.get_effects().opacity);
+        if before > 0.0 && now > 0.0 && !restyle_damage_repaint_besides_opacity(old, new) {
+            return ServoRestyleDamage::OPACITY;
+        }
         ServoRestyleDamage::REPAINT
     } else {
         ServoRestyleDamage::empty()

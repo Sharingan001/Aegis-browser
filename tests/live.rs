@@ -182,6 +182,7 @@ const SCENARIOS: &[Scenario] = &[
         "guarded_asks_for_the_camera_each_time",
         guarded_asks_for_the_camera_each_time,
     ),
+    ("hidden_pages_take_less_power", hidden_pages_take_less_power),
     ("scroll_bars_work", scroll_bars_work),
     (
         "tabs_rest_only_if_nothing_is_lost",
@@ -1112,6 +1113,33 @@ fn run_pages(token: String) {
 }
 
 /// The processes that run pages for this one, found through their starters.
+/// Whether Windows runs this process with little power.
+fn saves_power(process: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::*;
+    let mut state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ..Default::default()
+    };
+    // SAFETY: plain questions about a process of this test.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
+        let size = size_of_val(&state) as u32;
+        let known = GetProcessInformation(
+            process,
+            ProcessPowerThrottling,
+            (&raw mut state).cast(),
+            size,
+        );
+        let class = GetPriorityClass(process);
+        CloseHandle(process);
+        assert!(known != 0 && class != 0);
+        let slow = state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0;
+        assert_eq!(slow, class == IDLE_PRIORITY_CLASS);
+        slow
+    }
+}
+
 fn page_processes() -> Vec<u32> {
     let script = format!(
         "$all = Get-CimInstance Win32_Process -Filter \"Name = '{}'\"
@@ -5574,33 +5602,72 @@ fn tabs_rest_only_if_nothing_is_lost(dir: &Path) {
     assert!(rests(&mut b), "the page after it");
 }
 
+/// What a server sends of a film of three seconds with sound.
+fn part_of_clip(request: &str) -> Vec<u8> {
+    const CLIP: &[u8] = include_bytes!("media/clip.mp4");
+    let from: usize = request
+        .lines()
+        .find_map(|line| {
+            let line = line.to_lowercase();
+            let range = line.strip_prefix("range: bytes=")?;
+            range.split('-').next()?.parse().ok()
+        })
+        .unwrap_or(0);
+    let size = CLIP.len();
+    let head = format!(
+        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\n\
+         Content-Length: {}\r\nContent-Range: bytes {from}-{}/{size}\r\n\
+         Connection: close\r\n\r\n",
+        size - from,
+        size - 1,
+    );
+    [head.as_bytes(), &CLIP[from..]].concat()
+}
+
+/// Nobody waits for a page that is not shown, so it gets the cool cores of the processor, unless
+/// somebody hears it (D-094).
+fn hidden_pages_take_less_power(dir: &Path) {
+    let server = Server::listen(|mut stream, _| {
+        let request = read_request(&mut stream);
+        let _ = stream.write_all(&match request.contains("/clip.mp4") {
+            true => part_of_clip(&request),
+            false => page(
+                "",
+                "<title>start</title><audio id=a src=/clip.mp4 loop></audio>",
+            ),
+        });
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("start");
+    let page = *page_processes().last().unwrap();
+    assert!(page_processes().iter().all(|page| !saves_power(*page)));
+    b.tab.hide();
+    b.wait("less power", |_| saves_power(page));
+    b.tab.show();
+    b.wait("full power", |_| !saves_power(page));
+    // The user hears it in another tab.
+    b.click(5.0, 5.0);
+    b.js("a.volume = 0.02; a.play(); 0");
+    b.wait("the sound", |b| {
+        b.js("String(a.currentTime > 0.2)") == text("true")
+    });
+    b.tab.hide();
+    b.settle();
+    assert!(!saves_power(page));
+    b.js("a.pause(); 0");
+    b.wait("less power", |_| saves_power(page));
+}
+
 /// A film with sound plays, jumps and ends, but makes no sound before the user has clicked (D-052).
 fn sound_and_video_play(dir: &Path) {
-    const CLIP: &[u8] = include_bytes!("media/clip.mp4");
     let server = Server::listen(|mut stream, seen| {
         let request = read_request(&mut stream);
         let path = request.split(' ').nth(1).unwrap_or("").to_owned();
-        let from: usize = request
-            .lines()
-            .find_map(|line| {
-                let line = line.to_lowercase();
-                let range = line.strip_prefix("range: bytes=")?;
-                range.split('-').next()?.parse().ok()
-            })
-            .unwrap_or(0);
+        let clip = part_of_clip(&request);
         seen.lock().unwrap().push(request);
         let answer = match path.as_str() {
-            "/clip.mp4" => {
-                let size = CLIP.len();
-                let head = format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\n\
-                     Content-Length: {}\r\nContent-Range: bytes {from}-{}/{size}\r\n\
-                     Connection: close\r\n\r\n",
-                    size - from,
-                    size - 1,
-                );
-                [head.as_bytes(), &CLIP[from..]].concat()
-            }
+            "/clip.mp4" => clip,
             "/" => page(
                 "",
                 "<title>start</title><body style='margin: 0'>

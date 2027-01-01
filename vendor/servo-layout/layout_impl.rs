@@ -92,7 +92,8 @@ use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap, Accessi
 use crate::containers::note_sizes;
 use crate::context::{CachedImageOrError, ImageResolver, LayoutContext};
 use crate::display_list::{
-    DisplayListBuilder, HitTest, MaskStore, PaintTimingHandler, PlacedPicture, StackingContextTree,
+    DisplayListBuilder, HitTest, MaskStore, Opacities, PaintTimingHandler, PlacedPicture,
+    StackingContextTree,
     tell_where_pictures_are,
     TopLayerContents,
 };
@@ -234,6 +235,9 @@ pub struct LayoutThread {
 
     /// What builds the display lists of this page (Aegis patch 82).
     display_list_builder: RefCell<Option<webrender_api::DisplayListBuilder>>,
+
+    /// The translucent boxes (Aegis patch 85).
+    opacities: Opacities,
 
     /// Aegis patch 50: styles of elements that are not shown, and the version of the document that
     /// they belong to. Emptied by every layout and by every change of the document.
@@ -846,7 +850,8 @@ impl Layout for LayoutThread {
     }
 
     fn needs_new_display_list(&self) -> bool {
-        self.need_new_display_list.get()
+        // Aegis patch 85: the new numbers go with the next picture, too.
+        self.need_new_display_list.get() || self.opacities.has_changed()
     }
 
     fn set_needs_new_display_list(&self) {
@@ -985,6 +990,7 @@ impl LayoutThread {
             masks: RefCell::new(masks),
             pictures: Default::default(),
             display_list_builder: Default::default(),
+            opacities: Default::default(),
             hidden_styles: Default::default(),
             paint_api: config.paint_api,
             stylist: Stylist::new(device, QuirksMode::NoQuirks),
@@ -1062,7 +1068,7 @@ impl LayoutThread {
             necessary_phases,
             ReflowPhases::StackingContextTreeConstruction | ReflowPhases::DisplayListConstruction
         );
-        !self.need_new_display_list.get()
+        !self.needs_new_display_list()
     }
 
     fn maybe_print_reflow_event(&self, reflow_request: &ReflowRequest) {
@@ -1232,6 +1238,15 @@ impl LayoutThread {
         }
         if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
             reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
+        } else if self.opacities.has_changed() &&
+            !self.need_new_display_list.get() &&
+            ReflowPhases::necessary(&reflow_request.reflow_goal)
+                .contains(ReflowPhases::DisplayListConstruction)
+        {
+            // Aegis patch 85.
+            let changed = self.opacities.take_changed();
+            self.paint_api
+                .set_opacities(self.webview_id, self.id.into(), changed);
         }
         if self.handle_update_scroll_node_request(&reflow_request) {
             reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
@@ -1444,6 +1459,7 @@ impl LayoutThread {
             font_context: self.font_context.clone(),
             iframe_sizes: Mutex::default(),
             containers: Mutex::default(),
+            faded: Mutex::default(),
             allow_parallel_layout: rayon_pool.is_some(),
             image_resolver: image_resolver.clone(),
             painter_id: self.webview_id.into(),
@@ -1555,6 +1571,14 @@ impl LayoutThread {
             self.need_new_stacking_context_tree.set(true);
         }
         if damage.contains(LayoutDamage::Repaint) {
+            self.need_new_display_list.set(true);
+        }
+        // Aegis patch 85.
+        let faded = std::mem::take(&mut *layout_context.faded.lock());
+        if !faded.is_empty() &&
+            !self.need_new_display_list.get() &&
+            !self.opacities.change(&faded)
+        {
             self.need_new_display_list.set(true);
         }
 
@@ -1774,6 +1798,7 @@ impl LayoutThread {
             self.stylist.device(),
             self.pictures.borrow_mut().insert(Vec::new()),
             &mut self.display_list_builder.borrow_mut(),
+            &self.opacities,
         );
         tell_where_pictures_are(
             &stacking_context_tree.paint_info,

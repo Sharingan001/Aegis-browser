@@ -78,6 +78,9 @@ pub(crate) struct PipelineDetails {
     /// interaction.
     pub animations: PipelineAnimations,
 
+    /// Aegis patch 85: the keys of translucent boxes, and how opaque they are now.
+    pub opacities: FxHashMap<u64, f32>,
+
     /// Aegis patch 83.
     pub colors: PageColors,
 }
@@ -111,6 +114,7 @@ impl PipelineDetails {
             exited: PipelineExitSource::empty(),
             display_list_epoch: None,
             animations: Default::default(),
+            opacities: Default::default(),
             colors: Default::default(),
         }
     }

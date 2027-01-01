@@ -9,9 +9,12 @@ use std::sync::{Arc, OnceLock};
 
 use aegis_pieces::{Codec, Film, Format, Kind, Next, Place, SECOND, Sample};
 use windows::Win32::Foundation::{E_ABORT, HMODULE};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter, IDXGIFactory6,
+};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::Storage::Packaging::Appx::{
     GetPackagePathByFullName, GetPackagesByPackageFamily,
@@ -294,20 +297,30 @@ fn decoders(kind: GUID, format: GUID) -> Vec<IMFActivate> {
 }
 
 thread_local! {
-    /// The graphics card, once this thread has asked for it. `Some(None)` if it cannot decode VP9
-    /// in 4K, or if it has failed.
+    /// The graphics card, once this thread has asked for it. `Some(None)` if there is none, or if it
+    /// has failed.
     static GRAPHICS: RefCell<Option<Option<Graphics>>> = const { RefCell::new(None) };
 }
 
-fn card() -> Option<Graphics> {
-    GRAPHICS.with_borrow_mut(|card| card.get_or_insert_with(|| graphics().ok()).clone())
+fn card(codec: Codec, size: (u32, u32)) -> Option<Graphics> {
+    GRAPHICS.with_borrow_mut(|card| {
+        let known = card.as_ref();
+        if known.is_none_or(|card| card.as_ref().is_some_and(|card| !card.decodes(codec, size))) {
+            *card = Some(graphics(codec, size).ok());
+        }
+        card.clone().flatten()
+    })
 }
 
 /// Whether a graphics card decodes VP9 in 4K.
 pub fn has_card() -> bool {
     static HAS: OnceLock<bool> = OnceLock::new();
-    *HAS.get_or_init(|| graphics().is_ok())
+    *HAS.get_or_init(|| graphics(Codec::Vp9, (3840, 2160)).is_ok())
 }
+
+/// Films that are at least this large are decoded by the graphics card, if it can. That takes a
+/// tenth of the work and of the power. The small ones of a feed are easy, and many at once.
+const FOR_CARD: u32 = 640 * 360;
 
 #[derive(Clone)]
 struct Graphics {
@@ -316,14 +329,55 @@ struct Graphics {
     manager: IMFDXGIDeviceManager,
 }
 
-fn graphics() -> Result<Graphics> {
+impl Graphics {
+    fn decodes(&self, codec: Codec, (width, height): (u32, u32)) -> bool {
+        let profile = match codec {
+            Codec::H264 => D3D11_DECODER_PROFILE_H264_VLD_NOFGT,
+            Codec::Vp9 => D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
+            Codec::Av1 => D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0,
+            _ => return false,
+        };
+        let wanted = D3D11_VIDEO_DECODER_DESC {
+            Guid: profile,
+            SampleWidth: width,
+            SampleHeight: height,
+            OutputFormat: DXGI_FORMAT_NV12,
+        };
+        // SAFETY: a plain question. Older cards do not know every kind.
+        let ways = self
+            .device
+            .cast::<ID3D11VideoDevice>()
+            .and_then(|device| unsafe { device.GetVideoDecoderConfigCount(&wanted) });
+        ways.is_ok_and(|ways| ways > 0)
+    }
+}
+
+/// The card that needs the least power of those that can decode this. In a laptop that is the one in
+/// the processor, and the other one can rest.
+fn graphics(codec: Codec, size: (u32, u32)) -> Result<Graphics> {
+    // SAFETY: plain calls.
+    let factory: IDXGIFactory6 = unsafe { CreateDXGIFactory1()? };
+    for n in 0.. {
+        // SAFETY: a plain call. It fails after the last card.
+        let card: IDXGIAdapter =
+            unsafe { factory.EnumAdapterByGpuPreference(n, DXGI_GPU_PREFERENCE_MINIMUM_POWER)? };
+        if let Ok(card) = graphics_of(&card)
+            && card.decodes(codec, size)
+        {
+            return Ok(card);
+        }
+    }
+    unreachable!()
+}
+
+fn graphics_of(card: &IDXGIAdapter) -> Result<Graphics> {
     let (mut device, mut manager, mut number) = (None, None, 0);
     // SAFETY: plain calls with places that outlive them. Windows uses the device from several
     // threads, which it must be told.
     unsafe {
         D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
+            card,
+            D3D_DRIVER_TYPE_UNKNOWN,
             HMODULE::default(),
             D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
             None,
@@ -333,18 +387,6 @@ fn graphics() -> Result<Graphics> {
             None,
         )?;
         let device = device.ok_or(Error::from(E_ABORT))?;
-        // Fails without a decoder for it, as on older cards.
-        let ways = device
-            .cast::<ID3D11VideoDevice>()?
-            .GetVideoDecoderConfigCount(&D3D11_VIDEO_DECODER_DESC {
-                Guid: D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
-                SampleWidth: 3840,
-                SampleHeight: 2160,
-                OutputFormat: DXGI_FORMAT_NV12,
-            })?;
-        if ways == 0 {
-            return Err(E_ABORT.into());
-        }
         let _ = device
             .cast::<ID3D11Multithread>()?
             .SetMultithreadProtected(true);
@@ -687,12 +729,10 @@ impl Decoder {
                 if format.codec == Codec::H264 {
                     let _ = wishes.SetUINT32(&MF_LOW_LATENCY, 1);
                 }
-                // For VP9 the processor needs 46 ms for each picture in 4K, but 5 ms for AV1.
-                if format.codec == Codec::Vp9
-                    // The tests have small films, and check this way too.
-                    && (cfg!(test) || format.width * format.height > 1920 * 1088)
+                // The tests have small films, and check this way too.
+                if (cfg!(test) || format.width * format.height >= FOR_CARD)
                     && wishes.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) != 0
-                    && let Some(card) = card()
+                    && let Some(card) = card(format.codec, (format.width, format.height))
                 {
                     let manager = card.manager.as_raw() as usize;
                     step.0

@@ -250,7 +250,7 @@ struct OutOfBandMessage {
     target_process_id: u32,
     channel_handles: Vec<isize>,
     shmem_handles: Vec<(isize, u64)>, // handle and size
-    big_data_receiver_handle: Option<(isize, u64)>, // handle and size
+    big_data_handle: Option<(isize, u64)>, // handle and size
 }
 
 impl OutOfBandMessage {
@@ -259,14 +259,14 @@ impl OutOfBandMessage {
             target_process_id: target_id,
             channel_handles: vec![],
             shmem_handles: vec![],
-            big_data_receiver_handle: None,
+            big_data_handle: None,
         }
     }
 
     fn needs_to_be_sent(&self) -> bool {
         !self.channel_handles.is_empty()
             || !self.shmem_handles.is_empty()
-            || self.big_data_receiver_handle.is_some()
+            || self.big_data_handle.is_some()
     }
 
     /// Accepts handles that are in this process, or moves them here from the page process
@@ -276,7 +276,7 @@ impl OutOfBandMessage {
             .channel_handles
             .iter_mut()
             .chain(self.shmem_handles.iter_mut().map(|(handle, _)| handle))
-            .chain(self.big_data_receiver_handle.iter_mut().map(|(handle, _)| handle));
+            .chain(self.big_data_handle.iter_mut().map(|(handle, _)| handle));
         if self.target_process_id == *CURRENT_PROCESS_ID {
             return sandbox::claim(handles.map(|handle| *handle));
         }
@@ -309,7 +309,7 @@ impl serde_core::Serialize for OutOfBandMessage {
             self.target_process_id,
             &self.channel_handles,
             &self.shmem_handles,
-            &self.big_data_receiver_handle,
+            &self.big_data_handle,
         )
             .serialize(serializer)
     }
@@ -320,13 +320,13 @@ impl<'de> serde_core::Deserialize<'de> for OutOfBandMessage {
     where
         D: serde_core::Deserializer<'de>,
     {
-        let (target_process_id, channel_handles, shmem_handles, big_data_receiver_handle) =
+        let (target_process_id, channel_handles, shmem_handles, big_data_handle) =
             serde_core::Deserialize::deserialize(deserializer)?;
         Ok(OutOfBandMessage {
             target_process_id,
             channel_handles,
             shmem_handles,
-            big_data_receiver_handle,
+            big_data_handle,
         })
     }
 }
@@ -938,7 +938,7 @@ impl MessageReader {
             if let Some(oob) = message.oob_data()? {
                 win32_trace!("[$ {:?}] msg with total {} bytes, {} channels, {} shmems, big data handle {:?}",
                      self.handle, message.data_len, oob.channel_handles.len(), oob.shmem_handles.len(),
-                     oob.big_data_receiver_handle);
+                     oob.big_data_handle);
 
                 for handle in oob.channel_handles {
                     channels.push(OsOpaqueIpcChannel::new(WinHandle::new(HANDLE(handle as _))));
@@ -954,10 +954,12 @@ impl MessageReader {
                     );
                 }
 
-                if oob.big_data_receiver_handle.is_some() {
-                    let (handle, big_data_size) = oob.big_data_receiver_handle.unwrap();
-                    let receiver = OsIpcReceiver::from_handle(WinHandle::new(HANDLE(handle as _)));
-                    big_data = Some(receiver.recv_raw(big_data_size as usize)?);
+                if let Some((handle, size)) = oob.big_data_handle {
+                    let handle = WinHandle::new(HANDLE(handle as _));
+                    let memory = OsIpcSharedMemory::from_handle(handle, size as usize)
+                        .map_err(|_| WinIpcError::ChannelClosed)?;
+                    // A page could still write to it, so nothing is read there, only copied once.
+                    big_data = Some(memory.to_vec());
                 }
             }
 
@@ -1013,42 +1015,6 @@ impl MessageReader {
         self.start_read()
     }
 
-    /// Specialized read for out-of-band data ports.
-    ///
-    /// Here the buffer size is known in advance,
-    /// and the transfer doesn't have our typical message framing.
-    ///
-    /// It's only valid to call this as the one and only call after creating a MessageReader.
-    fn read_raw_sized(mut self, size: usize) -> Result<Vec<u8>, WinIpcError> {
-        assert!(self.read_buf.is_empty());
-
-        self.read_buf.reserve(size);
-        while self.read_buf.len() < size {
-            // Because our handle is asynchronous, we have to do a two-part read --
-            // first issue the operation, then wait for its completion.
-            match self.start_read() {
-                Err(WinIpcError::ChannelClosed) => {
-                    // If the helper channel closes unexpectedly
-                    // (i.e. before supplying the expected amount of data),
-                    // don't report that as a "sender closed" condition on the main channel:
-                    // rather, fail with the actual raw error code.
-                    return Err(WinError::new(ERROR_BROKEN_PIPE.to_hresult(), "ReadFile").into());
-                },
-                Err(err) => return Err(err),
-                Ok(()) => {},
-            };
-            match self.fetch_async_result(BlockingMode::Blocking) {
-                Err(WinIpcError::ChannelClosed) => {
-                    return Err(WinError::new(ERROR_BROKEN_PIPE.to_hresult(), "ReadFile").into());
-                },
-                Err(err) => return Err(err),
-                Ok(()) => {},
-            };
-        }
-
-        Ok(std::mem::take(&mut self.read_buf))
-    }
-
     /// Get raw handle of the receive port.
     ///
     /// This is only for debug tracing purposes, and must not be used for anything else.
@@ -1057,46 +1023,18 @@ impl MessageReader {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum AtomicMode {
-    Atomic,
-    Nonatomic,
-}
-
 /// Write data to a handle.
 ///
-/// In `Atomic` mode, this panics if the data can't be written in a single system call.
-fn write_buf(handle: &WinHandle, bytes: &[u8], atomic: AtomicMode) -> Result<(), WinError> {
-    let total = bytes.len();
-    if total == 0 {
+/// This panics if the data can't be written in a single system call.
+fn write_buf(handle: &WinHandle, bytes: &[u8]) -> Result<(), WinError> {
+    if bytes.is_empty() {
         return Ok(());
     }
-
-    let mut written = 0;
-    while written < total {
-        let mut sz: u32 = 0;
-        let bytes_to_write = &bytes[written..];
-        unsafe { WriteFile(handle.as_raw(), Some(bytes_to_write), Some(&mut sz), None)? }
-        written += sz as usize;
-        match atomic {
-            AtomicMode::Atomic => {
-                if written != total {
-                    panic!("Windows IPC write_buf expected to write full buffer, but only wrote partial (wrote {} out of {} bytes)", written, total);
-                }
-            },
-            AtomicMode::Nonatomic => {
-                win32_trace!(
-                    "[c {:?}] ... wrote {} bytes, total {}/{} err {}",
-                    handle.as_raw(),
-                    sz,
-                    written,
-                    total,
-                    WinError::from_thread()
-                );
-            },
-        }
+    let mut written: u32 = 0;
+    unsafe { WriteFile(handle.as_raw(), Some(bytes), Some(&mut written), None)? }
+    if written as usize != bytes.len() {
+        panic!("Windows IPC write_buf expected to write full buffer, but only wrote partial (wrote {} out of {} bytes)", written, bytes.len());
     }
-
     Ok(())
 }
 
@@ -1263,14 +1201,6 @@ impl OsIpcReceiver {
             result
         }
     }
-
-    /// Does a single explicitly-sized recv from the handle,
-    /// consuming the receiver in the process.
-    ///
-    /// This is used for receiving data from the out-of-band big data buffer.
-    fn recv_raw(self, size: usize) -> Result<Vec<u8>, WinIpcError> {
-        self.reader.into_inner().read_raw_sized(size)
-    }
 }
 
 #[derive(Debug)]
@@ -1350,22 +1280,6 @@ impl OsIpcSender {
         data_len >= bytes_left_for_data
     }
 
-    /// An internal-use-only send method that sends just raw data, with no header.
-    fn send_raw(&self, data: &[u8]) -> Result<(), WinError> {
-        win32_trace!(
-            "[c {:?}] writing {} bytes raw to (pid {}->{})",
-            self.handle.as_raw(),
-            data.len(),
-            *CURRENT_PROCESS_ID,
-            self.get_pipe_server_process_id()?
-        );
-
-        // Write doesn't need to be atomic,
-        // since the pipe is exclusive for this message,
-        // so we don't have to fear intermixing with parts of other messages.
-        write_buf(&self.handle, data, AtomicMode::Nonatomic)
-    }
-
     pub fn send(
         &self,
         data: &[u8],
@@ -1416,10 +1330,11 @@ impl OsIpcSender {
         }
 
         // Do we need to fragment?
-        let big_data_sender: Option<OsIpcSender> =
-            if OsIpcSender::needs_fragmentation(data.len(), &oob) {
-                // We need to create a channel for the big data
-                let (sender, receiver) = channel()?;
+        // Aegis: the big data goes through shared memory. Upstream sends it through a pipe of its
+        // own, and the sender stands still until the other side has read it all. The thread of a
+        // page did so for half of the time while a film played (D-093).
+        let is_big = OsIpcSender::needs_fragmentation(data.len(), &oob);
+        if is_big {
 
                 let (server_h, server_pid) = if server_h.is_valid() {
                     (server_h, server_pid)
@@ -1427,23 +1342,25 @@ impl OsIpcSender {
                     self.get_pipe_server_process_handle_and_pid()?
                 };
 
-                // Put the receiver in the OOB data
-                let handle = receiver.reader.into_inner().handle.take();
-                let mut raw_receiver_handle = move_handle_to_process(handle, &server_h)?;
-                oob.big_data_receiver_handle =
-                    Some((raw_receiver_handle.take_raw().0 as _, data.len() as u64));
+                let memory = OsIpcSharedMemory::new(data.len())?;
+                // SAFETY: new memory of this size, which nobody else knows yet.
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        data.as_ptr(),
+                        memory.view_handle.Value as _,
+                        data.len(),
+                    );
+                }
+                let mut remote_handle = dup_handle_to_process(&memory.handle, &server_h)?;
+                oob.big_data_handle = Some((remote_handle.take_raw().0 as _, data.len() as u64));
                 oob.target_process_id = server_pid;
-
-                Some(sender)
-            } else {
-                None
-            };
+        }
 
         if oob.target_process_id == *CURRENT_PROCESS_ID {
             oob.channel_handles
                 .iter()
                 .chain(oob.shmem_handles.iter().map(|(handle, _)| handle))
-                .chain(oob.big_data_receiver_handle.iter().map(|(handle, _)| handle))
+                .chain(oob.big_data_handle.iter().map(|(handle, _)| handle))
                 .for_each(|handle| sandbox::sent_to_self(*handle));
         }
 
@@ -1453,11 +1370,7 @@ impl OsIpcSender {
             oob_data = postcard::to_allocvec(&oob).unwrap();
         }
 
-        let in_band_data_len = if big_data_sender.is_none() {
-            data.len()
-        } else {
-            0
-        };
+        let in_band_data_len = if is_big { 0 } else { data.len() };
         let header = MessageHeader {
             data_len: in_band_data_len as u32,
             oob_len: oob_data.len() as u32,
@@ -1473,22 +1386,16 @@ impl OsIpcSender {
             full_message.extend_from_slice(header_bytes);
         }
 
-        if let Some(big_data_sender) = big_data_sender {
-            full_message.extend_from_slice(&oob_data);
-            assert!(full_message.len() == full_in_band_len);
-
-            write_buf(&self.handle, &full_message, AtomicMode::Atomic)?;
-            big_data_sender.send_raw(data)?;
-        } else {
+        if !is_big {
             full_message.extend_from_slice(data);
-            full_message.extend_from_slice(&oob_data);
-            assert!(full_message.len() == full_in_band_len);
-
-            // Write needs to be atomic, since otherwise concurrent sending
-            // could result in parts of different messages getting intermixed,
-            // and the receiver would not be able to extract the individual messages.
-            write_buf(&self.handle, &full_message, AtomicMode::Atomic)?;
         }
+        full_message.extend_from_slice(&oob_data);
+        assert!(full_message.len() == full_in_band_len);
+
+        // Write needs to be atomic, since otherwise concurrent sending
+        // could result in parts of different messages getting intermixed,
+        // and the receiver would not be able to extract the individual messages.
+        write_buf(&self.handle, &full_message)?;
 
         Ok(())
     }

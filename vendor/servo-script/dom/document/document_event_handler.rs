@@ -50,6 +50,7 @@ use servo_constellation_traits::{
 use servo_url::ServoUrl;
 use style::Atom;
 use style_traits::CSSPixel;
+use timers::TimerEventRequest;
 use webrender_api::ExternalScrollId;
 
 #[cfg(feature = "gamepad")]
@@ -89,6 +90,7 @@ use crate::dom::window::windowproxy::WindowOpenType;
 use crate::drag::drag_gesture::DragGesture;
 use crate::navigation::navigate;
 use crate::realms::enter_auto_realm;
+use crate::event_loop::script_thread::with_script_thread;
 
 /// A data structure used for tracking the state of a particular mouse button's clicks.
 /// This is used to determine when to fire click events and for click counting. Click
@@ -242,6 +244,10 @@ pub(crate) struct DocumentEventHandler {
     /// The most recent mouse movement point, used for processing `mouseleave` events.
     #[no_trace]
     most_recent_mousemove_point: Cell<Option<Point2D<f32, CSSPixel>>>,
+    /// Aegis patch 86: when the page looked last what lies under the mouse.
+    cursor_refreshed: Cell<Option<Instant>>,
+    /// Aegis patch 86: whether it does so again soon.
+    cursor_waits: Cell<bool>,
     /// The currently set [`Cursor`] or `None` if the `Document` isn't being hovered
     /// by the cursor.
     #[no_trace]
@@ -286,6 +292,8 @@ impl DocumentEventHandler {
             current_active_element: Default::default(),
             most_recently_clicked_element: Default::default(),
             most_recent_mousemove_point: Default::default(),
+            cursor_refreshed: Default::default(),
+            cursor_waits: Default::default(),
             current_cursor: Default::default(),
             active_touch_points: Default::default(),
             touch_sequence_click_allowed: Cell::new(true),
@@ -1020,6 +1028,36 @@ impl DocumentEventHandler {
     }
 
     pub(crate) fn handle_refresh_cursor(&self, cx: &mut JSContext) {
+        // Aegis patch 86: this walks through the whole page, and it was asked with every picture of
+        // the screen. Ten times a second is enough for the shape of the cursor.
+        const PAUSE: Duration = Duration::from_millis(100);
+        let since = self.cursor_refreshed.get().map(|last| last.elapsed());
+        if let Some(rest) = since.and_then(|since| PAUSE.checked_sub(since)) {
+            if !self.cursor_waits.replace(true) {
+                let window = Trusted::new(&*self.window);
+                with_script_thread(|script_thread| {
+                    script_thread.schedule_timer(TimerEventRequest {
+                        callback: Box::new(move || {
+                            let window_again = window.clone();
+                            let window = window.root();
+                            let tasks = window.as_global_scope().task_manager();
+                            tasks
+                                .user_interaction_task_source()
+                                .queue(task!(refresh_cursor: move |cx| {
+                                    let document = window_again.root().Document();
+                                    let handler = document.event_handler();
+                                    handler.cursor_waits.set(false);
+                                    handler.handle_refresh_cursor(cx);
+                                }));
+                        }),
+                        duration: rest,
+                    });
+                });
+            }
+            return;
+        }
+        self.cursor_refreshed.set(Some(Instant::now()));
+
         let Some(most_recent_mousemove_point) = self.most_recent_mousemove_point.get() else {
             return;
         };

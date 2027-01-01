@@ -81,6 +81,7 @@ mod conversions;
 mod gradient;
 mod hit_test;
 mod mask;
+mod opacities;
 mod paint_timing_handler;
 mod paint_traversal;
 mod painted_region;
@@ -91,6 +92,7 @@ pub(crate) mod turned_text;
 
 pub(crate) use hit_test::{ClosestFragmentSearch, HitTest};
 pub(crate) use mask::MaskStore;
+pub(crate) use opacities::Opacities;
 pub(crate) use paint_timing_handler::{
     ContainerTimingRootChain, ContainerTimingRoots, PaintTimingHandler,
 };
@@ -176,6 +178,9 @@ pub(crate) struct DisplayListBuilder<'a> {
 
     /// Where the pictures are (Aegis patch 57).
     pictures: &'a mut Vec<PlacedPicture>,
+
+    /// The translucent boxes (Aegis patch 85).
+    opacities: &'a Opacities,
 }
 
 /// Aegis patch 57: a picture on the page, and how many pixels of the page it covers.
@@ -292,8 +297,10 @@ impl DisplayListBuilder<'_> {
         device: &Device,
         pictures: &mut Vec<PlacedPicture>,
         kept_builder: &mut Option<wr::DisplayListBuilder>,
+        opacities: &Opacities,
     ) -> BuiltDisplayList {
         pictures.clear();
+        opacities.begin();
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
         let pipeline_id = paint_info.pipeline_id;
@@ -345,7 +352,9 @@ impl DisplayListBuilder<'_> {
             masks,
             device,
             pictures,
+            opacities,
         };
+        builder.paint_info.opacities.clear();
 
         // Clear any caret color from previous display list constructions.
         builder.paint_info.caret_property_binding = None;
@@ -371,6 +380,7 @@ impl DisplayListBuilder<'_> {
 
         PaintTraversal::traverse(&stacking_context_tree.root_stacking_context, &mut builder);
         builder.paint_dom_inspector_highlight();
+        opacities.end();
 
         webrender_display_list_builder.end().1
     }
@@ -631,10 +641,14 @@ impl DisplayListBuilder<'_> {
                     .map(|filter| FilterToWebRender::to_webrender(filter, &style))
                     .collect();
                 if effects.opacity != 1.0 {
-                    filters.push(wr::FilterOp::Opacity(
-                        effects.opacity.into(),
+                    // Aegis patch 85: upstream puts only the number there.
+                    let opacity = self.opacities.add(
+                        fragment,
                         effects.opacity,
-                    ));
+                        self.paint_info.pipeline_id,
+                        &mut self.paint_info.opacities,
+                    );
+                    filters.push(wr::FilterOp::Opacity(opacity, effects.opacity));
                 }
             },
             // WebRender only needs a stacking context at the root when the root stacking

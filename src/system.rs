@@ -7,6 +7,13 @@ use std::ffi::c_void;
 use std::net::IpAddr;
 use std::ptr::{null, null_mut};
 
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, IDLE_PRIORITY_CLASS, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_LOW,
+    MEMORY_PRIORITY_NORMAL, NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+    ProcessMemoryPriority, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
+};
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct SystemTime {
@@ -343,6 +350,58 @@ fn memory(process: u32) -> u64 {
         }
     }
     answer.working_set as u64
+}
+
+/// Tells Windows that nobody waits for this process, or that somebody does again. It then runs on the
+/// slow, cool cores of the processor and after all others, and gives its memory away first. The Task
+/// Manager shows it as "Efficiency mode".
+pub fn less_power(less: bool) {
+    let power = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        // Windows decides by itself if nothing is named here.
+        ControlMask: if less {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
+        StateMask: if less {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
+    };
+    let memory = MEMORY_PRIORITY_INFORMATION {
+        MemoryPriority: if less {
+            MEMORY_PRIORITY_LOW
+        } else {
+            MEMORY_PRIORITY_NORMAL
+        },
+    };
+    let priority = if less {
+        IDLE_PRIORITY_CLASS
+    } else {
+        NORMAL_PRIORITY_CLASS
+    };
+    // SAFETY: plain calls for this process, with values that outlive them. Older versions of Windows
+    // refuse the first one, and then it runs as before.
+    unsafe {
+        let own = GetCurrentProcess();
+        let power_size = size_of_val(&power) as u32;
+        SetProcessInformation(
+            own,
+            ProcessPowerThrottling,
+            (&raw const power).cast(),
+            power_size,
+        );
+        let memory_size = size_of_val(&memory) as u32;
+        SetProcessInformation(
+            own,
+            ProcessMemoryPriority,
+            (&raw const memory).cast(),
+            memory_size,
+        );
+        SetPriorityClass(own, priority);
+    }
 }
 
 pub fn now() -> u64 {
