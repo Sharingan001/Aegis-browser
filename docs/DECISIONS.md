@@ -2701,7 +2701,7 @@ The same film (AV1, 1080p, 60 pictures a second) in percent of one processor cor
 |---|---|
 | Aegis 0.26.0 | 200 |
 | After D-093 | 164 |
-| And with this decision | 95 |
+| And with this decision | 95 to 98 |
 | Edge | 26 |
 
 So Edge still needs much less. It leaves a film to the graphics card from the beginning to the screen, and Aegis brings each picture through the memory once. The Task Manager now shows work of the card under "Video Decode", as with Edge.
@@ -2729,7 +2729,17 @@ page, which grows from 10,000 to more than 50,000 elements, so the longer somebo
 | So far the page came | 16,000 to 16,400 points | 20,160 points |
 | Elements that it had then | 38,500 | 45,300 to 46,100 |
 | Longest pause of the scripts | 1.4 to 1.6 s | 1.2 s |
-| Memory of all processes, in the real window, ten seconds after scrolling (one run each) | 913 MB | 826 MB |
+
+And four times each in turns in a real window, 8 seconds of turning the wheel (`tests/smooth.ps1 -Address`), with the film playing:
+
+| | 0.26.0 | Now |
+|---|---|---|
+| Pictures a second in which the page moved, of 165 | 74 to 78 | 89 to 97 |
+| Longest time without one | 1.30 to 1.41 s | 0.90 to 0.94 s |
+| Drawing a picture, 95 of 100 | 2.0 to 2.1 ms | 2.4 to 4.2 ms |
+| Memory of all processes after it | 1,094 to 1,172 MB | 1,192 to 1,223 MB |
+
+**Memory is not less.** The page gets further in the same time and has more elements then, which may explain the 7 % more; it was not measured per element. Another run, with fewer steps, gave 826 MB instead of 913 MB.
 
 **What it costs:** whoever pulls the scroll bar far down at once sees the color of the page until the list is there.
 
