@@ -8672,6 +8672,7 @@ name = "servo-layout"
 version = "0.9.0"
 dependencies = [
  "accesskit",
+ "aegis-pieces",
  "app_units",
  "arrayvec",
  "atomic_refcell",
@@ -9131,6 +9132,7 @@ dependencies = [
 name = "servo-paint"
 version = "0.9.0"
 dependencies = [
+ "aegis-pieces",
  "bincode 1.3.3",
  "bitflags 2.13.2",
  "crossbeam-channel",

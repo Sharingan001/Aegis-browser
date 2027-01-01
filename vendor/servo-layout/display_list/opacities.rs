@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use style::dom::OpaqueNode;
 use webrender_api::{PipelineId, PropertyBinding, PropertyBindingKey};
 
@@ -36,6 +36,8 @@ pub(crate) struct Opacities {
     /// What the painter does not know yet.
     changed: RefCell<FxHashMap<u64, f32>>,
     has_changed: Cell<bool>,
+    /// Elements that are too far away to be in the list (patch 89).
+    left_out: RefCell<FxHashSet<OpaqueNode>>,
 }
 
 impl Opacities {
@@ -43,6 +45,7 @@ impl Opacities {
     pub(crate) fn begin(&self) {
         *self.before.borrow_mut() = std::mem::take(&mut *self.listed.borrow_mut());
         self.changed.borrow_mut().clear();
+        self.left_out.borrow_mut().clear();
         self.has_changed.set(false);
     }
 
@@ -82,6 +85,12 @@ impl Opacities {
         PropertyBinding::Binding(PropertyBindingKey::new(key), opacity)
     }
 
+    pub(crate) fn left_out(&self, fragment: &BoxFragment) {
+        if let Some(tag) = fragment.base.tag {
+            self.left_out.borrow_mut().insert(tag.node);
+        }
+    }
+
     /// The boxes of these elements have another opacity, and nothing else has changed. Returns false
     /// if only a new display list can show it.
     pub(crate) fn change(&self, nodes: &[OpaqueNode]) -> bool {
@@ -89,6 +98,10 @@ impl Opacities {
         let mut changed = self.changed.borrow_mut();
         for node in nodes {
             let Some(boxes) = listed.get(node) else {
+                // It is drawn as it is then when the user comes near.
+                if self.left_out.borrow().contains(node) {
+                    continue;
+                }
                 return false;
             };
             for one in boxes {

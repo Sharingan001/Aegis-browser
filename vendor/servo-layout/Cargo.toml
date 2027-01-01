@@ -41,6 +41,9 @@ doctest = false
 version = "0.24.0"
 features = ["serde"]
 
+[dependencies.aegis-pieces]
+path = "../aegis-pieces"
+
 [dependencies.app_units]
 version = "0.7"
 

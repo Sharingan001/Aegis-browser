@@ -49,6 +49,23 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
             return;
         }
 
+        // Aegis patch 89. What is placed on a box can be elsewhere, so that is still visited.
+        let node = stacking_context.scroll_tree_node_id;
+        let far = stacking_context
+            .place()
+            .filter(|place| !place.is_root_element && self.handler.is_far(node, place.area));
+        let is_far = far.is_some();
+        if let Some(place) = far &&
+            stacking_context.children.is_empty()
+        {
+            if place.is_translucent &&
+                let Some(fragment) = stacking_context.fragment()
+            {
+                self.handler.left_out(fragment);
+            }
+            return;
+        }
+
         let old_outlines_length = self.outlines.len();
         let state = state.push_stacking_context(stacking_context);
         let stacking_context_state = self.handler.visit_stacking_context(stacking_context);
@@ -71,6 +88,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         let root_fragment = stacking_context.fragment();
         let root_fragment = root_fragment
             .as_ref()
+            .filter(|_| !is_far)
             .map(|root_fragment| root_fragment.with_style());
         if let Some(root_fragment) = &root_fragment &&
             !root_fragment.is_inline_box()
@@ -258,6 +276,11 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                     return true;
                 }
 
+                // Aegis patch 89.
+                if self.is_far(state, box_fragment.scrollable_overflow_for_parent()) {
+                    return true;
+                }
+
                 // Don't paint any inline boxes, but do descend into them, in case they contain floats.
                 if box_fragment.is_inline_box() {
                     saw_inline_level_or_replaced = true;
@@ -283,12 +306,19 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 }
             },
             Fragment::Float(float_box_fragment) => {
-                if float_box_fragment.stacking_context_type().is_none() {
+                if float_box_fragment.stacking_context_type().is_none() &&
+                    // Aegis patch 89.
+                    !self.is_far(state, float_box_fragment.with_style().scrollable_overflow_for_parent())
+                {
                     self.floats
                         .push((state.without_text_decorations(), float_box_fragment.clone()));
                 }
             },
             Fragment::Positioning(positioning_fragment) => {
+                // Aegis patch 89.
+                if self.is_far(state, positioning_fragment.scrollable_overflow_for_parent()) {
+                    return true;
+                }
                 self.handler.visit_positioning(state, positioning_fragment);
 
                 if positioning_fragment.is_line_box() {
@@ -373,12 +403,19 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 if box_fragment.stacking_context_type().is_some() {
                     return;
                 }
+                // Aegis patch 89.
+                if self.is_far(state, box_fragment.with_style().scrollable_overflow_for_parent()) {
+                    return;
+                }
                 self.traverse_line_boxes_and_replaced_for_box(
                     state,
                     &box_fragment.with_style(),
                     at_root_of_stacking_context,
                 );
             },
+            // Aegis patch 89.
+            Fragment::Positioning(positioning_fragment)
+                if self.is_far(state, positioning_fragment.scrollable_overflow_for_parent()) => {},
             Fragment::Positioning(positioning_fragment) if positioning_fragment.is_line_box() => {
                 let state = state.push_positioning_fragment(positioning_fragment);
                 let line_box_rect =
@@ -537,6 +574,12 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         }
     }
 
+    /// Aegis patch 89: whether the handler can do without all that is in this area.
+    fn is_far(&mut self, state: &TraversalState, area: PhysicalRect<Au>) -> bool {
+        let area = area.translate(state.origin.to_vector());
+        self.handler.is_far(state.spatial_id, area)
+    }
+
     fn handle_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
         if fragment.has_outline() {
             self.outlines
@@ -551,6 +594,14 @@ pub(crate) trait PaintTraversalHandler {
 
     /// Aegis patch 26: whether this draws the page.
     const IS_PAINTING: bool = true;
+
+    /// Aegis patch 89: whether nothing in this area matters. `area` is where this node places it, and
+    /// has room for a box with all that is in it.
+    fn is_far(&mut self, _node: ScrollTreeNodeId, _area: PhysicalRect<Au>) -> bool {
+        false
+    }
+    /// Aegis patch 89: this translucent box was too far away.
+    fn left_out(&mut self, _fragment: &BoxFragment) {}
 
     fn visit_stacking_context(
         &mut self,

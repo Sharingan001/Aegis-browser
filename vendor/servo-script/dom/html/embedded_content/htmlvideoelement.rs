@@ -154,11 +154,16 @@ impl HTMLVideoElement {
                         premultiplied: false,
                     };
 
+                    // Aegis patch 88: the screen gets a smaller form of it.
+                    let data = frame.get_data();
+                    let in_colors = aegis_pieces::planes::IN_COLORS.get();
+                    let pixels = in_colors.and_then(|make| make(&data, size.width, size.height));
+
                     Some(Snapshot::from_vec(
                         size.cast(),
                         SnapshotPixelFormat::BGRA,
                         alpha_mode,
-                        frame.get_data().to_vec(),
+                        pixels.unwrap_or_else(|| data.to_vec()),
                     ))
                 } else {
                     // XXX(victor): here we only have the GL texture ID.

@@ -43,6 +43,9 @@ webxr = [
 name = "paint"
 path = "lib.rs"
 
+[dependencies.aegis-pieces]
+path = "../aegis-pieces"
+
 [dependencies.bitflags]
 version = "2.11"
 

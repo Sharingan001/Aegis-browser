@@ -202,14 +202,15 @@ impl CustomElementRegistry {
         // with name equal to is and local name equal to localName, then return
         // that item.
         // Step 5. Return null.
-        registry
-            .definitions
-            .borrow()
-            .0
-            .values()
+        // Aegis patch 91: by their names. Every new element went through all definitions, and
+        // YouTube has hundreds of them.
+        let definitions = registry.definitions.borrow();
+        [Some(local_name), is]
+            .into_iter()
+            .flatten()
+            .filter_map(|name| definitions.0.get(name))
             .find(|definition| {
-                definition.local_name == *local_name &&
-                    (definition.name == *local_name || Some(&definition.name) == is)
+                definition.local_name == *local_name
             })
             .cloned()
     }

@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
+use aegis_pieces::planes::{self, Meaning};
 use euclid::default::Size2D;
 use layout_api::MediaFrame;
 use media::{GLPlayerMsg, GLPlayerMsgForward, WindowGLContext};
@@ -14,8 +15,8 @@ use servo_base::generic_channel::{GenericCallback, GenericSharedMemory};
 use servo_base::id::WebViewId;
 use servo_media::player::video::{VideoFrame, VideoFrameRenderer};
 use webrender_api::{
-    ExternalImageData, ExternalImageId, ExternalImageType, ImageBufferKind, ImageDescriptor,
-    ImageDescriptorFlags, ImageFormat, ImageKey,
+    ExternalImageData, ExternalImageId, ExternalImageType, IdNamespace, ImageBufferKind,
+    ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey,
 };
 
 use crate::tasks::task_source::SendableTaskSource;
@@ -66,6 +67,33 @@ impl FrameHolder {
 
     pub(crate) fn get_frame(&self) -> VideoFrame {
         self.1.clone()
+    }
+}
+
+/// Aegis patch 88: a picture on its way to the painter.
+enum Pixels {
+    /// Blue, green, red and alpha.
+    Colors(GenericSharedMemory),
+    /// How bright each point is, and the colors of each four (`aegis_pieces::planes`).
+    Planes {
+        lights: GenericSharedMemory,
+        tints: GenericSharedMemory,
+        meaning: Meaning,
+        /// Only if the size is a new one.
+        new_tints_key: Option<ImageKey>,
+    },
+}
+
+fn name_of(key: ImageKey) -> planes::Key {
+    (key.0.0, key.1)
+}
+
+/// Aegis patch 88: the other part of the picture goes too.
+fn delete(updates: &mut smallvec::SmallVec<[ImageUpdate; 1]>, key: ImageKey) {
+    updates.push(ImageUpdate::DeleteImage(key));
+    if let Some((space, number)) = planes::forget(name_of(key)) {
+        let tints = ImageKey::new(IdNamespace(space), number);
+        updates.push(ImageUpdate::DeleteImage(tints));
     }
 }
 
@@ -133,9 +161,12 @@ impl MediaFrameRenderer {
         if !self.is_shown() {
             self.drawn_before = Some(drawn);
         } else if !self.old_frames.is_empty() && *self.drawn_before.get_or_insert(drawn) != drawn {
-            let updates = self.old_frames.drain(..).map(ImageUpdate::DeleteImage);
+            let mut updates = smallvec::smallvec![];
+            for key in self.old_frames.drain(..) {
+                delete(&mut updates, key);
+            }
             self.paint_api
-                .update_images(self.webview_id.into(), updates.collect());
+                .update_images(self.webview_id.into(), updates);
         }
     }
 
@@ -222,11 +253,11 @@ impl MediaFrameRenderer {
         let mut updates = smallvec::smallvec![];
 
         if let Some(current_frame) = self.current_frame.take() {
-            updates.push(ImageUpdate::DeleteImage(current_frame.image_key));
+            delete(&mut updates, current_frame.image_key);
         }
 
         for old_image_key in self.old_frames.drain(..) {
-            updates.push(ImageUpdate::DeleteImage(old_image_key));
+            delete(&mut updates, old_image_key);
         }
         self.drawn_before = None;
 
@@ -261,39 +292,78 @@ impl MediaFrameRenderer {
             (!frame.is_gl_texture() || self.glplayer_id.read().unwrap().is_some())
     }
 
+    /// Aegis patch 88: whether the picture takes the place of the one before. `in_planes` is the form
+    /// that it has.
+    fn fits(&self, frame: &VideoFrame, in_planes: bool) -> bool {
+        self.current_frame.is_some_and(|before| {
+            (before.width, before.height) == (frame.get_width(), frame.get_height()) &&
+                planes::partner(name_of(before.image_key)).is_some() == in_planes
+        })
+    }
+
     /// Shows a picture. `pixels` are missing if it is a texture. `new_image_key` is only used for
     /// another size than before.
     fn show(
         &mut self,
         frame: VideoFrame,
-        pixels: Option<GenericSharedMemory>,
+        pixels: Option<Pixels>,
         new_image_key: ImageKey,
     ) {
         let (width, height) = (frame.get_width(), frame.get_height());
-        let descriptor = ImageDescriptor::new(
-            width,
-            height,
-            ImageFormat::BGRA8,
-            ImageDescriptorFlags::empty(),
-        );
+        let describe = |width, height, format| {
+            ImageDescriptor::new(width, height, format, ImageDescriptorFlags::empty())
+        };
+        let descriptor = match pixels {
+            Some(Pixels::Planes { .. }) => describe(width, height, ImageFormat::R8),
+            _ => describe(width, height, ImageFormat::BGRA8),
+        };
+        // Aegis patch 88.
+        let of_tints = describe((width + 1) / 2, (height + 1) / 2, ImageFormat::RG8);
+        let fits = self.fits(&frame, matches!(pixels, Some(Pixels::Planes { .. })));
         let mut updates = smallvec::smallvec![];
 
         match self.current_frame {
-            Some(current_frame)
-                if current_frame.width == width && current_frame.height == height =>
-            {
-                if let Some(pixels) = pixels {
-                    updates.push(ImageUpdate::UpdateImage(
-                        current_frame.image_key,
-                        descriptor,
-                        SerializableImageData::Raw(pixels),
-                        None,
-                    ));
+            Some(current_frame) if fits => {
+                let key = current_frame.image_key;
+                let mut update = |key, descriptor, pixels| {
+                    let pixels = SerializableImageData::Raw(pixels);
+                    updates.push(ImageUpdate::UpdateImage(key, descriptor, pixels, None));
+                };
+                match pixels {
+                    Some(Pixels::Colors(pixels)) => update(key, descriptor, pixels),
+                    Some(Pixels::Planes { lights, tints, .. }) => {
+                        if let Some(((space, number), _)) = planes::partner(name_of(key)) {
+                            update(key, descriptor, lights);
+                            let key = ImageKey::new(IdNamespace(space), number);
+                            update(key, of_tints, tints);
+                        }
+                    },
+                    None => {},
                 }
             },
             before => {
                 let image_data = match (pixels, *self.glplayer_id.read().unwrap()) {
-                    (Some(pixels), _) => SerializableImageData::Raw(pixels),
+                    (Some(Pixels::Colors(pixels)), _) => SerializableImageData::Raw(pixels),
+                    (
+                        Some(Pixels::Planes {
+                            lights,
+                            tints,
+                            meaning,
+                            new_tints_key: Some(tints_key),
+                        }),
+                        _,
+                    ) => {
+                        planes::join(name_of(new_image_key), name_of(tints_key), meaning);
+                        updates.push(ImageUpdate::AddImage(
+                            tints_key,
+                            of_tints,
+                            SerializableImageData::Raw(tints),
+                            false,
+                        ));
+                        SerializableImageData::Raw(lights)
+                    },
+                    // Another film came in between. Its next picture follows at once.
+                    (Some(Pixels::Planes { .. }), _) => return,
                     (None, Some(glplayer_id)) => {
                         let texture_target = if frame.is_external_oes() {
                             ImageBufferKind::TextureExternal
@@ -316,11 +386,11 @@ impl MediaFrameRenderer {
                     if self.shown == Some(before.image_key) {
                         self.old_frames.push(before.image_key);
                     } else {
-                        updates.push(ImageUpdate::DeleteImage(before.image_key));
+                        delete(&mut updates, before.image_key);
                     }
                     // A page in the background is not drawn, however often the size changes.
                     if self.old_frames.len() > MOST_OLD {
-                        updates.push(ImageUpdate::DeleteImage(self.old_frames.remove(0)));
+                        delete(&mut updates, self.old_frames.remove(0));
                     }
                 }
                 self.drawn_before = None;
@@ -393,8 +463,22 @@ impl VideoFrameRenderer for FrameSender {
         else {
             return;
         };
-        let pixels =
-            (!frame.is_gl_texture()).then(|| GenericSharedMemory::from_arc_vec(frame.get_data()));
+        let pixels = (!frame.is_gl_texture()).then(|| {
+            let data = frame.get_data();
+            let size = (frame.get_width() as u32, frame.get_height() as u32);
+            let Some(parts) = planes::split(&data, size.0, size.1) else {
+                return Pixels::Colors(GenericSharedMemory::from_arc_vec(data));
+            };
+            let is_new = !renderer.lock().unwrap().fits(&frame, true);
+            Pixels::Planes {
+                lights: GenericSharedMemory::from_bytes(parts.lights),
+                tints: GenericSharedMemory::from_bytes(parts.tints),
+                meaning: parts.meaning,
+                new_tints_key: is_new
+                    .then(|| self.paint_api.generate_image_key_blocking(self.webview_id))
+                    .flatten(),
+            }
+        });
 
         // The page may have taken another film in the meantime.
         let mut renderer = renderer.lock().unwrap();

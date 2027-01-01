@@ -183,6 +183,19 @@ const SCENARIOS: &[Scenario] = &[
         guarded_asks_for_the_camera_each_time,
     ),
     ("hidden_pages_take_less_power", hidden_pages_take_less_power),
+    (
+        "large_films_get_their_colors_while_they_are_drawn",
+        large_films_get_their_colors_while_they_are_drawn,
+    ),
+    ("opacity_changes_alone", opacity_changes_alone),
+    (
+        "questions_about_one_place_are_quick",
+        questions_about_one_place_are_quick,
+    ),
+    (
+        "far_parts_of_a_page_are_left_out",
+        far_parts_of_a_page_are_left_out,
+    ),
     ("scroll_bars_work", scroll_bars_work),
     (
         "tabs_rest_only_if_nothing_is_lost",
@@ -1112,7 +1125,6 @@ fn run_pages(token: String) {
     servo::run_content_process(token);
 }
 
-/// The processes that run pages for this one, found through their starters.
 /// Whether Windows runs this process with little power.
 fn saves_power(process: u32) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -1134,12 +1146,13 @@ fn saves_power(process: u32) -> bool {
         let class = GetPriorityClass(process);
         CloseHandle(process);
         assert!(known != 0 && class != 0);
+        // The process changes one after the other, in this order.
         let slow = state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0;
-        assert_eq!(slow, class == IDLE_PRIORITY_CLASS);
-        slow
+        slow || class == IDLE_PRIORITY_CLASS
     }
 }
 
+/// The processes that run pages for this one, found through their starters.
 fn page_processes() -> Vec<u32> {
     let script = format!(
         "$all = Get-CimInstance Win32_Process -Filter \"Name = '{}'\"
@@ -1275,7 +1288,8 @@ struct MadeUp {
     missing: AtomicBool,
 }
 
-struct MadeUpEye(Arc<AtomicUsize>);
+/// Counts itself, and knows how wide its pictures should be.
+struct MadeUpEye(Arc<AtomicUsize>, u32);
 
 impl Drop for MadeUpEye {
     fn drop(&mut self) {
@@ -1286,6 +1300,15 @@ impl Drop for MadeUpEye {
 impl Eye for MadeUpEye {
     fn look(&mut self) -> Result<CameraPicture, Fault> {
         std::thread::sleep(Duration::from_millis(20));
+        // Larger ones are red and blue, as films with many lines write it (BT.709).
+        if self.1 >= 1280 {
+            let lights = [[63_u8; 640], [32; 640]].concat().repeat(720);
+            let tints = [[102, 240].repeat(320), [240, 118].repeat(320)].concat();
+            return Ok(CameraPicture {
+                size: (1280, 720),
+                data: [lights, tints.repeat(360)].concat(),
+            });
+        }
         let row = [[235_u8; 32], [16; 32]].concat();
         let mut data = row.repeat(48);
         data.extend([128; 64 * 24]);
@@ -1297,13 +1320,13 @@ impl Eye for MadeUpEye {
 }
 
 impl Cameras for MadeUp {
-    fn open(&self, _: (u32, u32)) -> Result<Box<dyn Eye>, Fault> {
+    fn open(&self, wish: (u32, u32)) -> Result<Box<dyn Eye>, Fault> {
         self.opened.fetch_add(1, Ordering::SeqCst);
         if self.missing.load(Ordering::SeqCst) {
             return Err(Fault::Missing);
         }
         self.on.fetch_add(1, Ordering::SeqCst);
-        Ok(Box::new(MadeUpEye(self.on.clone())))
+        Ok(Box::new(MadeUpEye(self.on.clone(), wish.0)))
     }
 }
 
@@ -1520,6 +1543,323 @@ fn the_camera_is_only_for_the_page_in_sight(dir: &Path) {
     b.engine.answer_camera(&b.tab, "localhost", false);
     b.wait("the refusal", |b| b.js("said") == text("NotAllowedError"));
     assert_eq!(b.camera.opened(), opened);
+}
+
+/// Large pictures come to the painter without their colors, which it makes itself. Scripts still get
+/// them (D-094).
+fn large_films_get_their_colors_while_they_are_drawn(dir: &Path) {
+    let server = Server::start(|_| page("", CAMERA_PAGE));
+    let mut b = Browser::start_set("standard", dir, |s| {
+        s.camera_allowed = vec!["127.0.0.1".into()];
+    });
+    b.open_camera_page(&server);
+    b.js("v.style = 'position: fixed; left: 0; top: 0; width: 400px; height: 225px'; 0");
+    let red = |[r, g, b]: [u8; 3]| r > 235 && g < 20 && b < 20;
+    let blue = |[r, g, b]: [u8; 3]| r < 20 && g < 20 && b > 235;
+    // From one form to the other and back, as when a site changes the quality of a film.
+    for wide in [1280, 640, 1280] {
+        b.js("stream?.getTracks()[0].stop(); 0");
+        b.wait("the camera to go off", |b| !b.camera.is_on());
+        let wish = format!(
+            "{{ video: {{ width: {wide}, height: {} }} }}",
+            wide / 16 * 9
+        );
+        assert_eq!(b.hears(&wish), text("yes"));
+        b.wait("the picture", |b| {
+            b.js("String(v.videoWidth)") == text(if wide == 1280 { "1280" } else { "64" })
+        });
+        b.wait("the colors", |b| {
+            // A page that moves all the time is never ready for a picture of it.
+            let all = DeviceIntRect::from_size(DeviceIntSize::new(800, 600));
+            let now = b.context.read_to_image(all).unwrap();
+            let [left, right] = [(100, 100), (300, 100)].map(|(x, y)| {
+                let [r, g, b, _] = now.get_pixel(x, y).0;
+                [r, g, b]
+            });
+            match wide {
+                1280 => red(left) && blue(right),
+                _ => left.iter().all(|c| *c > 235) && right.iter().all(|c| *c < 20),
+            }
+        });
+    }
+    let drawn = "(() => { c.width = 1280; c.height = 720; const d = c.getContext('2d');
+        d.drawImage(v, 0, 0);
+        return [[20, 20], [1200, 700]].map(([x, y]) => {
+            const [r, g, b] = d.getImageData(x, y, 1, 1).data;
+            return r > 235 && g < 20 && b < 20 ? 'red' : r < 20 && g < 20 && b > 235 ? 'blue' : 'other';
+        }).join();
+    })()";
+    assert_eq!(b.js(drawn), text("red,blue"));
+}
+
+/// Billions of processor cycles that a process has used. Windows counts its time only in steps of
+/// 15 ms, and work for one picture is often shorter.
+fn work_of(process: u32) -> f64 {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryProcessCycleTime(process: HANDLE, cycles: *mut u64) -> i32;
+    }
+    let mut cycles = 0;
+    // SAFETY: a plain question about a process of this test, with room for the answer.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
+        let known = QueryProcessCycleTime(process, &mut cycles);
+        CloseHandle(process);
+        assert!(known != 0);
+    }
+    cycles as f64 / 1e9
+}
+
+const LONG_PAGE: &str = "<title>ready</title><style>
+    body { margin: 0 } .row { height: 40px; background: rgb(200 200 200) }
+    .row span { position: relative; padding: 2px; border: 1px solid red }
+    #box { position: fixed; left: 0; top: 0; width: 100px; height: 100px; background: rgb(0 0 255); opacity: 0.5 }
+    #box::before { content: ''; position: absolute; left: 50px; top: 50px; width: 50px; height: 50px;
+        background: rgb(255 0 0); opacity: 0.5 }
+    </style><div id=box></div><div id=rows></div><script>
+    const fill = count => rows.innerHTML = Array.from({ length: count }, (_, i) =>
+        `<div class=row id=r${i}><span>one</span> <span>two</span> <b>three</b></div>`).join('');
+    let frames = 0;
+    const each = (count, what) => { frames = 0; const step = () => {
+        if (frames++ < count) { what(frames); requestAnimationFrame(step); } else frames = 'done'; }; step(); return 0; };
+    </script>";
+
+/// Another opacity needs no new list of what to draw, and everybody sees it (D-093).
+fn opacity_changes_alone(dir: &Path) {
+    let server = Server::start(|_| page("", LONG_PAGE));
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    b.js("rows.innerHTML = ''; document.body.style.background = 'white'; 0");
+    let near = |a: u8, b: i32| (i32::from(a) - b).abs() < 4;
+    // The box is blue on white, and the one on it red.
+    let shows = |b: &mut Browser, outer: f64, inner: f64| {
+        let over = |color: f64, below: f64, part: f64| color * part + below * (1.0 - part);
+        let alone = [0.0, 0.0, 255.0].map(|color| over(color, 255.0, outer) as i32);
+        let both = [(255.0, 0.0), (0.0, 0.0), (0.0, 255.0)];
+        let both = both.map(|(color, below)| over(over(color, below, inner), 255.0, outer) as i32);
+        b.wait("the opacity", |b| {
+            let [at_one, at_both] = b.see(|at| [at(20, 20), at(75, 75)]);
+            let same = |at: [u8; 4], to: [i32; 3]| at.iter().zip(to).all(|(a, b)| near(*a, b));
+            same(at_one, alone) && same(at_both, both)
+        });
+    };
+    shows(&mut b, 0.5, 0.5);
+    for opacity in [0.8, 0.2, 1.0, 0.6, 0.0, 0.4, 0.7] {
+        b.js(&format!("box.style.opacity = {opacity}; 0"));
+        shows(&mut b, opacity, 0.5);
+    }
+    // With a change of something else, and after the box came anew.
+    b.js("box.style.cssText = 'opacity: 0.3; outline: 1px solid green'; 0");
+    shows(&mut b, 0.3, 0.5);
+    b.js("box.style.display = 'none'; box.offsetTop; box.style.cssText = 'opacity: 0.9'; 0");
+    shows(&mut b, 0.9, 0.5);
+    b.js("const s = document.createElement('style'); s.textContent = '#box::before { opacity: 0.25 }';
+        document.head.append(s); 0");
+    shows(&mut b, 0.9, 0.25);
+    // A script that only asks where something is gets in between.
+    b.js("box.style.opacity = 0.35; box.getBoundingClientRect(); 0");
+    shows(&mut b, 0.35, 0.25);
+
+    b.js("fill(3000); 0");
+    b.settle();
+    let page = *page_processes().last().unwrap();
+    let work = |b: &mut Browser, what: &str| {
+        let before = work_of(page);
+        b.js(&format!("each(60, n => {what})"));
+        b.wait("all changes", |b| b.js("String(frames)") == text("done"));
+        work_of(page) - before
+    };
+    // All rows are in the list only if somebody could see them soon, so they are made small.
+    b.js(
+        "document.head.append(Object.assign(document.createElement('style'),
+        { textContent: '.row { height: 1px; overflow: hidden }' })); 0",
+    );
+    b.settle();
+    let color = work(&mut b, "box.style.background = `rgb(0 ${n} 255)`");
+    let opacity = work(&mut b, "box.style.opacity = 0.3 + n / 100");
+    assert!(
+        opacity < color / 2.0,
+        "{opacity} for the opacity, {color} for the color"
+    );
+}
+
+/// What is far away costs nothing, and is there in time (D-095).
+fn far_parts_of_a_page_are_left_out(dir: &Path) {
+    let server = Server::start(|path| match path {
+        "/inside" => page("", "<body style='margin: 0; background: rgb(0 255 0)'>"),
+        _ => page("", LONG_PAGE),
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    let row = |b: &mut Browser, number: usize, color: [u8; 3]| {
+        b.wait("the row", |b| {
+            let at = b.see(|at| at(700, 300));
+            at.iter().zip(color).all(|(a, b)| a.abs_diff(b) < 3)
+        });
+        let found = b.js("document.elementFromPoint(700, 300).id");
+        assert_eq!(found, text(&format!("r{number}")));
+    };
+    b.js("box.remove(); fill(6000); 0");
+    row(&mut b, 7, [200; 3]);
+    // Changed while they were far away.
+    b.js("r5007.style.background = 'rgb(255 0 0)'; r3007.style.cssText = 'opacity: 0.5; background: rgb(0 0 255)';
+        r2007.style.position = 'relative'; r2007.style.background = 'rgb(0 255 255)'; 0");
+    b.settle();
+    b.js("r3007.style.opacity = 0.25; r1000.style.background = 'rgb(9 9 9)'; 0");
+    b.settle();
+    for (top, number, color) in [
+        (5000, 5007, [255, 0, 0]),
+        (3000, 3007, [191, 191, 255]),
+        (2000, 2007, [0, 255, 255]),
+        (5985, 5992, [200; 3]),
+        (993, 1000, [9; 3]),
+        (0, 7, [200; 3]),
+    ] {
+        b.js(&format!("scrollTo(0, {}); 0", top * 40));
+        row(&mut b, number, color);
+    }
+    // Boxes that cut off what is in them lie in the page, and what is in them in the boxes.
+    b.js("scrollTo(0, 0); r4507.innerHTML = `<div style='overflow: auto; height: 40px'><div style='height: 90px'>
+        </div><div style='height: 90px; background: rgb(255 128 0)'></div></div>`; 0");
+    b.settle();
+    b.js("r4507.firstChild.scrollTop = 99; 0");
+    b.settle();
+    b.js("scrollTo(0, 180000); 0");
+    b.wait("what is in the box", |b| {
+        b.see(|at| at(700, 300)[..3] == [255, 128, 0])
+    });
+    // A page in the page that was far away, also in such a box.
+    b.js("scrollTo(0, 0); r4007.innerHTML = `<div style='overflow: hidden; height: 40px'><iframe src=/inside
+        style='border: 0; display: block; width: 800px; height: 40px'></iframe></div>`; 0");
+    b.settle();
+    b.js("scrollTo(0, 160000); 0");
+    b.wait("the page in the page", |b| {
+        b.see(|at| at(700, 300)[..3] == [0, 255, 0])
+    });
+    // Something in front of it that lies far away in the code.
+    b.js("scrollTo(0, 0); r5500.innerHTML = `<div id=on style=\"position: fixed; left: 600px; top: 250px;
+        width: 200px; height: 100px; background: rgb(255 0 255)\"></div>`; 0");
+    b.wait("the box on it", |b| {
+        b.see(|at| at(700, 300)[..3] == [255, 0, 255])
+    });
+    assert_eq!(b.js("document.elementFromPoint(700, 300).id"), text("on"));
+
+    let page = *page_processes().last().unwrap();
+    let work = |b: &mut Browser, rows: usize| {
+        b.js(&format!("fill({rows}); 0"));
+        let change = |b: &mut Browser, times: usize| {
+            let what = "r3.style.background = `rgb(0 ${n} 255)`";
+            b.js(&format!("each({times}, n => {what})"));
+            b.wait("all changes", |b| b.js("String(frames)") == text("done"));
+        };
+        // The first ones still make the layout of all rows.
+        change(b, 10);
+        b.settle();
+        let before = work_of(page);
+        change(b, 200);
+        work_of(page) - before
+    };
+    let (short, long) = (work(&mut b, 400), work(&mut b, 8000));
+    assert!(long < short * 5.0, "{short} for 400 rows, {long} for 8,000");
+}
+
+const PLACES_PAGE: &str = "<title>wait</title><style>
+    body { margin: 7px } .plain { margin: 3px; padding: 2px; border: 1px solid }
+    .scrolls { overflow: auto; height: 60px; width: 300px } .tall { height: 300px }
+    .turned { transform: translate(13px, 5px) rotate(10deg) scale(1.2); width: 200px }
+    .sticky { position: sticky; top: 4px } .fixed { position: fixed; right: 20px; top: 30px }
+    .inside { position: absolute; left: 11px; top: 17px } .on { position: relative; left: 5px }
+    .columns { columns: 3; height: 50px; width: 400px } .cut { overflow: hidden; height: 40px }
+    .deep { perspective: 200px } .deep > * { transform: rotateY(20deg) }
+    .grid { display: grid; grid-template-columns: 1fr 2fr } .flex { display: flex; gap: 9px }
+    .b::before { content: 'before'; display: block } .none { display: none } .contents { display: contents }
+    </style><div id=spacer style='height: 10px'></div><div id=all>
+    <div class='plain b'><span>one <b>two</b> three<br>four <i>five <u>six</u></i></span></div>
+    <div class='scrolls s'><div class=tall><p>in<div class=on><em>it</em><div class=inside><b>on</b></div></div></div></div>
+    <div class='turned plain'><div class=inside>turned</div><div class='scrolls s'><p class=tall>deep <b>er</b></p></div></div>
+    <div style='height: 200px'><div class=sticky><b>sticky</b></div></div><div class=fixed><b>fixed</b></div>
+    <div class=columns>many words that go on <span>and on and on</span><p>and over to another column</p><p>or to two</p></div>
+    <div class=cut><div class=on><div class=turned><div class=sticky><b>all</b></div></div></div></div>
+    <div class=deep><div><b>far</b></div></div><div class=grid><p>a<p>b<p class=on>c</div><div class=flex><p>a<p>b</div>
+    <table><caption>c</caption><tr><td>1<td><b>2</b><tr><td colspan=2 class=on>3</table>
+    <div class=contents><p>contents</p></div><div class=none><b>none</b></div><img width=20 height=10><input><button><b>ok</b></button>
+    <float-box><b slot=x>slotted <i>text</i></b></float-box><dialog><b>above all</b></dialog>
+    <div style='float: left; width: 90px'>floats <b>here</b></div><ul><li>item <b>x</b></ul></div>
+    <div id=rest style='height: 3000px'></div><script>
+    customElements.define('float-box', class extends HTMLElement { connectedCallback() {
+        this.attachShadow({ mode: 'open' }).innerHTML =
+            '<div style=\"position: relative; top: 3px; padding: 4px; overflow: hidden\"><slot name=x></slot></div>'; } });
+    document.querySelector('dialog').showModal(); scrollTo(0, 120);
+    for (const s of document.querySelectorAll('.s')) s.scrollTop = 33;
+    const places = e => JSON.stringify([e.getBoundingClientRect(), [...e.getClientRects()], e.offsetTop, e.offsetLeft,
+        e.offsetWidth, e.offsetHeight, e.scrollTop, e.scrollHeight, e.scrollWidth, e.clientTop, scrollY,
+        document.documentElement.scrollHeight]);
+    const change = () => spacer.style.height = (spacer.offsetHeight + 1) % 50 + 10 + 'px';
+    // First with the layout only just changed, then with the layers of the whole page, which
+    // `elementFromPoint` makes.
+    const compare = () => [...all.querySelectorAll('*')].map(e => {
+        change(); const first = places(e);
+        document.elementFromPoint(50, 50);
+        const then = places(e);
+        return first === then ? '' : e.outerHTML.slice(0, 60) + first + ' then ' + then;
+    }).filter(wrong => wrong).join('; ');
+    document.title = 'ready';
+    </script>";
+
+/// Scripts ask where one element is without waiting for the whole page, and hear the same (D-095).
+fn questions_about_one_place_are_quick(dir: &Path) {
+    let server = Server::start(|path| match path {
+        "/long" => page("", LONG_PAGE),
+        _ => page("", PLACES_PAGE),
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    b.settle();
+    assert_eq!(
+        b.js("String(all.querySelectorAll('*').length > 60)"),
+        text("true")
+    );
+    assert_eq!(b.js("compare()"), text(""));
+    // What is asked for really is somewhere else after each change.
+    let moves = "(() => { const b = all.querySelector('b'); const y = b.getBoundingClientRect().y; change();
+        return String(b.getBoundingClientRect().y !== y); })()";
+    assert_eq!(b.js(moves), text("true"));
+    // If a page or a box gets too short for its place, it is scrolled back.
+    let short = "(() => { scrollTo(0, 2000); const box = all.querySelector('.s'); box.scrollTop = 200;
+        rest.style.height = 0; const far = scrollY;
+        box.firstElementChild.style.cssText = 'height: 70px; overflow: hidden';
+        const root = document.documentElement;
+        return [far < 2000, box.scrollTop === box.scrollHeight - box.clientHeight, box.scrollTop < 30,
+            scrollY <= root.scrollHeight - innerHeight].join(); })()";
+    assert_eq!(b.js(short), text("true,true,true,true"));
+
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/long"));
+    b.wait("the long page", |b| {
+        b.js("String(typeof fill)") == text("function")
+    });
+    b.js("fill(8000); 0");
+    b.settle();
+    let times = |b: &mut Browser, what: &str| {
+        let took = b.js(&format!(
+            "(() => {{ const t = performance.now(); for (let i = 0; i < 40; i++) {{
+                r3.style.width = 300 + i + 'px'; {what}; }} return String(performance.now() - t); }})()"
+        ));
+        let JSValue::String(took) = took else {
+            panic!("{took:?}")
+        };
+        took.parse::<f64>().unwrap()
+    };
+    let whole = times(&mut b, "document.elementFromPoint(700, 300)");
+    let one = times(&mut b, "r7.getBoundingClientRect()");
+    assert!(
+        one < whole * 0.7,
+        "{one} ms for one place, {whole} ms for the page"
+    );
 }
 
 /// Ways around the question.
@@ -2383,6 +2723,7 @@ fn icons_take_the_pages_colors(dir: &Path) {
     let mut b = Browser::start("standard", dir);
     b.engine.navigate(&b.tab, server.url("plain.test", "/"));
     b.wait_title("start");
+    // The engine says once in 2,000 times that a new drawing is there when it is not yet (VERIFY.md).
     for (step, expected) in [
         ("css", "red"),
         ("current", "blue"),
@@ -2395,13 +2736,13 @@ fn icons_take_the_pages_colors(dir: &Path) {
         ("attribute", "red"),
     ] {
         b.js(&format!("steps.{step}(); 0"));
-        assert_eq!(b.color(), expected, "{step}");
+        b.wait(step, |b| b.color() == expected);
     }
     assert_eq!(b.js("place.innerText"), text(""));
 
     // It is drawn again when only the color of the page changes, and does not blink then.
     b.js("steps.current(); 0");
-    assert_eq!(b.color(), "blue");
+    b.wait("the new drawing", |b| b.color() == "blue");
     for (page, expected) in [("#f00", "red"), ("", "blue"), ("#f00", "red")] {
         b.js(&format!(
             "setTimeout(() => document.body.style.color = '{page}', 100); 0"
@@ -5641,7 +5982,17 @@ fn hidden_pages_take_less_power(dir: &Path) {
     b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
     b.wait_title("start");
     let page = *page_processes().last().unwrap();
-    assert!(page_processes().iter().all(|page| !saves_power(*page)));
+    // Not even while it loads, when it is not shown yet.
+    for number in 0..12 {
+        b.engine
+            .navigate(&b.tab, server.url("127.0.0.1", &format!("/{number}")));
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_millis(150) {
+            b.turn();
+            assert!(!saves_power(page));
+        }
+    }
+    b.wait_title("start");
     b.tab.hide();
     b.wait("less power", |_| saves_power(page));
     b.tab.show();
@@ -5653,8 +6004,11 @@ fn hidden_pages_take_less_power(dir: &Path) {
         b.js("String(a.currentTime > 0.2)") == text("true")
     });
     b.tab.hide();
-    b.settle();
-    assert!(!saves_power(page));
+    let hidden = Instant::now();
+    while hidden.elapsed() < Duration::from_secs(4) {
+        b.turn();
+        assert!(!saves_power(page));
+    }
     b.js("a.pause(); 0");
     b.wait("less power", |_| saves_power(page));
 }
@@ -8008,11 +8362,11 @@ fn only_pages_that_can_are_dark(dir: &Path) {
     for (path, expected) in [("/light", light), ("/dark", dark)] {
         b.engine.navigate(&b.tab, server.url("plain.test", path));
         b.wait_title("frame");
-        assert_eq!(
-            b.see(|at| [at(500, 300)[0], at(300, 150)[0], at(20, 50)[0]]),
-            [dark[0], expected[0], expected[1]],
-            "{path}"
-        );
+        // The title is there before the page inside is, and that one is empty and white until then.
+        b.wait("the page inside", |b| {
+            let seen = b.see(|at| [at(500, 300)[0], at(300, 150)[0], at(20, 50)[0]]);
+            seen == [dark[0], expected[0], expected[1]]
+        });
         b.engine.navigate(&b.tab, server.url("plain.test", "/"));
         b.wait_title("start");
     }

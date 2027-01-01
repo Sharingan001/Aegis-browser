@@ -89,7 +89,7 @@ flowchart LR
 2. **The hand comes first.** Turning the wheel moves the page even while its scripts are busy. Only the first step of a turn may ask the page.
 3. **The window never waits for a page.** Scripts and layout run in the process of the page. What the window needs from it arrives as a message, and until then the window shows what it has. For its own renderer it waits 3 ms at most, and only where that is usually enough (D-072).
 4. **What is painted is kept.** Scrolling moves it. Only what is new is painted.
-5. **Nothing changes, nothing is done.** No picture and no work for a page that rests, for a mouse that only passes over it, for a tab in the back, or for a minimized window.
+5. **Nothing changes, nothing is done.** No picture and no work for a page that rests, for a mouse that only passes over it, for a tab in the back, or for a minimized window. What changes costs as much as it is, not as much as the page (D-093, D-095).
 6. **The window's thread does no slow work.** Lists, downloads, updates and the network have threads of their own. The disk is touched there only for small files that must be safe before it goes on, such as the sealed log and the settings.
 7. **Exact time only while it is needed.** Windows is asked for a finer clock only while a timer of a page is due soon.
 8. **What nobody sees goes.** Pictures that are far away, videos that stand still and old files leave the memory before it is full. They come back before the user is there (D-072). Of the pages that the user left, the last four stay ready (D-074). Of a long film, what was over 30 seconds ago goes (D-075).
@@ -113,15 +113,16 @@ flowchart LR
 | Pause of the window when 20,000 visits are saved (unit test, not `smooth.ps1`) | a third of the time that saving takes | 3 ms of 146 | 147 ms |
 
 It needs a screen and a window that nothing covers, so it cannot run on GitHub. **Run it before every release, and after every change to `src/window`, `vendor/servo-paint` or `vendor/servo-layout/display_list`.**
-What GitHub can check is in the live tests: `busy_pages_go_on_scrolling`, `far_pictures_leave_the_memory`, `pages_change_while_they_scroll`.
+What GitHub can check is in the live tests: `busy_pages_go_on_scrolling`, `far_pictures_leave_the_memory`, `pages_change_while_they_scroll`, `opacity_changes_alone`, `far_parts_of_a_page_are_left_out`, `questions_about_one_place_are_quick`.
 
 **What is slow and known**, in the order of what a user would notice most:
 
 | Part | Why | Way out |
 |---|---|---|
 | Pages with much script take longer to open than in other browsers | One thread lays out the page and runs its scripts | Measure the popular sites one by one. Not begun |
-| A page that moves something is laid out and painted again for each step | Servo has no movements that run in the painter alone, as other browsers have for `transform` and `opacity` | Work on the engine, large |
-| Films in 4K on 4K screens | Pictures go through the memory of the processor (see "Step 3") | Keep them in the graphics card |
+| Each change of a page makes the tree of layers of the whole page again, 10 to 17 ms on a long YouTube page | Servo keeps nothing of the last one (D-095) | Only the part that has changed. Work on the engine, large |
+| A page that moves something is laid out and painted again for each step | Servo has no movements that run in the painter alone. For `opacity` Aegis has them now (D-093), for `transform` not | The same way as for `opacity` |
+| Films need about four times the processor time that Edge needs, and more in 4K | The graphics card decodes them (D-094), but pictures go through the memory of the processor (see "Step 3") | Keep them in the graphics card |
 
 ## Step 3: video that arrives in pieces
 ```mermaid

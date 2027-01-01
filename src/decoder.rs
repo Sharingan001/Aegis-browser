@@ -7,6 +7,7 @@ use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
+use aegis_pieces::planes::{Matrix, Meaning};
 use aegis_pieces::{Codec, Film, Format, Kind, Next, Place, SECOND, Sample};
 use windows::Win32::Foundation::{E_ABORT, HMODULE};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
@@ -62,7 +63,31 @@ pub struct Colors {
     pub blue: i32,
 }
 
+/// The ways in which films write their colors, in the words of Windows and in ours.
+const MATRICES: [(MFVideoTransferMatrix, Matrix); 3] = [
+    (MFVideoTransferMatrix_BT601, Matrix::Bt601),
+    (MFVideoTransferMatrix_BT709, Matrix::Bt709),
+    (MFVideoTransferMatrix_BT2020_10, Matrix::Bt2020),
+];
+
 impl Colors {
+    /// The same for the graphics card, if it knows these.
+    pub fn meaning(&self) -> Option<Meaning> {
+        let all = MATRICES.iter().map(|(_, matrix)| *matrix);
+        let all = all.flat_map(|matrix| [false, true].map(|full| Meaning { matrix, full }));
+        all.into_iter().find(|meaning| *self == Self::of(*meaning))
+    }
+
+    pub fn of(meaning: Meaning) -> Self {
+        let name = MATRICES.iter().find(|(_, own)| *own == meaning.matrix);
+        let range = if meaning.full {
+            MFNominalRange_0_255
+        } else {
+            MFNominalRange_16_235
+        };
+        Self::new(name.map(|(name, _)| name.0 as u32), Some(range.0 as u32), 0)
+    }
+
     #[expect(non_upper_case_globals)]
     pub fn new(matrix: Option<u32>, range: Option<u32>, height: u32) -> Self {
         let (red, blue) = match matrix.map(|matrix| MFVideoTransferMatrix(matrix as i32)) {

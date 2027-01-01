@@ -9,6 +9,7 @@
 
 pub mod live;
 mod mp4;
+pub mod planes;
 pub mod quiet;
 mod webm;
 

@@ -16,7 +16,7 @@ use servo_base::generic_channel::GenericSharedMemory;
 use webrender::Transaction;
 use webrender_api::{
     Checkpoint, ExternalImage, ExternalImageData, ExternalImageHandler, ExternalImageId,
-    ExternalImageSource, ExternalImageType, ImageData, ImageDescriptor, ImageKey,
+    ExternalImageSource, ExternalImageType, ImageData, ImageDescriptor, ImageFormat, ImageKey,
     NotificationHandler, NotificationRequest,
 };
 use webrender_api::units::TexelRect;
@@ -47,6 +47,23 @@ impl NotificationHandler for Leaves {
     }
 }
 
+/// Aegis patch 88: whether WebRender has a surface for pictures of this form. Otherwise it would end
+/// the whole browser. Pages only send such pictures if somebody has taken them over.
+pub(crate) fn has_place(descriptor: &ImageDescriptor) -> bool {
+    use aegis_pieces::planes::{LARGEST, SHARED};
+    let larger = descriptor.size.width.max(descriptor.size.height);
+    let has_place = match descriptor.format {
+        ImageFormat::R8 | ImageFormat::RGBA8 | ImageFormat::BGRA8 => true,
+        // The tints of a film. Small ones would share a surface, and large ones are cut into small.
+        ImageFormat::RG8 => larger > SHARED as i32 && larger <= LARGEST as i32,
+        _ => false,
+    };
+    if !has_place {
+        warn!("There is no place for {descriptor:?}");
+    }
+    has_place
+}
+
 impl SharedPictures {
     /// What WebRender gets for the picture `key`. `None` if there are fewer pixels than the page
     /// says.
@@ -63,6 +80,9 @@ impl SharedPictures {
         let needed = usize::try_from(descriptor.offset)
             .ok()?
             .checked_add(row.checked_mul(usize::try_from(size.height).ok()?)?)?;
+        if !has_place(descriptor) {
+            return None;
+        }
         if memory.len() < needed {
             warn!("A picture of {size:?} has only {} bytes", memory.len());
             return None;
@@ -81,6 +101,9 @@ impl SharedPictures {
 
     /// The same picture again, of which another part is shown now.
     pub(crate) fn again(&self, key: ImageKey, descriptor: &ImageDescriptor) -> Option<ImageData> {
+        if !has_place(descriptor) {
+            return None;
+        }
         let kept = self.0.lock();
         let id = kept.numbers.get(&key)?;
         let needed = usize::try_from(descriptor.offset).ok()? +
@@ -148,5 +171,29 @@ impl ExternalImageHandler for Handlers {
             return self.others.unlock(key, channel_index);
         }
         self.locked.remove(&key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use webrender_api::ImageDescriptorFlags;
+
+    use super::*;
+
+    /// Each of the others ends the painter, and with it the browser.
+    #[test]
+    fn only_pictures_with_a_place_are_accepted() {
+        let fits = |width, height, format| {
+            let flags = ImageDescriptorFlags::empty();
+            has_place(&ImageDescriptor::new(width, height, format, flags))
+        };
+        assert!(fits(1, 1, ImageFormat::BGRA8) && fits(9000, 9000, ImageFormat::RGBA8));
+        assert!(fits(960, 540, ImageFormat::RG8) && fits(300, 513, ImageFormat::RG8));
+        for (width, height) in [(1, 1), (512, 512), (4097, 540), (540, 9000)] {
+            assert!(!fits(width, height, ImageFormat::RG8), "{width} x {height}");
+        }
+        for format in [ImageFormat::RG16, ImageFormat::RGBAF32, ImageFormat::RGBAI32, ImageFormat::R16] {
+            assert!(!fits(960, 540, format), "{format:?}");
+        }
     }
 }

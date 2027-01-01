@@ -2662,3 +2662,81 @@ camera; unit tests in `src/camera.rs` and `vendor/aegis-pieces/tests.rs`. The pa
 | 1280 x 720 | 1280 x 720 | 0.41 s | 10 to 15 | 0.27 s |
 
 The camera promises 30. In a third run its pictures came every 100 ms at first and every 65 ms later, without a change in Aegis. This fits a camera that exposes longer in a dark room, but it was not measured in daylight.
+
+## D-093 - 2027-01-01 - A film no longer keeps the page busy
+
+**Asked by the owner:** less memory and no lag on YouTube, and as little energy as other browsers.
+
+**Measured first,** with one film (AV1, 1080p, 60 pictures a second) on a screen with 165 pictures a second. Nobody scrolled, and still the thread of the page was busy or stood still 98 % of the time. YouTube draws a light
+around the film and changes its opacity with every picture of the screen. For this one number, Aegis made the list of what to draw for the whole page, sent it, and built a scene of it, 165 times a second.
+
+| Cause | Repair |
+|---|---|
+| Another opacity made a new list of the whole page | **Patch 85** (`stylo`, `servo-layout`, `servo-paint`, and `servo-paint-api`, new in `vendor/`): each translucent box has a key in the list. If only its opacity changes, the painter gets the key and the number. What can be seen for the first time, or not any more, still makes a new list |
+| After each picture of the screen, the page was asked what lies under the mouse, and looked through all its boxes | **Patch 86** (`servo-paint`, `servo-script`): only if something has moved, and at most ten times a second |
+| Large messages between two processes went through a pipe, and the sender stood still until the other side had read them | `vendor/ipc-channel`: they go through shared memory. The receiver copies it once before it reads, because a page could still write to it |
+
+The thread of the page is now busy 14 % of the time.
+
+**Tests:** `opacity_changes_alone` (also on `::before`, and that it takes less than half of the work of another color), and those of `ipc-channel`.
+
+## D-094 - 2027-01-01 - Films and hidden pages need less energy
+
+**Asked by the owner:** other browsers show little energy use in the Task Manager when a film plays.
+
+- **The graphics card decodes** AV1, H.264 and VP9 from 640 x 360 points on, if it can (`src/decoder.rs`). Before, it did only VP9 above Full HD. Of several cards, Aegis takes the one that needs the least power, in a laptop that in
+  the processor. Its start takes about 0.1 seconds instead of 0.3. If a card fails, the processor takes over, as before.
+- **The graphics card makes the colors** (**patch 88**, `vendor/aegis-pieces/planes.rs`, `servo-script`, `servo-layout`): a decoder gives how bright each point is, and a color for each four. The processor made red, green and blue of it,
+  which was 2.7 times as large on its way to the window. Scripts that draw with a film still get colors. Only pictures of 1,025 to 4,096 points in the longer direction come this way: WebRender has no place for
+  the tints of others and would end the whole browser. This happened with the first version, with a small film. The painter now accepts only forms that WebRender has a place for, whoever sends them, so a page that
+  somebody has taken over cannot do it on purpose either.
+- **Pages that nobody sees or hears** run in the "Efficiency mode" of Windows (**patch 87**, `src/system.rs`): on the cool cores, after all others, and their memory is the first that Windows takes. A page with sound is left out.
+  Only what nobody has seen for two seconds is slowed. The first version did it at once, and the engine counts a page as not shown while it loads, so each new page ran after all other programs for a moment. It was found because
+  two tests that never failed before failed once each on a busy computer.
+- **Pictures of a page for Aegis itself** (**patch 92**, `servo-paint`) were sometimes taken after the new content had come and before it was drawn.
+
+The same film (AV1, 1080p, 60 pictures a second) in percent of one processor core, all processes together, on the author's computer:
+
+| | Percent |
+|---|---|
+| Aegis 0.26.0 | 200 |
+| After D-093 | 164 |
+| And with this decision | 95 |
+| Edge | 26 |
+
+So Edge still needs much less. It leaves a film to the graphics card from the beginning to the screen, and Aegis brings each picture through the memory once. The Task Manager now shows work of the card under "Video Decode", as with Edge.
+
+**Tests:** `large_films_get_their_colors_while_they_are_drawn`, `hidden_pages_take_less_power`, `only_large_pictures_come_in_two_parts`, and those of films, which use the graphics card where there is one.
+
+## D-095 - 2027-01-01 - Long pages: what is far away, and the place of one element
+
+**Asked by the owner:** no lag while scrolling for a long time.
+
+**Measured first:** while a film page on YouTube with its comments is scrolled, 30 % of the work of the page's thread was ours: the list of what to draw, and the tree of layers that it is made of. Each change made both for the whole
+page, which grows from 10,000 to more than 50,000 elements, so the longer somebody scrolled, the slower it got. 461 of the 765 trees were only made because a script asked for the place of one element.
+
+| Part | Change |
+|---|---|
+| The list of what to draw | **Patch 89** (`vendor/servo-layout/display_list/near.rs`): it has eight windows above and below the one that is seen. When only five are left, a new one is made. Boxes that scroll and are far away are left out with all that is in them. Pictures that are left out count as far away (D-072). What is turned stays in, and so do pages in the page. The search for what lies under the mouse looks only into boxes that can have that place |
+| Questions for a place (`getBoundingClientRect`, `offsetTop`, `scrollHeight`, `scrollY` and others) | **Patch 90** (`servo-layout`, `servo-script`): the same code makes a tree of only what the element is in. When a script asks for so many that the whole tree is less work, that one is made, as before. With an accessibility tree, nothing changes |
+| A new element of a page went through all kinds of elements that the page has defined, and YouTube has hundreds | **Patch 91** (`servo-script`): it is found by its name |
+
+**Measured after it**, twice each in turns with 0.26.0, 8 seconds of scrolling by a script:
+
+| | 0.26.0 | Now |
+|---|---|---|
+| Share of the tree of layers | 11 to 13 % | 5 % |
+| So far the page came | 16,000 to 16,400 points | 20,160 points |
+| Elements that it had then | 38,500 | 45,300 to 46,100 |
+| Longest pause of the scripts | 1.4 to 1.6 s | 1.2 s |
+| Memory of all processes, in the real window, ten seconds after scrolling (one run each) | 913 MB | 826 MB |
+
+**What it costs:** whoever pulls the scroll bar far down at once sees the color of the page until the list is there.
+
+**What stays:** the pauses. More than half of the time is now YouTube's own scripts. After a full cleaning their objects took 356 MB on the page after long scrolling, and 205 MB in Edge, whose engine stores each pointer in half the room. Aegis
+cannot make them fewer. Scrolling itself does not wait for them (D-067).
+
+**Next:** the tree of layers only for what has changed; the memory of layout and styles, about 200 MB on such a page; `transform` in the painter alone, as `opacity` now.
+
+**Tests:** `nothing_is_far_while_the_size_is_not_known` (a page in a page is laid out once before it has a size), `far_parts_of_a_page_are_left_out` (after jumps, with boxes that scroll, pages in the page, changes while far away, and that 8,000 rows take about the work of 400), `questions_about_one_place_are_quick` (for some 70 elements in all kinds
+of boxes, the same answers as with the whole tree).

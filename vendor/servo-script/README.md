@@ -8,3 +8,6 @@ The `docs` folder was removed. Compare it again at every Servo update.
 Aegis patch 84 (D-092): `navigator.mediaDevices` gives the pictures of a camera without a camera in this process.
 `dom/media/camera.rs` asks the browser for each picture; `mediadevices.rs`, `mediastream.rs` and `mediastreamtrack.rs`
 say what pages expect of it.
+
+Aegis patches 86, 87, 88, 90 and 91 (D-093 to D-095): the question for the mouse at most ten times a second; hidden pages take less power; films come
+in two parts; the layout finds the place of one element on its own; kinds of elements are found by name.

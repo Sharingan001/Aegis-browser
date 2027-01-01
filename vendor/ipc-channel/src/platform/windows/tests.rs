@@ -5,6 +5,10 @@ use super::*;
 fn message_naming(process: u32, handle: isize) -> Vec<u8> {
     let mut oob = OutOfBandMessage::new(process);
     oob.channel_handles.push(handle);
+    message_with(oob)
+}
+
+fn message_with(oob: OutOfBandMessage) -> Vec<u8> {
     let oob = postcard::to_allocvec(&oob).unwrap();
     let mut message = 0u32.to_ne_bytes().to_vec();
     message.extend((oob.len() as u32).to_ne_bytes());
@@ -23,7 +27,7 @@ fn handles_a_page_does_not_have_are_refused() {
         .unwrap();
     for process in [*CURRENT_PROCESS_ID, other.id()] {
         let (sender, receiver) = channel().unwrap();
-        sender.send_raw(&message_naming(process, handle)).unwrap();
+        write_buf(&sender.handle, &message_naming(process, handle)).unwrap();
         assert!(matches!(receiver.recv(), Err(WinIpcError::ChannelClosed)));
     }
     other.kill().unwrap();
@@ -43,7 +47,7 @@ fn sent_handles_arrive_once() {
     inner.send(b"hello", vec![], vec![]).unwrap();
     assert_eq!(inner_receiver.recv().unwrap().data, b"hello");
     let handle = inner.handle.as_raw().0 as isize;
-    sender.send_raw(&message_naming(*CURRENT_PROCESS_ID, handle)).unwrap();
+    write_buf(&sender.handle, &message_naming(*CURRENT_PROCESS_ID, handle)).unwrap();
     assert!(receiver.recv().is_err());
 }
 
@@ -83,4 +87,34 @@ fn unnamed_pipes_carry_messages() {
     sender.send(&big, vec![], vec![]).unwrap();
     drop(sender);
     assert_eq!(reading.join().unwrap(), (b"small".to_vec(), big, true));
+}
+
+/// Nobody reads yet, and still the sender goes on (D-093). The thread of a page stood still for half
+/// of the time while a film played.
+#[test]
+fn large_messages_do_not_wait_for_their_reader() {
+    let (sender, receiver) = channel().unwrap();
+    let big: Vec<u8> = (0..5_000_000).map(|number| number as u8).collect();
+    sender.send(&big, vec![], vec![]).unwrap();
+    sender.send(b"small", vec![], vec![]).unwrap();
+    assert!(receiver.recv().unwrap().data == big);
+    assert_eq!(receiver.recv().unwrap().data, b"small");
+}
+
+/// A page that says that its large message is longer than the memory it gives loses its channel.
+#[test]
+fn a_large_message_is_not_longer_than_its_memory() {
+    for (size, is_right) in [(100, true), (1 << 20, false), (u64::MAX, false)] {
+        let (sender, receiver) = channel().unwrap();
+        let memory = OsIpcSharedMemory::from_bytes(&[7; 100]);
+        let handle = dup_handle(&memory.handle).unwrap().take_raw().0 as isize;
+        let mut oob = OutOfBandMessage::new(*CURRENT_PROCESS_ID);
+        oob.big_data_handle = Some((handle, size));
+        sandbox::sent_to_self(handle);
+        write_buf(&sender.handle, &message_with(oob)).unwrap();
+        match receiver.recv() {
+            Ok(message) => assert!(is_right && message.data == [7; 100]),
+            Err(error) => assert!(!is_right && matches!(error, WinIpcError::ChannelClosed)),
+        }
+    }
 }

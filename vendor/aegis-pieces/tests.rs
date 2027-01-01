@@ -413,3 +413,29 @@ fn what_a_camera_sees_is_checked_and_never_kept() {
     drop(live);
     assert!(find(5).is_none());
 }
+
+/// A picture in two parts is never mistaken for one in red, green and blue, and the painter never
+/// gets one that it has no place for.
+#[test]
+fn only_large_pictures_come_in_two_parts() {
+    use planes::{Matrix, Meaning};
+    for small in [(64, 64), (1024, 576), (1023, 2000), (4098, 100), (2, 1)] {
+        assert_eq!(planes::size(small.0, small.1), None, "{small:?}");
+    }
+    let (width, height) = (1280, 719);
+    let size = planes::size(width, height).unwrap();
+    assert_eq!(size, 1280 * 719 + 1280 * 360 + 2);
+    let mut data = vec![7; size];
+    data[1280 * 719..].fill(9);
+    let meaning = Meaning {
+        matrix: Matrix::Bt709,
+        full: true,
+    };
+    planes::seal(&mut data, meaning);
+    let parts = planes::split(&data, width, height).unwrap();
+    assert!(parts.lights.iter().all(|light| *light == 7));
+    assert!(parts.tints.iter().all(|tint| *tint == 9));
+    assert_eq!((parts.tints.len(), parts.meaning), (1280 * 360, meaning));
+    assert!(planes::split(&data[1..], width, height).is_none());
+    assert!(planes::split(&vec![0; 1280 * 719 * 4], width, height).is_none());
+}

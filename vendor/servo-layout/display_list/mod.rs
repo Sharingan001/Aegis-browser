@@ -6,6 +6,7 @@ use std::cell::{OnceCell, RefCell};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
+use aegis_pieces::planes::Matrix;
 use app_units::{AU_PER_PX, Au};
 use clip::Clip;
 pub(crate) use clip::ClipId;
@@ -81,6 +82,7 @@ mod conversions;
 mod gradient;
 mod hit_test;
 mod mask;
+mod near;
 mod opacities;
 mod paint_timing_handler;
 mod paint_traversal;
@@ -92,6 +94,7 @@ pub(crate) mod turned_text;
 
 pub(crate) use hit_test::{ClosestFragmentSearch, HitTest};
 pub(crate) use mask::MaskStore;
+pub(crate) use near::Near;
 pub(crate) use opacities::Opacities;
 pub(crate) use paint_timing_handler::{
     ContainerTimingRootChain, ContainerTimingRoots, PaintTimingHandler,
@@ -181,6 +184,9 @@ pub(crate) struct DisplayListBuilder<'a> {
 
     /// The translucent boxes (Aegis patch 85).
     opacities: &'a Opacities,
+
+    /// Aegis patch 89.
+    near: &'a Near,
 }
 
 /// Aegis patch 57: a picture on the page, and how many pixels of the page it covers.
@@ -298,11 +304,13 @@ impl DisplayListBuilder<'_> {
         pictures: &mut Vec<PlacedPicture>,
         kept_builder: &mut Option<wr::DisplayListBuilder>,
         opacities: &Opacities,
+        near: &mut Option<Near>,
     ) -> BuiltDisplayList {
         pictures.clear();
         opacities.begin();
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
+        let near = &*near.insert(Near::new(paint_info, &stacking_context_tree.frames));
         let pipeline_id = paint_info.pipeline_id;
         // Aegis patch 82: the builder of the last list knows how long that one was, and takes the
         // memory at once. A new one began with nothing, and copied all it had whenever it was full.
@@ -353,6 +361,7 @@ impl DisplayListBuilder<'_> {
             device,
             pictures,
             opacities,
+            near,
         };
         builder.paint_info.opacities.clear();
 
@@ -975,6 +984,14 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
     /// the value was unmodified).
     type StackingContextState = (usize, Option<ScrollTreeNodeId>);
 
+    fn is_far(&mut self, node: ScrollTreeNodeId, area: PhysicalRect<Au>) -> bool {
+        self.near.is_far(node, &area.to_webrender())
+    }
+
+    fn left_out(&mut self, fragment: &BoxFragment) {
+        self.opacities.left_out(fragment);
+    }
+
     fn visit_stacking_context(
         &mut self,
         stacking_context: &StackingContext,
@@ -1104,15 +1121,37 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         let common = self.common_properties(state, clip, &style);
 
         if let Some(image_key) = fragment.image_key {
-            self.place_picture(state, image_key, rect, rect.size(), image_rendering);
-            self.wr().push_image(
-                &common,
-                rect,
-                image_rendering,
-                wr::AlphaType::PremultipliedAlpha,
-                image_key,
-                wr::ColorF::WHITE,
-            );
+            // Aegis patch 88: a picture of a film is in two parts, and has no colors yet.
+            let name = (image_key.0.0, image_key.1);
+            if let Some((tints, meaning)) = aegis_pieces::planes::partner(name) {
+                let tints = wr::ImageKey::new(wr::IdNamespace(tints.0), tints.1);
+                self.wr().push_yuv_image(
+                    &common,
+                    rect,
+                    wr::YuvData::NV12(image_key, tints),
+                    wr::ColorDepth::Color8,
+                    match meaning.matrix {
+                        Matrix::Bt601 => wr::YuvColorSpace::Rec601,
+                        Matrix::Bt709 => wr::YuvColorSpace::Rec709,
+                        Matrix::Bt2020 => wr::YuvColorSpace::Rec2020,
+                    },
+                    match meaning.full {
+                        true => wr::ColorRange::Full,
+                        false => wr::ColorRange::Limited,
+                    },
+                    image_rendering,
+                );
+            } else {
+                self.place_picture(state, image_key, rect, rect.size(), image_rendering);
+                self.wr().push_image(
+                    &common,
+                    rect,
+                    image_rendering,
+                    wr::AlphaType::PremultipliedAlpha,
+                    image_key,
+                    wr::ColorF::WHITE,
+                );
+            }
 
             if self
                 .paint_timing_handler

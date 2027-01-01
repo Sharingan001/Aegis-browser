@@ -183,6 +183,14 @@ impl PaintTraversalHandler for HitTest<'_> {
 
     const IS_PAINTING: bool = false;
 
+    fn is_far(&mut self, node: ScrollTreeNodeId, area: PhysicalRect<Au>) -> bool {
+        // Letters can be a little outside of their lines.
+        const AROUND: f32 = 32.0;
+        let place = self.location_in_spatial_node(node);
+        let area = area.to_webrender().inflate(AROUND, AROUND);
+        place.is_some_and(|(point, _)| !area.contains(point))
+    }
+
     fn visit_stacking_context(
         &mut self,
         stacking_context: &StackingContext,

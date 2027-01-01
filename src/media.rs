@@ -9,11 +9,12 @@ use std::ffi::c_void;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use aegis_pieces::live::{Live, Look, Seen};
+use aegis_pieces::planes;
 use aegis_pieces::{Codec, Film, Kind};
 use servo_base::generic_channel::{self, GenericCallback};
 use servo_malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
@@ -64,6 +65,8 @@ const RESTING: u64 = 1 << 20;
 const REST_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
 /// The same for one that has not played yet, whose first picture is there.
 const WAITS_FOR: Duration = Duration::from_millis(500);
+/// A page that nobody has seen or heard for so long takes less power.
+const HIDDEN_FOR: Duration = Duration::from_secs(2);
 /// It takes less time to wait for a download to get this far than to start another one.
 const NEAR: u64 = 1 << 20;
 /// So many pictures wait to be shown at most, and at least so many also of a film in 4K.
@@ -94,6 +97,7 @@ pub fn install(asks: fs::File, sound: fs::File) {
     });
     std::thread::spawn(move || speak(asks, sound));
     let _ = aegis_pieces::quiet::WATCH.set(save_power);
+    let _ = planes::IN_COLORS.set(in_colors);
     ServoMedia::init_with_backend(|| Box::new(Media));
     // Waits until it is there.
     ServoMedia::get();
@@ -904,6 +908,48 @@ fn pixels_of(
     Some((width, height, turned))
 }
 
+/// The same picture without what lies around it, in the form that the decoder gives. The graphics
+/// card then makes the colors. `None` if it cannot, or if the picture lies on its side.
+fn planes_of(data: &[u8], picture: Picture, spare: &Spare) -> Option<(u32, u32, Vec<u8>)> {
+    let Picture { width, height, .. } = picture;
+    let size = planes::size(width, height)?;
+    let meaning = picture.colors.meaning().filter(|_| picture.turn == 0)?;
+    let [stride, rows, top, wide, high] =
+        [picture.stride, picture.rows, picture.top, width, height].map(|n| n as usize);
+    let left = picture.left as usize & !1;
+    let (lights, tints) = data.split_at_checked(stride.checked_mul(rows)?)?;
+    if left + wide > stride || top + high > rows {
+        return None;
+    }
+    let mut out = spare.take(size);
+    let (own_lights, own_tints) = out.split_at_mut(wide * high);
+    let lines = own_lights.chunks_exact_mut(wide).zip(top..);
+    let lines = lines.map(|(out, y)| (out, lights, y));
+    let tint_lines = own_tints.chunks_exact_mut(wide).zip(top / 2..);
+    let tint_lines = tint_lines.map(|(out, y)| (out, tints, y));
+    for (out, from, y) in lines.chain(tint_lines) {
+        out.copy_from_slice(from.get(y * stride + left..)?.get(..wide)?);
+    }
+    planes::seal(&mut out, meaning);
+    Some((width, height, out))
+}
+
+/// For scripts that draw with a film. `None` if it has its colors already.
+fn in_colors(data: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let parts = planes::split(data, width, height)?;
+    let picture = Picture {
+        stride: width,
+        rows: height,
+        left: 0,
+        top: 0,
+        width,
+        height,
+        turn: 0,
+        colors: Colors::of(parts.meaning),
+    };
+    Some(pixels_of(data, picture, false, &Spare::default())?.2)
+}
+
 /// A picture of the camera as the page draws it, or a black one of the same size.
 fn picture_of(look: &Look, dark: bool, spare: &Spare) -> Option<VideoFrame> {
     let picture = Picture {
@@ -916,7 +962,9 @@ fn picture_of(look: &Look, dark: bool, spare: &Spare) -> Option<VideoFrame> {
         turn: 0,
         colors: Colors::new(None, None, look.height),
     };
-    let (width, height, mut pixels) = pixels_of(&look.data, picture, false, spare)?;
+    let planes = planes_of(&look.data, picture, spare).filter(|_| !dark);
+    let (width, height, mut pixels) =
+        planes.or_else(|| pixels_of(&look.data, picture, false, spare))?;
     if dark {
         for pixel in pixels.as_chunks_mut::<4>().0 {
             *pixel = [0, 0, 0, 255];
@@ -1412,7 +1460,12 @@ impl Shared {
                     }
                 }
                 let (width, height, pixels) = data
-                    .read(|data, place| Ok(pixels_of(data, picture.at(place), half, &spare)))?
+                    .read(|data, place| {
+                        let picture = picture.at(place);
+                        let planes = (!half).then(|| planes_of(data, picture, &spare));
+                        let colors = || pixels_of(data, picture, half, &spare);
+                        Ok(planes.flatten().or_else(colors))
+                    })?
                     .ok_or(Error::from(MF_E_INVALID_STREAM_DATA))?;
                 let pixels = Arc::new(Pixels(Arc::new(pixels), spare.clone()));
                 if let Some(frame) = VideoFrame::new(width as i32, height as i32, pixels) {
@@ -1890,8 +1943,21 @@ fn wake_speakers() {
 }
 
 /// A page that nobody sees or hears takes less power (D-094). Call it after each change, and without
-/// holding the state of a player.
+/// holding the state of a player. A page that loads is not shown yet, for the engine, and must not
+/// be slower for that. So only what stays hidden is slowed, and what is seen is quick at once.
 fn save_power() {
+    static WAITS: AtomicBool = AtomicBool::new(false);
+    if settle_power(false) && !WAITS.swap(true, Ordering::Relaxed) {
+        std::thread::spawn(|| {
+            std::thread::sleep(HIDDEN_FOR);
+            WAITS.store(false, Ordering::Relaxed);
+            settle_power(true);
+        });
+    }
+}
+
+/// Returns whether the page should take less power and does not yet. Only `may_slow` changes that.
+fn settle_power(may_slow: bool) -> bool {
     static SAVES: Mutex<bool> = Mutex::new(false);
     let is_heard = |player: Arc<Shared>| {
         let state = player.state.lock().unwrap();
@@ -1904,10 +1970,15 @@ fn save_power() {
         let players: Vec<_> = players.iter().filter_map(Weak::upgrade).collect();
         !players.into_iter().any(is_heard)
     };
-    if wanted != *saves {
-        *saves = wanted;
-        crate::system::less_power(wanted);
+    if wanted == *saves {
+        return false;
     }
+    if wanted && !may_slow {
+        return true;
+    }
+    *saves = wanted;
+    crate::system::less_power(wanted);
+    false
 }
 
 fn mix(frames: usize, delay: f64) -> Option<Vec<Frame>> {
@@ -1990,7 +2061,11 @@ mod tests {
                 (frame.get_width(), frame.get_height()),
                 (64, 64) | (320, 240)
             ));
-            self.0.lock().unwrap().push(frame.get_data()[..4].to_vec());
+            let data = frame.get_data();
+            let size = (frame.get_width() as u32, frame.get_height() as u32);
+            let pixels = in_colors(&data, size.0, size.1);
+            let pixels = pixels.unwrap_or_else(|| data.to_vec());
+            self.0.lock().unwrap().push(pixels[..4].to_vec());
         }
     }
 

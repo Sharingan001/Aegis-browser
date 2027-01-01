@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 
 use euclid::Scale;
@@ -71,6 +72,10 @@ pub(crate) struct PipelineDetails {
     /// display list has been received.
     pub display_list_epoch: Option<Epoch>,
 
+    /// Aegis patch 92: whether no picture was asked for since the latest display list. The page sends
+    /// the list and the wish for a picture one after the other.
+    pub is_not_drawn: Cell<bool>,
+
     /// Paint-driven animations associated with this [`PipelineDetails`]. Currently only text caret
     /// is handled this way.
     ///
@@ -113,6 +118,7 @@ impl PipelineDetails {
             container_timing_candidates: VecDeque::new(),
             exited: PipelineExitSource::empty(),
             display_list_epoch: None,
+            is_not_drawn: Cell::new(false),
             animations: Default::default(),
             opacities: Default::default(),
             colors: Default::default(),

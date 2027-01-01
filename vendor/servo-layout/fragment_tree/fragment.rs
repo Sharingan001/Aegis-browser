@@ -476,6 +476,15 @@ impl Fragment {
             .is_some_and(|this_box_fragment| std::ptr::eq(&**this_box_fragment, box_fragment))
     }
 
+    /// Aegis patch 90: so that it is clear whether its place was found.
+    pub(crate) fn forget_spatial_tree_node(&self) {
+        if let Fragment::Positioning(positioning_fragment) = self {
+            positioning_fragment.spatial_tree_node.set(None);
+        } else if let Some(fragment) = self.retrieve_box_fragment() {
+            fragment.spatial_tree_node.set(None);
+        }
+    }
+
     pub(crate) fn spatial_tree_node(&self) -> Option<ScrollTreeNodeId> {
         if let Fragment::Positioning(positioning_fragment) = self {
             return positioning_fragment.spatial_tree_node.get();

@@ -3270,9 +3270,8 @@ impl Window {
         area: BoxAreaType,
         exclude_transform_and_inline: bool,
     ) -> Option<Rect<Au, CSSPixel>> {
-        let layout = self.layout.borrow();
-        layout.ensure_stacking_context_tree(self.viewport_details.get());
-        layout.query_box_area(
+        // Aegis patch 90: the layout finds the place of this node on its own.
+        self.layout.borrow().query_box_area(
             node.to_trusted_node_address(),
             area,
             exclude_transform_and_inline,

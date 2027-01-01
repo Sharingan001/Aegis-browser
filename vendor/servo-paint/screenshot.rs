@@ -117,11 +117,14 @@ impl ScreenshotTaker {
             };
 
             if pipelines.iter().all(|(pipeline_id, expected_epoch)| {
-                webview
-                    .pipelines
-                    .get(pipeline_id)
-                    .and_then(|pipeline| pipeline.display_list_epoch)
-                    .is_some_and(|epoch| epoch >= *expected_epoch)
+                webview.pipelines.get(pipeline_id).is_some_and(|pipeline| {
+                    // Aegis patch 92: what is on the screen can still be from before this list. The
+                    // wish for a picture comes here again.
+                    !pipeline.is_not_drawn.get() &&
+                        pipeline
+                            .display_list_epoch
+                            .is_some_and(|epoch| epoch >= *expected_epoch)
+                })
             }) {
                 screenshot_request.phase = ScreenshotRequestPhase::WaitingOnFrame;
                 any_became_ready = true;

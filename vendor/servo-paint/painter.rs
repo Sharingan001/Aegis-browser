@@ -66,7 +66,7 @@ use crate::render_notifier::RenderNotifier;
 use crate::screenshot::ScreenshotTaker;
 use crate::scroll_steps::ScrollSteps;
 use crate::shader_store::ShaderStore;
-use crate::shared_pictures::{Handlers, SharedPictures};
+use crate::shared_pictures::{Handlers, SharedPictures, has_place};
 use crate::web_content_animation::WebContentAnimator;
 #[cfg(feature = "webgl")]
 use crate::webrender_external_images::WebGLExternalImages;
@@ -677,6 +677,11 @@ impl Painter {
     pub(crate) fn generate_frame(&self, transaction: &mut Transaction, reason: RenderReasons) {
         transaction.generate_frame(0, true /* present */, false /* tracked */, reason);
         self.pending_frames.set(self.pending_frames.get() + 1);
+        // Aegis patch 92: it shows all lists that have come so far.
+        let webviews = self.webview_renderers.values();
+        for details in webviews.flat_map(|webview| webview.pipelines.values()) {
+            details.is_not_drawn.set(false);
+        }
     }
 
     pub(crate) fn hit_test_at_point_with_api_and_document(
@@ -1028,6 +1033,7 @@ impl Painter {
         let starting_epoch = Epoch(0);
         let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
         details.display_list_epoch = Some(starting_epoch);
+        details.is_not_drawn.set(true);
 
         let mut txn = Transaction::new();
         txn.set_display_list(starting_epoch.into(), (pipeline_id, Default::default()));
@@ -1249,6 +1255,10 @@ impl Painter {
         }
 
         let mut transaction = Transaction::new();
+        // Aegis patch 85.
+        if self.opacities_changed.take() {
+            self.add_dynamic_properties_to_transaction(&mut transaction);
+        }
         self.generate_frame(&mut transaction, RenderReasons::SCENE);
         self.send_transaction(transaction);
 
@@ -1282,10 +1292,10 @@ impl Painter {
                 shared_memory,
                 is_animated_image,
             ),
-            SerializableImageData::External(image) => {
+            SerializableImageData::External(image) => has_place(descriptor).then(|| {
                 self.shared_pictures.forget(transaction, key);
-                Some(ImageData::External(image))
-            },
+                ImageData::External(image)
+            }),
         }
     }
 

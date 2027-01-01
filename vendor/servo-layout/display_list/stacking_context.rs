@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -24,6 +24,7 @@ use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::computed_values::position::T as ComputedPosition;
 use style::computed_values::text_decoration_style::T as TextDecorationStyle;
 use style::computed_values::text_decoration_thickness::T as TextDecorationThickness;
+use rustc_hash::FxHashSet;
 use style::dom::OpaqueNode;
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
@@ -41,6 +42,7 @@ use wr::units::{LayoutPixel, LayoutSize};
 
 use super::ClipId;
 use super::clip::StackingContextTreeClipStore;
+use super::near::Frame;
 use super::scroll_bars::ScrollBars;
 use crate::display_list::conversions::ToWebRender;
 use crate::display_list::{
@@ -226,6 +228,15 @@ pub(crate) struct StackingContextTree {
     /// for things like `overflow`. More clips may be created later during WebRender
     /// display list construction, but they are never added here.
     pub clip_store: StackingContextTreeClipStore,
+
+    /// Aegis patch 89: where the pages in this page are.
+    pub frames: Vec<Frame>,
+
+    /// Aegis patch 90: if only the place of one element is asked, this element and all that it is in.
+    /// The rest of the page is then not in this tree.
+    only: Option<FxHashSet<OpaqueNode>>,
+    /// Aegis patch 90: how many fragments were looked at to make this tree.
+    pub looked_at: usize,
 }
 
 impl StackingContextTree {
@@ -238,6 +249,7 @@ impl StackingContextTree {
         top_layer_contents: TopLayerContents<'_>,
         first_reflow: bool,
         debug: &DiagnosticsLogging,
+        only: Option<FxHashSet<OpaqueNode>>,
     ) -> Self {
         let scrollable_overflow = fragment_tree.scrollable_overflow();
         let scroll_area = scrollable_overflow.union(&fragment_tree.initial_containing_block);
@@ -299,6 +311,9 @@ impl StackingContextTree {
             root_stacking_context: StackingContext::root(root_scroll_node_id),
             paint_info,
             clip_store: Default::default(),
+            frames: Vec::new(),
+            only,
+            looked_at: 0,
         };
 
         let mut root_stacking_context = StackingContext::root(root_scroll_node_id);
@@ -343,6 +358,25 @@ impl StackingContextTree {
         }
 
         stacking_context_tree
+    }
+
+    /// Aegis patch 90: whether the element that is asked for is not in this fragment.
+    fn leaves_out(&mut self, fragment: &Fragment) -> bool {
+        self.looked_at += 1;
+        let Some(only) = &self.only else {
+            return false;
+        };
+        let tag = match fragment {
+            Fragment::Text(_) | Fragment::Image(_) | Fragment::IFrame(_) => return true,
+            Fragment::AbsoluteOrFixedPositionedPlaceholder(placeholder) => {
+                let placeholder = placeholder.borrow();
+                let fragment = placeholder.fragment.as_ref();
+                fragment.and_then(|fragment| fragment.base()?.tag)
+            },
+            _ => fragment.base().and_then(|base| base.tag),
+        };
+        // Lines and other boxes that belong to no element can have it in them.
+        tag.is_some_and(|tag| !only.contains(&tag.node))
     }
 
     fn push_reference_frame(
@@ -540,9 +574,35 @@ pub struct StackingContext {
     /// Whether or not this [`StackingContext`] participates in a 3D rendering context.
     /// See <https://www.w3.org/TR/css-transforms-2/#3d-rendering-contexts>
     pub(crate) participates_in_a_3d_rendering_context: bool,
+
+    /// Aegis patch 89: filled in by the first display list that is made of this tree.
+    #[ignore_malloc_size_of = "small and has nothing on the heap"]
+    place: OnceCell<Place>,
+}
+
+/// Aegis patch 89: what tells whether a box is too far away for the display list. It lies here because
+/// a page can have ten thousand of them, and each fragment had to come from the memory first.
+pub(crate) struct Place {
+    /// Has room for the box with all that is in it, where the node of the stacking context puts it.
+    pub(crate) area: PhysicalRect<Au>,
+    pub(crate) is_root_element: bool,
+    pub(crate) is_translucent: bool,
 }
 
 impl StackingContext {
+    pub(crate) fn place(&self) -> Option<&Place> {
+        let fragment = self.fragment()?;
+        Some(self.place.get_or_init(|| {
+            let with_style = fragment.with_style();
+            let area = with_style.scrollable_overflow_for_parent();
+            Place {
+                area: area.translate(self.containing_block_origin.to_vector()),
+                is_root_element: fragment.base.flags.contains(FragmentFlags::IS_ROOT_ELEMENT),
+                is_translucent: with_style.style().get_effects().opacity != 1.0,
+            }
+        }))
+    }
+
     fn root(scroll_tree_node_id: ScrollTreeNodeId) -> Self {
         Self {
             fragment: StackingContextFragments::Root,
@@ -556,6 +616,7 @@ impl StackingContext {
             container_timing_roots: None,
             reference_frame_info: None,
             participates_in_a_3d_rendering_context: false,
+            place: OnceCell::new(),
         }
     }
 
@@ -586,6 +647,7 @@ impl StackingContext {
             reference_frame_info,
             participates_in_a_3d_rendering_context: parent_info
                 .participates_in_a_3d_rendering_context,
+            place: OnceCell::new(),
         }
     }
 
@@ -670,6 +732,9 @@ impl Fragment {
         stacking_context: &mut StackingContext,
         parent_info: &StackingContextParentInfo,
     ) {
+        if stacking_context_tree.leaves_out(self) {
+            return;
+        }
         match self {
             Fragment::Box(fragment) | Fragment::Float(fragment) => {
                 // Absolutely positioned elements are processed when their originating
@@ -728,7 +793,13 @@ impl Fragment {
                     parent_info,
                 );
             },
-            Fragment::Text(_) | Fragment::Image(_) | Fragment::IFrame(_) => {},
+            Fragment::IFrame(fragment) => {
+                let around = containing_block_info.for_non_absolute_descendants;
+                let place = fragment.base.rect().translate(around.rect.origin.to_vector());
+                let frame = (around.scroll_node_id, place.to_webrender());
+                stacking_context_tree.frames.push(frame);
+            },
+            Fragment::Text(_) | Fragment::Image(_) => {},
         }
     }
 }
@@ -1736,6 +1807,9 @@ impl<'a> TopLayerContents<'a> {
             .root_fragments
             .iter()
             .filter_map(|fragment| {
+                if stacking_context_tree.leaves_out(fragment) {
+                    return None;
+                }
                 let box_fragment = fragment.retrieve_box_fragment()?;
                 let in_top_layer = box_fragment.style().in_top_layer();
                 in_top_layer.then(|| (self.position_key(&box_fragment), box_fragment))

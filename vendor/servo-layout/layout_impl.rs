@@ -92,12 +92,13 @@ use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap, Accessi
 use crate::containers::note_sizes;
 use crate::context::{CachedImageOrError, ImageResolver, LayoutContext};
 use crate::display_list::{
-    DisplayListBuilder, HitTest, MaskStore, Opacities, PaintTimingHandler, PlacedPicture,
+    DisplayListBuilder, HitTest, MaskStore, Near, Opacities, PaintTimingHandler, PlacedPicture,
     StackingContextTree,
     tell_where_pictures_are,
     TopLayerContents,
 };
 use crate::dom::NodeExt;
+use crate::fragment_tree::Fragment;
 use crate::query::{
     BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
     process_box_area_request, process_box_areas_request, process_client_rect_request,
@@ -206,6 +207,13 @@ pub struct LayoutThread {
     /// to preserve scroll offsets from the old tree to the new one.
     need_new_stacking_context_tree: Cell<bool>,
 
+    /// Aegis patch 90: how many fragments were looked at for the last whole stacking context tree,
+    /// and how many for the places of single elements since the layout has changed.
+    looked_at_for_all: Cell<usize>,
+    looked_at_for_few: Cell<usize>,
+    /// Aegis patch 90: those of the last reflow.
+    viewport_details: Cell<ViewportDetails>,
+
     /// The box tree.
     box_tree: RefCell<Option<Arc<BoxTree>>>,
 
@@ -238,6 +246,9 @@ pub struct LayoutThread {
 
     /// The translucent boxes (Aegis patch 85).
     opacities: Opacities,
+
+    /// Which part of the page is in the last display list (Aegis patch 89).
+    near: RefCell<Option<Near>>,
 
     /// Aegis patch 50: styles of elements that are not shown, and the version of the document that
     /// they belong to. Emptied by every layout and by every change of the document.
@@ -473,15 +484,15 @@ impl Layout for LayoutThread {
             }
 
             let node = unsafe { ServoLayoutNode::new(&node) };
-            let stacking_context_tree = self.stacking_context_tree.borrow();
-            let stacking_context_tree = stacking_context_tree.as_ref()?;
             let inclusion = if exclude_transform_and_inline {
                 BoxAreaInclusion::empty()
             } else {
                 BoxAreaInclusion::Transforms | BoxAreaInclusion::Inlines
             };
 
-            process_box_area_request(self, stacking_context_tree, node, area, inclusion)
+            self.with_place_of(node, |stacking_context_tree| {
+                process_box_area_request(self, stacking_context_tree, node, area, inclusion)
+            })?
         })
     }
 
@@ -499,14 +510,9 @@ impl Layout for LayoutThread {
             }
 
             let node = unsafe { ServoLayoutNode::new(&node) };
-            let stacking_context_tree = self.stacking_context_tree.borrow();
-            let stacking_context_tree = stacking_context_tree.as_ref()?;
-            Some(process_box_areas_request(
-                self,
-                stacking_context_tree,
-                node,
-                area,
-            ))
+            self.with_place_of(node, |stacking_context_tree| {
+                process_box_areas_request(self, stacking_context_tree, node, area)
+            })
         })
         .unwrap_or_default()
     }
@@ -538,9 +544,10 @@ impl Layout for LayoutThread {
     fn query_offset_parent(&self, node: TrustedNodeAddress) -> OffsetParentResponse {
         with_layout_state(|| {
             let node = unsafe { ServoLayoutNode::new(&node) };
-            let stacking_context_tree = self.stacking_context_tree.borrow();
-            let stacking_context_tree = stacking_context_tree.as_ref()?;
-            process_offset_parent_query(self, &stacking_context_tree.paint_info.scroll_tree, node)
+            self.with_place_of(node, |stacking_context_tree| {
+                let scroll_tree = &stacking_context_tree.paint_info.scroll_tree;
+                process_offset_parent_query(self, scroll_tree, node)
+            })?
         })
         .unwrap_or_default()
     }
@@ -661,7 +668,13 @@ impl Layout for LayoutThread {
     fn query_scrolling_area(&self, node: Option<TrustedNodeAddress>) -> Rect<i32, CSSPixel> {
         with_layout_state(|| {
             let node = node.map(|node| unsafe { ServoLayoutNode::new(&node) });
-            process_node_scroll_area_request(self, node, self.fragment_tree.borrow().clone())
+            let area =
+                || process_node_scroll_area_request(self, node, self.fragment_tree.borrow().clone());
+            // Aegis patch 90: the area of the whole page does not depend on where something is.
+            match node {
+                Some(node) => self.with_place_of(node, |_| area()).unwrap_or_default(),
+                None => area(),
+            }
         })
     }
 
@@ -790,13 +803,14 @@ impl Layout for LayoutThread {
     }
 
     fn ensure_stacking_context_tree(&self, viewport_details: ViewportDetails) {
+        self.viewport_details.set(viewport_details);
         with_layout_state(|| {
             if self.stacking_context_tree.borrow().is_some() &&
                 !self.need_new_stacking_context_tree.get()
             {
                 return;
             }
-            self.build_stacking_context_tree(viewport_details);
+            self.build_stacking_context_tree();
         })
     }
 
@@ -822,6 +836,7 @@ impl Layout for LayoutThread {
             .paint_info
             .scroll_tree
             .set_all_scroll_offsets(scroll_states);
+        self.look_for_the_far(&stacking_context_tree.paint_info);
         tell_where_pictures_are(
             &stacking_context_tree.paint_info,
             self.pictures.borrow().as_deref(),
@@ -843,10 +858,26 @@ impl Layout for LayoutThread {
     }
 
     fn scroll_offset(&self, id: ExternalScrollId) -> Option<LayoutVector2D> {
-        self.stacking_context_tree
-            .borrow_mut()
-            .as_mut()
-            .and_then(|tree| tree.paint_info.scroll_tree.scroll_offset(id))
+        let known = || {
+            let tree = self.stacking_context_tree.borrow();
+            tree.as_ref()?.paint_info.scroll_tree.scroll_offset(id)
+        };
+        let offset = known();
+        // Aegis patch 90: if the page has changed, it can be too short for the old offset now.
+        if !self.need_new_stacking_context_tree.get() ||
+            offset.is_none_or(|offset| offset == LayoutVector2D::zero())
+        {
+            return offset;
+        }
+        with_layout_state(|| {
+            if id == ExternalScrollId(0, self.id.into()) &&
+                let Some(tree) = self.new_stacking_context_tree(Some(FxHashSet::default()))
+            {
+                return tree.paint_info.scroll_tree.scroll_offset(id);
+            }
+            self.build_stacking_context_tree();
+            known()
+        })
     }
 
     fn needs_new_display_list(&self) -> bool {
@@ -984,6 +1015,9 @@ impl LayoutThread {
             need_containing_block_calculation: Cell::new(false),
             need_new_display_list: Cell::new(false),
             need_new_stacking_context_tree: Cell::new(false),
+            looked_at_for_all: Cell::new(0),
+            looked_at_for_few: Cell::new(0),
+            viewport_details: Cell::new(config.viewport_details),
             box_tree: Default::default(),
             fragment_tree: Default::default(),
             stacking_context_tree: Default::default(),
@@ -991,6 +1025,7 @@ impl LayoutThread {
             pictures: Default::default(),
             display_list_builder: Default::default(),
             opacities: Default::default(),
+            near: Default::default(),
             hidden_styles: Default::default(),
             paint_api: config.paint_api,
             stylist: Stylist::new(device, QuirksMode::NoQuirks),
@@ -1183,6 +1218,7 @@ impl LayoutThread {
     )]
     fn handle_reflow(&mut self, mut reflow_request: ReflowRequest) -> Option<ReflowResult> {
         self.maybe_print_reflow_event(&reflow_request);
+        self.viewport_details.set(reflow_request.viewport_details);
 
         if self.can_skip_reflow_request_entirely(&reflow_request) {
             // We can skip layout, but we might need to update a scroll node.
@@ -1247,6 +1283,8 @@ impl LayoutThread {
             let changed = self.opacities.take_changed();
             self.paint_api
                 .set_opacities(self.webview_id, self.id.into(), changed);
+            // The script then asks for a picture, as after every other change that is seen.
+            reflow_phases_run.insert(ReflowPhasesRun::UpdatedImageData);
         }
         if self.handle_update_scroll_node_request(&reflow_request) {
             reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
@@ -1439,6 +1477,7 @@ impl LayoutThread {
 
         if *self.top_layer.borrow() != reflow_request.new_top_layer {
             self.need_new_stacking_context_tree.set(true);
+            self.looked_at_for_few.set(0);
             self.need_new_display_list.set(true);
             self.top_layer
                 .borrow_mut()
@@ -1569,6 +1608,7 @@ impl LayoutThread {
 
         if damage.contains(LayoutDamage::RebuildStackingContextTree) {
             self.need_new_stacking_context_tree.set(true);
+            self.looked_at_for_few.set(0);
         }
         if damage.contains(LayoutDamage::Repaint) {
             self.need_new_display_list.set(true);
@@ -1672,7 +1712,9 @@ impl LayoutThread {
 
     fn build_stacking_context_tree_for_reflow(&self, reflow_request: &ReflowRequest) -> bool {
         if !ReflowPhases::necessary(&reflow_request.reflow_goal)
-            .contains(ReflowPhases::StackingContextTreeConstruction)
+            .contains(ReflowPhases::StackingContextTreeConstruction) &&
+            // Aegis patch 90: the accessibility tree is brought up to date with every goal.
+            !self.accessibility_active()
         {
             return false;
         }
@@ -1680,33 +1722,96 @@ impl LayoutThread {
             return false;
         }
 
-        self.build_stacking_context_tree(reflow_request.viewport_details)
+        self.build_stacking_context_tree()
+    }
+
+    /// Aegis patch 90: gives `look` a tree in which this element is where it is now. On a long page
+    /// most of the time of a layout went to the tree of the whole page, and scripts asked for the
+    /// place of one element, changed something, and asked again. So this makes a tree of only what
+    /// the element is in, unless so many are asked for that the whole tree is less work.
+    fn with_place_of<T>(
+        &self,
+        node: ServoLayoutNode<'_>,
+        look: impl FnOnce(&StackingContextTree) -> T,
+    ) -> Option<T> {
+        if self.need_new_stacking_context_tree.get() ||
+            self.stacking_context_tree.borrow().is_none()
+        {
+            if let Some(tree) = self.tree_around(node) {
+                return Some(look(&tree));
+            }
+            self.build_stacking_context_tree();
+        }
+        self.stacking_context_tree.borrow().as_ref().map(look)
+    }
+
+    /// Aegis patch 90.
+    fn tree_around(&self, node: ServoLayoutNode<'_>) -> Option<StackingContextTree> {
+        let looked_at = self.looked_at_for_few.get();
+        if looked_at > self.looked_at_for_all.get() / 4 {
+            return None;
+        }
+        node.as_element()?;
+        let mut only = FxHashSet::default();
+        let mut around = Some(node);
+        while let Some(node) = around {
+            only.insert(node.opaque());
+            around = unsafe { node.dangerous_flat_tree_parent() };
+        }
+        node.with_fragments(|fragments| {
+            fragments.iter().for_each(Fragment::forget_spatial_tree_node);
+        });
+        let tree = self.new_stacking_context_tree(Some(only))?;
+        self.looked_at_for_few.set(looked_at + tree.looked_at);
+        // Boxes that are not shown have no place in the whole tree either, but that is not known here.
+        let is_found = node.with_fragments(|fragments| {
+            let mut places = fragments.iter().map(Fragment::spatial_tree_node);
+            places.all(|place| place.is_some())
+        });
+        is_found.unwrap_or(true).then_some(tree)
     }
 
     #[servo_tracing::instrument(name = "Stacking Context Tree Construction", skip_all)]
-    fn build_stacking_context_tree(&self, viewport_details: ViewportDetails) -> bool {
-        let Some(fragment_tree) = &*self.fragment_tree.borrow() else {
+    fn build_stacking_context_tree(&self) -> bool {
+        let Some(new_stacking_context_tree) = self.new_stacking_context_tree(None) else {
             return false;
         };
+        // This was done during `StackingContextTree::new`.
+        self.need_containing_block_calculation.set(false);
+        self.looked_at_for_all.set(new_stacking_context_tree.looked_at);
+        *self.stacking_context_tree.borrow_mut() = Some(new_stacking_context_tree);
+        self.pictures.borrow_mut().take();
 
-        let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
-        let old_scroll_offsets = stacking_context_tree
+        // The stacking context tree is up-to-date again.
+        self.need_new_stacking_context_tree.set(false);
+        assert!(self.need_new_display_list.get());
+
+        true
+    }
+
+    fn new_stacking_context_tree(
+        &self,
+        only: Option<FxHashSet<OpaqueNode>>,
+    ) -> Option<StackingContextTree> {
+        let fragment_tree = self.fragment_tree.borrow();
+        let fragment_tree = fragment_tree.as_ref()?;
+        let old_scroll_offsets = self
+            .stacking_context_tree
+            .borrow()
             .as_ref()
             .map(|tree| tree.paint_info.scroll_tree.scroll_offsets());
-
-        // This will be done during `StackingContextTree::new` below
-        self.need_containing_block_calculation.set(false);
 
         // Build the StackingContextTree. This turns the `FragmentTree` into a
         // tree of fragments in CSS painting order and also creates all
         // applicable spatial and clip nodes.
         let mut new_stacking_context_tree = StackingContextTree::new(
             fragment_tree,
-            viewport_details,
+            self.viewport_details.get(),
             self.id.into(),
             TopLayerContents::new(&self.top_layer.borrow()),
             !self.have_ever_generated_display_list.get(),
             &self.debug,
+            only,
         );
 
         // When a new StackingContextTree is built, it contains a freshly built
@@ -1726,14 +1831,7 @@ impl LayoutThread {
                 .debug_print();
         }
 
-        *stacking_context_tree = Some(new_stacking_context_tree);
-        self.pictures.borrow_mut().take();
-
-        // The stacking context tree is up-to-date again.
-        self.need_new_stacking_context_tree.set(false);
-        assert!(self.need_new_display_list.get());
-
-        true
+        Some(new_stacking_context_tree)
     }
 
     /// Build the display list for the current layout and send it to the renderer. If no display
@@ -1799,6 +1897,7 @@ impl LayoutThread {
             self.pictures.borrow_mut().insert(Vec::new()),
             &mut self.display_list_builder.borrow_mut(),
             &self.opacities,
+            &mut self.near.borrow_mut(),
         );
         tell_where_pictures_are(
             &stacking_context_tree.paint_info,
@@ -1848,6 +1947,15 @@ impl LayoutThread {
         true
     }
 
+    /// Aegis patch 89: asks for a new display list if the page was scrolled towards what is not in the
+    /// last one.
+    fn look_for_the_far(&self, paint_info: &PaintDisplayListInfo) {
+        let near = self.near.borrow();
+        if near.as_ref().is_some_and(|near| near.is_over(paint_info)) {
+            self.need_new_display_list.set(true);
+        }
+    }
+
     fn set_scroll_offset_from_script(
         &self,
         external_scroll_id: ExternalScrollId,
@@ -1873,6 +1981,7 @@ impl LayoutThread {
                 offset,
                 external_scroll_id,
             );
+            self.look_for_the_far(&stacking_context_tree.paint_info);
             tell_where_pictures_are(
                 &stacking_context_tree.paint_info,
                 self.pictures.borrow().as_deref(),
@@ -2288,13 +2397,14 @@ impl ReflowPhases {
                     Self::StackingContextTreeConstruction | Self::DisplayListConstruction
                 },
                 QueryMsg::AccessKitNodeQuery |
-                QueryMsg::BoxArea |
-                QueryMsg::BoxAreas |
                 QueryMsg::ElementsFromPoint |
                 QueryMsg::FlushForUpdateTheRenderingQuery |
-                QueryMsg::OffsetParentQuery |
-                QueryMsg::ScrollingAreaOrOffsetQuery |
                 QueryMsg::TextIndexOrSegmentQuery => Self::StackingContextTreeConstruction,
+                // Aegis patch 90: these make what they need on their own, see `with_place_of`.
+                QueryMsg::BoxArea |
+                QueryMsg::BoxAreas |
+                QueryMsg::OffsetParentQuery |
+                QueryMsg::ScrollingAreaOrOffsetQuery => Self::empty(),
                 QueryMsg::ClientRectQuery |
                 QueryMsg::CurrentCSSZoomQuery |
                 QueryMsg::EffectiveOverflow |
