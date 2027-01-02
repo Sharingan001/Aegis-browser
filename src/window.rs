@@ -630,6 +630,8 @@ struct Browser {
     side: egui::Rect,
     /// Where the page is, in physical pixels.
     page: Rect<f32, servo::DevicePixel>,
+    /// How wide it is laid out. That is less while it slides away from what opens beside it.
+    page_width: u32,
     mouse: DevicePoint,
     /// The pointer is on the border that resizes the window.
     border: Option<ResizeDirection>,
@@ -798,6 +800,7 @@ impl App {
             again: Again::No,
             side: egui::Rect::NOTHING,
             page: Rect::zero(),
+            page_width: 0,
             mouse: DevicePoint::zero(),
             border: None,
             wheel: (0.0, 0.0),
@@ -1318,13 +1321,14 @@ impl Browser {
         }
     }
 
+    /// Gives the page its place. The engine does nothing if that is as before.
     fn fit_page(&self) {
         let size = self.page.size;
         if size.width >= 1.0
             && size.height >= 1.0
             && let Some(tab) = self.tab()
-            && tab.view.size() != size
         {
+            paint::lay_out_for(Some(self.page_width));
             tab.view
                 .resize(PhysicalSize::new(size.width as u32, size.height as u32));
         }
@@ -1851,6 +1855,7 @@ impl Browser {
         let shots = self.shots.list();
         let mut actions = Vec::new();
         let mut page = egui::Rect::NOTHING;
+        let mut page_width = 0.0;
         let mut side = egui::Rect::NOTHING;
         // The page may get another size below, and with it another picture. So what is drawn is
         // known only once that has happened. The old picture is gone then.
@@ -1913,7 +1918,7 @@ impl Browser {
             let rooms = clear.then(|| glass::reserve(&ctx));
             side = view.show(ui);
             let seen;
-            (seen, page) = view.page_room();
+            (seen, page, page_width) = view.page_room();
             let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("page").max_rect(seen));
             match own {
                 Some(Page::Start) => view.start_page(ui),
@@ -1962,6 +1967,7 @@ impl Browser {
             Point2D::new(page.left() * scale, page.top() * scale).round(),
             Size2D::new(page.width() * scale, page.height() * scale).round(),
         );
+        self.page_width = (page_width * scale).round() as u32;
         self.fit_page();
         self.set_up_ime();
         if let Some(tab) = self.tab() {

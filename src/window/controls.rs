@@ -109,7 +109,7 @@ impl Stage<'_> {
         };
         let output = self.ctx.clone().run_ui(input, |ui| {
             let side = view.show(ui);
-            let (page, _) = view.page_room();
+            let (page, ..) = view.page_room();
             let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("page").max_rect(page));
             match own {
                 Some(Page::Start) => view.start_page(ui),

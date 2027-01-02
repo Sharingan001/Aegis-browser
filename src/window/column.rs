@@ -83,7 +83,8 @@ impl View<'_> {
         }
         let wide = list || !self.settings.small_column;
         let shown = motion::slide(ui.ctx(), "column", wide);
-        let more = (size::COLUMN - size::COLUMN_SMALL) * shown;
+        let whole = size::COLUMN - size::COLUMN_SMALL;
+        let more = whole * shown;
         let mut area = ui.available_rect_before_wrap();
         area.max.x = area.min.x + size::COLUMN_SMALL + more;
         egui::Panel::left("column")
@@ -94,6 +95,7 @@ impl View<'_> {
             .show_inside(ui, |_| {});
         let side = &mut self.pages.side;
         (side.shown, side.room) = (shown, more);
+        side.goal = if wide { whole } else { 0.0 };
         area
     }
 

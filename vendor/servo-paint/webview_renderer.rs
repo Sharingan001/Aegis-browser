@@ -30,8 +30,8 @@ use servo_geometry::{DeviceIndependentPixel, FastLayoutTransform, au_rect_to_f32
 use style_traits::CSSPixel;
 use webrender::RenderApi;
 use webrender_api::units::{
-    Au, DevicePixel, DevicePoint, DeviceRect, DeviceVector2D, LayoutTransform, LayoutVector2D,
-    RectExt,
+    Au, DevicePixel, DevicePoint, DeviceRect, DeviceSize, DeviceVector2D, LayoutTransform,
+    LayoutVector2D, RectExt,
 };
 use webrender_api::{DocumentId, ExternalScrollId, PropertyBindingKey, ScrollLocation};
 
@@ -100,6 +100,8 @@ pub(crate) struct WebViewRenderer {
     pub root_pipeline_id: Option<PipelineId>,
     /// The rectangle of the [`WebView`] in device pixels, which is the viewport.
     pub rect: DeviceRect,
+    /// Aegis patch 100: the size for which the page is laid out, which can be less wide.
+    layout_size: DeviceSize,
     /// Tracks details about each active pipeline that `Paint` knows about.
     pub pipelines: FxHashMap<PipelineId, PipelineDetails>,
     /// Pending scroll/zoom events.
@@ -164,6 +166,7 @@ impl WebViewRenderer {
             webview: renderer_webview,
             root_pipeline_id: None,
             rect,
+            layout_size: size,
             pipelines: Default::default(),
             touch_handler: TouchHandler::new(webview_id),
             pending_scroll_zoom_events: Default::default(),
@@ -1134,7 +1137,7 @@ impl WebViewRenderer {
         let device_pixel_ratio = self.device_pixels_per_page_pixel_not_including_pinch_zoom();
         // From <https://www.w3.org/TR/css-viewport-1/#actual-viewport>:
         // This is the viewport you get after processing the viewport <meta> tag.
-        let layout_viewport = self.rect.size().to_f32() /
+        let layout_viewport = self.layout_size /
             (device_pixel_ratio * Scale::new(self.viewport_description.initial_scale.get()));
         let _ = self.embedder_to_constellation_sender.send(
             EmbedderToConstellationMessage::ChangeViewportDetails(
@@ -1175,10 +1178,19 @@ impl WebViewRenderer {
     }
 
     /// Set the `rect` for this renderer, returning `true` if the value actually changed.
-    pub(crate) fn set_rect(&mut self, new_rect: DeviceRect) -> bool {
+    ///
+    /// Aegis patch 100: `layout_width` is how wide the page is laid out, if that is less. It is laid out
+    /// again only if that changes, and not when its surface gets as small at last.
+    pub(crate) fn set_rect(&mut self, new_rect: DeviceRect, layout_width: Option<u32>) -> bool {
         let old_rect = std::mem::replace(&mut self.rect, new_rect);
-        if old_rect.size() != self.rect.size() {
+        let mut layout_size = new_rect.size();
+        if let Some(width) = layout_width {
+            layout_size.width = layout_size.width.min(width as f32);
+        }
+        if std::mem::replace(&mut self.layout_size, layout_size) != layout_size {
             self.send_window_size_message();
+        }
+        if old_rect.size() != self.rect.size() {
             self.pinch_zoom.resize_unscaled_viewport(new_rect);
             self.send_pinch_zoom_infos_to_script();
         }

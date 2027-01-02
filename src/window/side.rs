@@ -1,7 +1,7 @@
 //! The lists beside the page, one at a time. They take the place of the tabs in the column. With
-//! tabs above the page, they lie next to a row of icons and push the page aside. A site moves along
-//! as it is and gets its new width only at one end of the way, because sites are laid out anew for
-//! every width.
+//! tabs above the page, they lie next to a row of icons and push the page aside. Sites are laid out
+//! anew for every width, so a site gets only one: at once the width that it will have at the end of
+//! the way. Until then its surface is as large as at the wider end.
 
 use egui::{Id, Layout, Rect, RichText, ScrollArea, Sense, Ui, vec2};
 
@@ -50,9 +50,11 @@ pub(super) const SIDES: [(Side, &str, char, &str); 7] = [
 pub(super) struct Sidebar {
     /// The list that was open last, by its name.
     pub last: String,
-    /// How much of the open list is there beside the page, from 0 to 1, and how wide that is.
+    /// How much of the open list is there beside the page, from 0 to 1, how wide that is, and how
+    /// wide it will be.
     pub shown: f32,
     pub room: f32,
+    pub goal: f32,
     search: String,
     /// The visits on screen, and what they were made from.
     visits: Vec<Found>,
@@ -98,10 +100,12 @@ impl View<'_> {
         }
         let shown = motion::slide(ui.ctx(), "sidebar", open);
         let mut area = ui.available_rect_before_wrap();
-        let width = size::SIDEBAR.min(area.width() - 60.0) * shown;
+        let whole = size::SIDEBAR.min(area.width() - 60.0);
+        let width = whole * shown;
         area.max.x = area.min.x + width;
         let side = &mut self.pages.side;
         (side.shown, side.room) = if wide { (shown, width) } else { (0.0, 0.0) };
+        side.goal = if wide && open { whole } else { 0.0 };
         if side.room > 0.0 {
             egui::Panel::left("sidebar")
                 .frame(egui::Frame::NONE)

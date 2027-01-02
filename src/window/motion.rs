@@ -24,6 +24,8 @@ const STIFF: f32 = 2.6;
 const QUICK: f32 = 0.6;
 const USUAL: f32 = 0.9;
 const LONG: f32 = 1.25;
+/// The same for what opens beside the page. Nobody should wait for it.
+const ASIDE: f32 = 1.05;
 /// How long one thing takes to arrive, in the same parts.
 const ARRIVES: f32 = 2.0;
 /// How much later than the first thing the last one begins to arrive, in parts of its way.
@@ -100,7 +102,7 @@ pub(super) fn open(ctx: &Context, name: &str, on: bool) -> f32 {
 
 /// The same for something large, such as the sidebar.
 pub(super) fn slide(ctx: &Context, name: &str, on: bool) -> f32 {
-    switch(ctx, Id::new(name).with("slide"), on, LONG)
+    switch(ctx, Id::new(name).with("slide"), on, ASIDE)
 }
 
 /// Brings a place or a size to `goal`, which may change on the way. It begins at `start`.

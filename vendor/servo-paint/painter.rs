@@ -154,6 +154,9 @@ pub(crate) struct Painter {
 
     /// Aegis patch 95.
     spare_surfaces: SpareSurfaces,
+
+    /// Aegis patch 100: how wide the pages are laid out, if that is less than the surface.
+    layout_width: Option<u32>,
 }
 
 impl Drop for Painter {
@@ -344,6 +347,7 @@ impl Painter {
             property_binding_key_counter: Default::default(),
             opacities_changed: Default::default(),
             moved: Cell::new(2),
+            layout_width: None,
             spare_surfaces: SpareSurfaces::new(
                 paint.event_loop_waker.clone_box(),
                 (*timer_refresh_driver).clone(),
@@ -1565,7 +1569,15 @@ impl Painter {
     }
 
     pub(crate) fn resize_rendering_context(&mut self, new_size: PhysicalSize<u32>) {
+        // Aegis patch 100.
+        let layout_width = crate::next_width::take().filter(|width| *width < new_size.width);
+        let is_same_width = std::mem::replace(&mut self.layout_width, layout_width) == layout_width;
         if self.rendering_context.size() == new_size {
+            if !is_same_width {
+                for webview_renderer in self.webview_renderers.values_mut() {
+                    webview_renderer.set_rect(webview_renderer.rect, layout_width);
+                }
+            }
             return;
         }
 
@@ -1577,7 +1589,7 @@ impl Painter {
         let new_size = Size2D::new(new_size.width as f32, new_size.height as f32);
         let new_viewport_rect = Rect::from(new_size).to_box2d();
         for webview_renderer in self.webview_renderers.values_mut() {
-            webview_renderer.set_rect(new_viewport_rect);
+            webview_renderer.set_rect(new_viewport_rect, layout_width);
             webview_renderer.webview.notify_viewport_updated();
         }
 

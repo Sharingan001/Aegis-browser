@@ -111,6 +111,8 @@ pub(super) struct Places {
     page: egui::Rect,
     /// How wide the page of a site is now. It is wider than what is seen while the column moves.
     wide: f32,
+    /// How wide it will be when nothing moves any more.
+    next: f32,
     /// The button that tells about the site.
     pub shield: egui::Rect,
     /// The tab in front, if it lies above the page.
@@ -124,6 +126,7 @@ impl Default for Places {
             card: nothing,
             page: nothing,
             wide: 0.0,
+            next: 0.0,
             shield: nothing,
             front: nothing,
         }
@@ -193,7 +196,7 @@ impl View<'_> {
         let scale = ui.pixels_per_point();
         let mut side = egui::Rect::NOTHING;
         let mut place = ui.available_rect_before_wrap();
-        let mut wide = place.width();
+        let (mut wide, mut next) = (place.width(), place.width());
         self.pages.places.front = egui::Rect::NOTHING;
         if !self.full {
             ui.painter().rect_filled(place, 0.0, colors().base);
@@ -215,6 +218,8 @@ impl View<'_> {
             let mut most = room;
             most.min.x -= self.pages.side.room;
             wide = card(most).width();
+            most.min.x += self.pages.side.goal;
+            next = card(most).width();
             if self.is_marked() {
                 theme::halo(ui.painter(), place);
             }
@@ -261,7 +266,7 @@ impl View<'_> {
         }
         self.pages.places.card = place;
         self.pages.places.page = sharp(ui.available_rect_before_wrap(), scale);
-        self.pages.places.wide = wide;
+        (self.pages.places.wide, self.pages.places.next) = (wide, next);
         side
     }
 
@@ -281,14 +286,18 @@ impl View<'_> {
     }
 
     /// Where the page lies: in the card, below the toolbar. Returns the part that is seen, and
-    /// all of a site, which can reach out of the window while what stands beside it moves.
-    pub fn page_room(&self) -> (egui::Rect, egui::Rect) {
-        let Places { page, wide, .. } = self.pages.places;
-        let mut whole = page;
-        if self.pages.side.shown != 1.0 && !self.full {
-            whole.max.x = whole.min.x + wide;
+    /// all of a site, which can reach out of the window while what stands beside it moves. Last
+    /// comes how wide the site is laid out.
+    pub fn page_room(&self) -> (egui::Rect, egui::Rect, f32) {
+        let places = &self.pages.places;
+        let mut whole = places.page;
+        if self.full {
+            return (places.page, whole, whole.width());
         }
-        (page, whole)
+        if self.pages.side.shown != 1.0 {
+            whole.max.x = whole.min.x + places.wide;
+        }
+        (places.page, whole, places.next)
     }
 
     /// Takes away what reaches out of the card on the right while the column moves.
