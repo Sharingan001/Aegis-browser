@@ -130,6 +130,8 @@ adblock = { path = "vendor/adblock" }
 derive_more = { path = "vendor/derive_more" }
 # Lets the browser talk to a sandboxed page process without giving it any rights (D-032).
 ipc-channel = { path = "vendor/ipc-channel" }
+# SQLite without a known hole, which the engine cannot take from the newer package yet (D-100).
+libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
 # Puts "…" where a page cuts a text (D-061), and cuts icons out of colors (D-062).
 servo-layout = { path = "vendor/servo-layout" }
 # Gives up pages that the user left long ago, and starts no process for an empty page (D-074).

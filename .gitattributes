@@ -6,3 +6,5 @@
 *.ico binary
 # As their authors publish them.
 src/lists/*.txt -text
+# The same bytes as SQLite publishes.
+vendor/libsqlite3-sys/sqlite3/* -text
