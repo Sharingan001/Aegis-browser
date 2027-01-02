@@ -7,6 +7,9 @@ hostile pages until then.
 - **Films need less of the processor.** The graphics card decodes them if it can, and Aegis no longer draws the whole page again for each picture. A film in Full HD with 60 pictures a second took half of what it took before. Other browsers still need less.
 - **Pages that you neither see nor hear save energy.** After two seconds, Windows runs them in its "Efficiency mode".
 - **Less memory on large pages.** About a tenth less for all of Aegis on a long YouTube page. Much of the rest is what the page itself keeps.
+- **Emojis have their colors.** They were black and white everywhere. Fonts of emojis that a page brings itself still are.
+- **Icons keep their shape.** The sign "verified" on YouTube was an oval, and so was every drawing in a box of another shape.
+- **A page that you leave alone tidies up.** After some seconds it gives back what it no longer needs, about 55 MB on a page of YouTube after scrolling.
 - **The camera was tried with a real one,** and it works. Only one so far, so please tell us if yours does not.
 - **New lists** against ads and trackers.
 

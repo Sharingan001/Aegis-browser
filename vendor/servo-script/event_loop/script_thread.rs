@@ -160,6 +160,7 @@ use crate::event_loop::document_loader::DocumentLoader;
 use crate::event_loop::script_mutation_observers::ScriptMutationObservers;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::event_loop::svg_font::SvgFontResolver;
+use crate::event_loop::tidy::Tidy;
 use crate::event_loop::webdriver_handlers::{self, jsval_to_webdriver};
 use crate::fetch::network_listener::submit_timing;
 use crate::messaging::{
@@ -421,6 +422,10 @@ pub struct ScriptThread {
     /// animation tick, or if there are no animations running and the [`ScriptThread`] has noticed a
     /// change that requires a rendering update.
     needs_rendering_update: Arc<AtomicBool>,
+
+    /// Aegis patch 99.
+    #[no_trace]
+    tidy: Tidy,
 
     #[cfg(feature = "devtools")]
     debugger_global: Option<Dom<DebuggerGlobalScope>>,
@@ -1015,6 +1020,7 @@ impl ScriptThread {
                     layout_factory,
                     scheduled_update_the_rendering: Default::default(),
                     needs_rendering_update: Arc::new(AtomicBool::new(false)),
+                    tidy: Default::default(),
                     #[cfg(feature = "devtools")]
                     debugger_global: debugger_global
                         .map(|debugger_global| debugger_global.as_traced()),
@@ -1467,6 +1473,11 @@ impl ScriptThread {
 
         self.maybe_fulfill_font_ready_promises(cx);
         self.maybe_resolve_pending_screenshot_readiness_requests(cx);
+
+        // Aegis patch 99: nothing of the page is in use here.
+        if let Some(timer) = self.tidy.after_work(cx) {
+            self.schedule_timer(timer);
+        }
 
         // This must happen last to detect if any change above makes a rendering update necessary.
         self.maybe_schedule_rendering_opportunity_after_ipc_message(
@@ -1936,6 +1947,7 @@ impl ScriptThread {
                 self.handle_media_session_action(cx, pipeline_id, action)
             },
             ScriptThreadMessage::SendInputEvent(webview_id, id, event) => {
+                self.tidy.page_is_used();
                 self.handle_input_event(webview_id, id, event)
             },
             #[cfg(feature = "webgpu")]
@@ -1955,6 +1967,7 @@ impl ScriptThread {
                 panic!("should have handled {:?} already", msg)
             },
             ScriptThreadMessage::SetScrollStates(pipeline_id, scroll_states) => {
+                self.tidy.page_is_used();
                 self.handle_set_scroll_states(pipeline_id, scroll_states)
             },
             ScriptThreadMessage::EvaluateJavaScript(

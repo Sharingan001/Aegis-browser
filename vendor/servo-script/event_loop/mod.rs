@@ -11,5 +11,6 @@ mod script_mutation_observers;
 pub(crate) mod script_thread;
 pub(crate) mod script_window_proxies;
 mod svg_font;
+mod tidy;
 pub(crate) mod timers;
 pub(crate) mod webdriver_handlers;

@@ -13,3 +13,5 @@ Aegis patches 86, 87, 88, 90 and 91 (D-093 to D-095): the question for the mouse
 in two parts; the layout finds the place of one element on its own; kinds of elements are found by name.
 
 Aegis patch 94 (D-096): an element points to its registry of custom elements itself.
+
+Aegis patch 99 (D-099): `event_loop/tidy.rs`, a page that rests gives memory back.

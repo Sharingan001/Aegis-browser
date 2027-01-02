@@ -2848,3 +2848,35 @@ Version 4.5.1 was downloaded with the owner's yes, compared with the published c
 **Not done:** storing the finished rules of the ad blocker, to save the 120 ms. The library does not check such a file against changes, and says so, and nobody waits for it in the usual case.
 
 **Tests:** `the_parts_are_right_without_counting_all` (`cargo test -p aegis-pieces --lib`): 12,000 random steps, each compared with counting everything.
+
+## D-099 - 2027-01-02 - Icons keep their shape, emojis have colors, and pages that rest give memory back
+
+**Asked by the owner:** the sign "verified" on YouTube looks wrong, check other icons and emojis too, and save more memory.
+
+**1. Icons (patch 97).** The sign was an oval. Its box is 12 to 24 pixels, the same as in other browsers, but Servo stretched the drawing into it. The standard says: a drawing (SVG) with a `viewBox` keeps its shape and stands in the middle, unless `preserveAspectRatio` says something else.
+This was wrong for every such drawing in a box of another shape: in the page, as `<img>` and as a background. The library that draws does not tell how it placed a drawing, so `vendor/servo-net/drawing_fit.rs` reads the two attributes again and moves it.
+
+**2. Emojis (patch 98).** All of them were black and white, on every site and since the first version. The right font of Windows was chosen, but WebRender has no code for letters with several colors on Windows: Firefox does that elsewhere.
+Now `vendor/wr-glyph-rasterizer` draws them with `vello_cpu`, the library that also draws `<canvas>`, so nothing new comes into Aegis. The font of Windows lies in memory once for all programs.
+Also, a plain sign such as a heart is an emoji if the page names a font of emojis first, as GitHub does.
+
+- **Only fonts that are installed in Windows have colors.** A font that a page brings is drawn in the process of the window, and one made for it could keep that busy for ever. Such fonts stay as before.
+- Alternatives: DirectWrite can draw them only in newer versions of Windows 11. One text for each color, as Firefox does for older fonts, would be up to dozens of texts for each emoji.
+- Flags of countries are two letters, as in other browsers on Windows: its font has none.
+
+**3. Memory (patch 99).** Scripts are cleaned up only when they make more. So what they threw away last stayed for as long as the page was open. Windows also keeps empty pieces between the others. Now a page looks every 5 seconds, if it did something, and cleans up (`vendor/servo-script/event_loop/tidy.rs`, `vendor/aegis-pieces/quiet.rs`):
+
+- when the user did nothing for 5 seconds and it has grown by 32 MB since the last time, at most once a minute if the user only looks at it,
+- or when nobody sees it and it has grown by 8 MB.
+
+Measured on a page of results on YouTube after scrolling: 53 and 60 MB less at once (522 to 469 MB, and 735 to 675 MB). Before, it stayed at about 620 MB for as long as was measured. How much a page needs differs more than that from run to run, because YouTube loads different things.
+It takes about 0.2 s once, in which the scripts of the page wait. Scrolling does not wait for them. The same in the process of the window had no clear gain, so it is not done there.
+
+**Tests:** `drawings_keep_their_shape`, `emojis_have_colors` and `resting_pages_give_memory_back` (live; the last one was seen to fail without the patch), `a_drawing_keeps_its_shape` (`cargo test -p servo-net --lib`), `emojis_have_colors` and `other_letters_are_drawn_as_before` (`cargo test -p wr_glyph_rasterizer --lib`), `empty_pieces_go_back_to_windows` (`cargo test -p aegis-pieces --lib`).
+By hand, compared with a browser on Chromium: about 150 emojis with shadows, mirrored, transparent, rotated, in fields, in vertical text and in `<canvas>`; and YouTube, GitHub and Wikipedia.
+
+**Seen and not repaired:**
+
+- An inline element around a box has the size 0 for `getBoundingClientRect`; other browsers count the box.
+- With space between letters, an emoji of several people is drawn in another way.
+- The names of pages in Aegis's own tabs still show emojis in one color.

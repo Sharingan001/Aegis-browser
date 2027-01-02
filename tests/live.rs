@@ -121,6 +121,10 @@ const SCENARIOS: &[Scenario] = &[
     ("icons_take_the_pages_colors", icons_take_the_pages_colors),
     ("drawings_keep_their_shape", drawings_keep_their_shape),
     ("emojis_have_colors", emojis_have_colors),
+    (
+        "resting_pages_give_memory_back",
+        resting_pages_give_memory_back,
+    ),
     ("long_texts_end_with_dots", long_texts_end_with_dots),
     ("animated_pictures_move", animated_pictures_move),
     (
@@ -3355,6 +3359,46 @@ fn memory_of(processes: &[u32]) -> i64 {
         .unwrap();
     let answer = String::from_utf8_lossy(&output.stdout);
     answer.trim().parse().unwrap()
+}
+
+/// What a page threw away goes back to Windows when the page rests, and sooner when nobody sees it
+/// (patch 99, D-099).
+fn resting_pages_give_memory_back(dir: &Path) {
+    let server = Server::start(|_| page("", "<title>start</title><p>page"));
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("start");
+    let page = *page_processes().last().unwrap();
+    let full = |b: &mut Browser| {
+        b.js("var all = Array.from({length: 1500000}, (_, n) => ({n: [n]})); 0");
+        let full = memory_of(&[page]);
+        assert!(full > 100, "{full} MB");
+        full
+    };
+    // Nothing tells the engine that these are no longer needed.
+    let forget = "all = null; 0";
+    let before = full(&mut b);
+    b.js(forget);
+    let goes_back = |b: &mut Browser, before: i64| {
+        let (begin, mut now) = (Instant::now(), before);
+        while now > before - 60 && begin.elapsed() < Duration::from_secs(25) {
+            let pause = Instant::now();
+            while pause.elapsed() < Duration::from_secs(1) {
+                b.turn();
+            }
+            now = memory_of(&[page]);
+        }
+        assert!(now <= before - 60, "{before} MB before, {now} MB after");
+    };
+    goes_back(&mut b, before);
+    // What the page still uses stays.
+    b.js("var kept = Array.from({length: 1000}, (_, n) => 'a' + n); 0");
+    b.click(5.0, 5.0);
+    let before = full(&mut b);
+    b.tab.hide();
+    b.js(forget);
+    goes_back(&mut b, before);
+    assert_eq!(b.js("kept[999] + kept.length"), text("a9991000"));
 }
 
 /// Bytes without any order, which no program can pack. Always the same for the same number.
