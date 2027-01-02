@@ -1,6 +1,14 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.27.1:**
+
+- **The sidebar opens smoothly.** The page gets its new width while everything moves. Before, its right side jumped when the sidebar was open already.
+- **A newer SQLite,** the small database inside Aegis. Older ones could hand out parts of the memory if somebody had prepared their files (CVE-2026-119375). For that, somebody would have needed to write into your Aegis folder first.
+- **Arrows and slanted shapes are drawn.** Sites cut them out of a box, and Aegis showed the whole box, as on IMDb.
+- **Small repairs for scripts of sites.** X no longer runs into the same error again and again, and some elements no longer say that their size is 0.
+- **New lists** against ads and trackers.
+
 **New in 0.27.0:**
 
 - **Long pages scroll better.** What is far away costs nothing any more. On a film page of YouTube, more pictures arrive while you scroll (about 86 a second instead of 74 on our computer), and the longest pauses are mostly shorter.
