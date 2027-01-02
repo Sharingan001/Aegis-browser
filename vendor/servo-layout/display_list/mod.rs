@@ -87,6 +87,7 @@ mod opacities;
 mod paint_timing_handler;
 mod paint_traversal;
 mod painted_region;
+mod polygon;
 mod scroll_bars;
 mod stacking_context;
 mod text_background;

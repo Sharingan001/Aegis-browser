@@ -428,9 +428,13 @@ pub struct Engine {
 
 /// Runs in every page before its own scripts, with the rights of the page. YouTube compares
 /// values with `document.all`, which the engine does not have, and then takes a missing value for
-/// a dangerous one and hides its search results (D-051).
-// shortcut: always null, a real list needs an engine patch if a site reads its entries.
-const STAND_INS: &str = "Object.defineProperty(Document.prototype, 'all', {configurable: true, enumerable: true, get() { return null }})";
+/// a dangerous one and hides its search results (D-051). X asks again and again which animations
+/// run, to wait for their end, and each time stopped with an error (D-100).
+// shortcut: always null, a real list needs an engine patch if a site reads its entries. No animation is
+// ever named, until the engine has `Element.animate`.
+const STAND_INS: &str = "Object.defineProperty(Document.prototype, 'all', {configurable: true, enumerable: true, get() { return null }});
+    for (const { prototype } of [Document, ShadowRoot, Element])
+        Object.defineProperty(prototype, 'getAnimations', {configurable: true, writable: true, value: function getAnimations() { return [] }})";
 
 /// The engine hides everything inside an `<svg>` from its styles, so icons did not know the colors
 /// of the page. Patch 24 passes them on (D-060). Without movements: each step would be a new picture.

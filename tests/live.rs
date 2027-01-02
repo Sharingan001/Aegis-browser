@@ -121,6 +121,15 @@ const SCENARIOS: &[Scenario] = &[
     ("icons_take_the_pages_colors", icons_take_the_pages_colors),
     ("drawings_keep_their_shape", drawings_keep_their_shape),
     ("emojis_have_colors", emojis_have_colors),
+    ("polygons_cut_boxes", polygons_cut_boxes),
+    (
+        "inline_elements_are_as_large_as_their_blocks",
+        inline_elements_are_as_large_as_their_blocks,
+    ),
+    (
+        "pages_get_their_next_width_early",
+        pages_get_their_next_width_early,
+    ),
     (
         "resting_pages_give_memory_back",
         resting_pages_give_memory_back,
@@ -4309,6 +4318,149 @@ fn shared_icons_are_drawn(dir: &Path) {
         b.js("String(document.createElementNS('http://www.w3.org/2000/svg', 'script') instanceof SVGScriptElement)"),
         text("true")
     );
+}
+
+/// Arrows that a site cuts out of a square were squares, as on IMDb (patch 102, D-100).
+fn polygons_cut_boxes(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>ready</title><style>body { margin: 0 } #box { width: 40px; height: 40px;
+            background: #f00 } #box div { width: 40px; height: 80px; background: #00f; position: relative; top: 20px }
+            </style><div style='display: flow-root' id=place></div>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    // The middle of the four sides, and the middle itself.
+    for (style, inside, expected) in [
+        ("", "", "rrrrr"),
+        (
+            "clip-path: polygon(0 100%, 50% 50%, 100% 100%)",
+            "",
+            "..r..",
+        ),
+        (
+            "clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%)",
+            "",
+            "rrrrr",
+        ),
+        (
+            "clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%)",
+            "",
+            "r.rrr",
+        ),
+        (
+            "clip-path: polygon(evenodd, 0 0, 40px 0, 40px 40px, 0 40px, 0 0, 10px 10px, 30px 10px, 30px 30px, 10px 30px, 10px 10px)",
+            "",
+            "rrrr.",
+        ),
+        // What is inside the box is cut with it.
+        (
+            "clip-path: polygon(0 50%, 100% 50%, 100% 100%, 0 100%)",
+            "<div></div>",
+            ".bbb.",
+        ),
+        ("clip-path: polygon(0 0, 0 0, 0 0)", "", "....."),
+        // As before.
+        ("clip-path: inset(0 20px 0 0)", "", "r.rrr"),
+    ] {
+        b.js(&format!(
+            "place.innerHTML = `<div id=box style='{style}'>{inside}</div>`; 0"
+        ));
+        b.wait(style, |b| {
+            let seen = b.see(|at| {
+                [(18, 2), (37, 20), (18, 37), (2, 20), (18, 18)]
+                    .map(|(x, y)| match at(x, y) {
+                        [255, 0, 0, _] => 'r',
+                        [0, 0, 255, _] => 'b',
+                        [255, 255, 255, _] => '.',
+                        _ => '?',
+                    })
+                    .iter()
+                    .collect::<String>()
+            });
+            seen == expected
+        });
+    }
+    let none = "[document, document.body, document.body.attachShadow({mode: 'open'})]
+        .map(at => at.getAnimations().length).join()";
+    assert_eq!(b.js(none), text("0,0,0"));
+}
+
+/// Scripts ask an inline element where it is, also if there is a block in it. They got the size 0, as
+/// with the sign beside the names of channels on YouTube (patch 101, D-100).
+fn inline_elements_are_as_large_as_their_blocks(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><title>ready</title><style>body { margin: 0; font: 16px/20px Consolas }
+            div { width: 100px; height: 30px }</style>
+            <span class=x><div></div></span>
+            <span class=x><b><div></div></b></span>
+            <span class=x><div></div><div style='margin: 10px 0 0 50px'></div></span>
+            <span class=x><div style='position: absolute'></div></span>
+            <span class=x><div style='float: left'></div></span>
+            <p style='clear: both; margin: 0'><span class=x>four</span></p>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    let sizes = "[...document.querySelectorAll('.x')].map(e => e.getBoundingClientRect())
+        .map(r => Math.round(r.width) + 'x' + Math.round(r.height)).join()";
+    let first = b.js(sizes);
+    let JSValue::String(first) = first else {
+        panic!("{first:?}")
+    };
+    let (blocks, others) = first.split_at(first.match_indices(',').nth(2).unwrap().0);
+    assert_eq!(blocks, "100x30,100x30,150x70");
+    // What lies outside of the lines does not count, and plain text is as before.
+    assert!(
+        others.starts_with(",0x") && others.contains(",35x"),
+        "{others}"
+    );
+    let rects = "[...document.querySelector('.x').getClientRects()].filter(r => r.width).map(r => r.width + 'x' + r.height).join()";
+    assert_eq!(b.js(rects), text("100x30"));
+}
+
+/// While the sidebar opens, a page is laid out for the width that it will have, and only once. Its
+/// right side jumped at the end of the way (patch 100, D-100).
+fn pages_get_their_next_width_early(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>ready</title><style>html { background: #f00 }
+            p { position: fixed; top: 0; right: 0; width: 40px; height: 40px; margin: 0; background: #00f }
+            </style><p></p><script>var times = 0; onresize = () => times++</script>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    let state = "innerWidth + ' ' + times";
+    assert_eq!(b.js(state), text("800 0"));
+    let whole = winit::dpi::PhysicalSize::new(800, 600);
+    paint::lay_out_for(Some(500));
+    b.tab.resize(whole);
+    b.wait("the next width", |b| b.js(state) == text("500 1"));
+    // The box at the right side is there, and beside the page lies its color.
+    let colors = |b: &mut Browser| b.see(|at| [at(480, 20), at(650, 20), at(780, 20)].map(color));
+    b.wait("the next picture", |b| colors(b) == ["blue", "red", "red"]);
+    // The same again changes nothing, and the end of the way neither.
+    paint::lay_out_for(Some(500));
+    b.tab.resize(whole);
+    b.tab.resize(winit::dpi::PhysicalSize::new(500, 600));
+    let begin = Instant::now();
+    while begin.elapsed() < Duration::from_millis(400) {
+        b.turn();
+    }
+    assert_eq!(b.js(state), text("500 1"));
+    // The way back: wide at once.
+    b.tab.resize(whole);
+    b.wait("the whole width", |b| b.js(state) == text("800 2"));
+    b.wait("the whole picture", |b| colors(b) == ["red", "red", "blue"]);
 }
 
 /// Beside a dark page there was a white area until the page had been laid out anew (patch 83,

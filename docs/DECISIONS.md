@@ -2880,3 +2880,36 @@ By hand, compared with a browser on Chromium: about 150 emojis with shadows, mir
 - An inline element around a box has the size 0 for `getBoundingClientRect`; other browsers count the box.
 - With space between letters, an emoji of several people is drawn in another way.
 - The names of pages in Aegis's own tabs still show emojis in one color.
+
+## D-100 - 2027-01-02 - Known holes in libraries, and a sidebar that the page follows
+
+**Asked by the owner:** to repair the vulnerabilities that GitHub reports, smoother movement of the sidebar at the right side, and other small errors.
+
+**1. Libraries.** GitHub shows its list only to the owner, so all 1,176 versions in `Cargo.lock` were compared with the public database OSV, which has the same reports. `setup/Cargo.lock` has none. What is not only "nobody looks after this any more":
+
+| Library | Problem | Aegis | Now |
+|---|---|---|---|
+| `libsqlite3-sys` 0.36.0 | SQLite can hand out parts of the memory if somebody prepared its files (CVE-2026-119375) | Is inside. Somebody would need to write into the profile of the user first | SQLite 3.54.1 in `vendor/libsqlite3-sys`, because Servo and `sea-query-rusqlite` cannot use the newer package |
+| `zbus`, `zvariant` | A program can be cut off from D-Bus | Only Linux. Not in Aegis | Newer versions in the list |
+| `rsa` 0.9.10 | The time that a private key needs can tell it (Marvin) | Comes with Arti 0.49.0, the newest. Arti has private RSA keys only as a relay or a directory of Tor. Aegis is neither | Stays until Arti changes it |
+| `crypto-bigint` 0.5.5 | The same kind | Not in Aegis for Windows | Stays |
+| `cookie` 0.16.2 | Secret cookies after `fork` | Windows has no `fork`. Comes with `webdriver`, which Aegis does not use | Stays |
+
+Alternative for SQLite: changed copies of three packages that ask for the old one. That is more to look after than one file by SQLite itself.
+
+**2. The sidebar (patch 100).** While it opened, the page slid away as it was and got its new width only when everything stood still. Then it was laid out anew, and its right side jumped. Now the page is laid out at once for the width that it will have, and its surface stays wide until the end. So it is laid out once, on the way, and what is at the right slides to its place. The way is also a little shorter.
+Filmed on the author's computer: on a small page the right side had its new layout after 98 ms and everything stood still after 389 ms, before after 465 ms, with the jump at the end. On YouTube the layout came after about 200 ms and the end after 383 ms. No picture was late in eight clicks, but for one of 34 ms the first time in each window, as before.
+Alternative: a new width in each picture, as some browsers do. A large page needs longer for that than one picture takes.
+
+**3. Inline elements with a block inside (patch 101)** have the size of the block for `getBoundingClientRect` and `getClientRects`, as the standard says. They had the size 0, so menus that hang on such an element could open at a wrong place.
+
+**4. Shapes with corners (patch 102).** `clip-path: polygon()` did nothing, so the arrow of a small window on IMDb was a yellow square. The shape becomes a gray picture, as a mask does (`vendor/servo-layout/display_list/polygon.rs`). `path()` and `shape()` still do nothing, and a click beside the shape still counts as one on the box.
+
+**5. `getAnimations`** is there for documents and elements and names none. X asks for it again and again, and each time stopped with an error: 332 times in 9 seconds.
+
+**Tests:** `pages_get_their_next_width_early`, `inline_elements_are_as_large_as_their_blocks` and `polygons_cut_boxes` (live), `a_shape_is_cut_out` and `two_rules_say_what_is_inside` (`cargo test -p servo-layout --lib`). By hand: 18 popular sites.
+
+**Seen and not repaired:**
+
+- Icons that come from a file of their own (`<use href="icons.svg#name">`) stay empty. This was a known limit of patch 35, and a popular site has its logo that way.
+- `Element.animate` is missing. Some sites move their rows of pictures with it, and these stand still.

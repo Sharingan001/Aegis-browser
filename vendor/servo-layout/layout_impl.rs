@@ -101,7 +101,7 @@ use crate::dom::NodeExt;
 use crate::fragment_tree::Fragment;
 use crate::query::{
     BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
-    process_box_area_request, process_box_areas_request, process_client_rect_request,
+    inside_inline_element, process_box_area_request, process_box_areas_request, process_client_rect_request,
     process_containing_block_descendant_query, process_containing_block_query,
     process_current_css_zoom_query, process_effective_overflow_query,
     process_node_scroll_area_request, process_offset_parent_query, process_padding_request,
@@ -1758,17 +1758,25 @@ impl LayoutThread {
             only.insert(node.opaque());
             around = unsafe { node.dangerous_flat_tree_parent() };
         }
-        node.with_fragments(|fragments| {
-            fragments.iter().for_each(Fragment::forget_spatial_tree_node);
-        });
+        // Aegis patch 101: an inline element is where the blocks in it are.
+        let mut asked = inside_inline_element(node);
+        only.extend(asked.iter().map(|node| node.opaque()));
+        asked.push(node);
+        for node in &asked {
+            node.with_fragments(|fragments| {
+                fragments.iter().for_each(Fragment::forget_spatial_tree_node);
+            });
+        }
         let tree = self.new_stacking_context_tree(Some(only))?;
         self.looked_at_for_few.set(looked_at + tree.looked_at);
         // Boxes that are not shown have no place in the whole tree either, but that is not known here.
-        let is_found = node.with_fragments(|fragments| {
-            let mut places = fragments.iter().map(Fragment::spatial_tree_node);
-            places.all(|place| place.is_some())
-        });
-        is_found.unwrap_or(true).then_some(tree)
+        let is_found = |node: &ServoLayoutNode<'_>| {
+            node.with_fragments(|fragments| {
+                let mut places = fragments.iter().map(Fragment::spatial_tree_node);
+                places.all(|place| place.is_some())
+            })
+        };
+        asked.iter().all(|node| is_found(node).unwrap_or(true)).then_some(tree)
     }
 
     #[servo_tracing::instrument(name = "Stacking Context Tree Construction", skip_all)]

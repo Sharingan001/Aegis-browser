@@ -127,6 +127,7 @@ version was removed (D-029).
 | Films with H.264 and VP9 on YouTube, decoded by the card | The tests make their own films. By hand, only AV1 was looked at (D-094) | 7 |
 | The report of memory of Servo itself ends the process of a page on large sites | Seen on 2027-01-01 with `AEGIS_MEMORY`, which only tests use. Not repaired | 7 |
 | A picture that Aegis takes of a page can lack a drawing (SVG) that came just before | Seen in 3 of 600 runs with 0.26.0 and 2 of 600 after it. The next picture has it. The window itself is not concerned | 7 |
+| The list of vulnerabilities on GitHub itself | Only the owner sees it. Compared with OSV, which has the same reports (D-100) | 7 |
 | Emojis with Windows 10, whose font is older, and with fonts of emojis that the user installed | The library draws both kinds of such fonts. Seen only with Windows 11 (D-099) | 7 |
 | Programs that change the network of Windows, such as OpenNetLimit with the driver WinDivert, can open 127.0.0.1 to page processes | Seen on 2027-01-02 (D-097). The tests stop then, and Aegis says nothing. Whether others with that driver do the same is not known. Proposed: Aegis looks when it starts | 2 |
 | One small endless animation keeps more than one processor core busy on large pages, such as the dot beside the bookmark on Wikipedia | Measured in D-081. The engine builds the whole list of what to draw again for each picture. Not repaired | 7 |

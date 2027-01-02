@@ -24,6 +24,7 @@ use webrender_api::{
 
 use super::background::{Tiles, get_cyclic, layout_tiles};
 use super::gradient::{self, GradientShape};
+use super::polygon::Polygon;
 use super::{DisplayListBuilder, StackingContext, ToWebRender, rgba};
 use crate::context::{ResolveImageError, ResolvedImage};
 use crate::fragment_tree::BoxFragment;
@@ -33,7 +34,7 @@ use crate::style_ext::ComputedValuesExt;
 /// The most dots of a mask in one direction.
 ///
 /// shortcut: larger boxes get a coarser mask, to be drawn in tiles if a site shows it.
-const MOST_DOTS: f32 = 2048.0;
+pub(super) const MOST_DOTS: f32 = 2048.0;
 
 /// So many display lists after its last use the picture of a mask is deleted.
 const KEPT: u8 = 8;
@@ -89,7 +90,7 @@ fn without_fragment(mut url: ServoUrl) -> ServoUrl {
 
 /// One layer. Places count from the corner of the border box.
 #[derive(Clone, PartialEq)]
-struct Layer {
+pub(super) struct Layer {
     source: Source,
     composite: MaskComposite,
     painting_area: LayoutRect,
@@ -108,6 +109,8 @@ enum Source {
     },
     /// WebRender gives each picture a key of its own.
     Picture { key: ImageKey, luminance: bool },
+    /// Aegis patch 102. This one is always alone.
+    Polygon(Polygon),
 }
 
 impl DisplayListBuilder<'_> {
@@ -119,6 +122,8 @@ impl DisplayListBuilder<'_> {
         stacking_context: &StackingContext,
         fragment: &BoxFragment,
     ) -> Option<ClipChainId> {
+        let clip_chain_id =
+            self.add_polygon(clip_chain_id, spatial_id, stacking_context, fragment);
         let style = fragment.style();
         if !style.has_mask() {
             return clip_chain_id;
@@ -234,6 +239,21 @@ impl DisplayListBuilder<'_> {
         }
 
         let dots = (dots(bounds.width()), dots(bounds.height()));
+        match self.clip_with(layers, &pictures, dots, bounds, spatial_id) {
+            Some(mask) => Some(self.wr().define_clip_chain(clip_chain_id, [mask])),
+            None => clip_chain_id,
+        }
+    }
+
+    /// A clip that lets through what the layers let through, in `bounds`.
+    pub(super) fn clip_with(
+        &mut self,
+        layers: Vec<Layer>,
+        pictures: &[Option<RasterImage>],
+        dots: (i32, i32),
+        bounds: LayoutRect,
+        spatial_id: SpatialId,
+    ) -> Option<wr::ClipId> {
         let image = match self
             .masks
             .masks
@@ -245,10 +265,8 @@ impl DisplayListBuilder<'_> {
                 mask.key
             },
             None => {
-                let Some(key) = self.image_resolver.image_cache.get_image_key() else {
-                    return clip_chain_id;
-                };
-                let mask = draw(&layers, &pictures, dots, bounds.size());
+                let key = self.image_resolver.image_cache.get_image_key()?;
+                let mask = draw(&layers, pictures, dots, bounds.size());
                 self.masks.paint_api.add_image(
                     key,
                     ImageDescriptor::new(
@@ -269,7 +287,7 @@ impl DisplayListBuilder<'_> {
                 key
             },
         };
-        let mask = self.wr().define_clip_image_mask(
+        Some(self.wr().define_clip_image_mask(
             spatial_id,
             wr::ImageMask {
                 image,
@@ -277,8 +295,7 @@ impl DisplayListBuilder<'_> {
             },
             &[],
             wr::FillRule::Nonzero,
-        );
-        Some(self.wr().define_clip_chain(clip_chain_id, [mask]))
+        ))
     }
 
     /// A drawing in the size that it has on the screen, once the engine has made it.
@@ -313,6 +330,15 @@ fn draw(
     (width, height): (i32, i32),
     size: LayoutSize,
 ) -> Vec<u8> {
+    if let [
+        Layer {
+            source: Source::Polygon(polygon),
+            ..
+        },
+    ] = layers
+    {
+        return polygon.draw((width, height), size);
+    }
     let dot = LayoutSize::new(size.width / width as f32, size.height / height as f32);
     let mut mask = Vec::with_capacity(width as usize * height as usize);
     for y in 0..height {
@@ -342,6 +368,16 @@ fn draw(
 }
 
 impl Layer {
+    /// Aegis patch 102.
+    pub(super) fn polygon(polygon: Polygon, size: LayoutSize) -> Self {
+        Self {
+            source: Source::Polygon(polygon),
+            composite: MaskComposite::Add,
+            painting_area: LayoutRect::from_size(size),
+            tiles: None,
+        }
+    }
+
     /// What the layer lets through at a dot of the mask.
     fn at(&self, place: LayoutPoint, dot: LayoutSize, picture: Option<&RasterImage>) -> f32 {
         let Some(tiles) = &self.tiles else {
@@ -364,6 +400,7 @@ impl Layer {
                 stops,
                 repeats,
             } => gradient_at(shape, stops, *repeats, x, y),
+            Source::Polygon(_) => 0.0,
             Source::Picture { luminance, .. } => picture.map_or(0.0, |picture| {
                 picture_at(
                     picture,

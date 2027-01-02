@@ -48,7 +48,7 @@ use style::values::computed::{Float, Size};
 use style::values::generics::font::LineHeight;
 use style::values::generics::position::AspectRatio;
 use style::values::specified::GenericGridTemplateComponent;
-use style::values::specified::box_::DisplayInside;
+use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use style_traits::{CSSPixel, ParsingMode, ToCss};
 use webrender_api::units::LayoutPixel;
 
@@ -91,6 +91,70 @@ bitflags! {
     }
 }
 
+/// Aegis patch 101: the blocks inside an inline element, such as the `<div>` of `<span><div>`, and
+/// the inline elements on the way to them. They cut it into pieces without a size, and scripts that
+/// asked where it is got the size 0.
+/// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects> counts the blocks.
+pub(crate) fn inside_inline_element<'dom>(node: ServoLayoutNode<'dom>) -> Vec<ServoLayoutNode<'dom>> {
+    let mut found = Vec::new();
+    if node.with_fragments(is_inline_element).unwrap_or(false) {
+        add_inside(node, &mut found);
+    }
+    found
+}
+
+fn add_inside<'dom>(node: ServoLayoutNode<'dom>, found: &mut Vec<ServoLayoutNode<'dom>>) {
+    for child in node.flat_tree_children() {
+        let is_inline = child.with_fragments(is_inline_element).unwrap_or(false);
+        if is_inline || child.with_fragments(is_block_in_flow).unwrap_or(false) {
+            found.push(child);
+        }
+        if is_inline {
+            add_inside(child, found);
+        }
+    }
+}
+
+fn is_inline_element(fragments: &[Fragment]) -> bool {
+    fragments.iter().any(|fragment| {
+        fragment
+            .retrieve_box_fragment()
+            .is_some_and(|fragment| fragment.with_style().is_inline_box())
+    })
+}
+
+fn is_block_in_flow(fragments: &[Fragment]) -> bool {
+    fragments.iter().any(|fragment| {
+        let Fragment::Box(fragment) = fragment else {
+            return false;
+        };
+        let fragment = fragment.with_style();
+        let style = fragment.style().get_box();
+        !fragment.is_inline_box() &&
+            style.display.outside() == DisplayOutside::Block &&
+            !matches!(style.position, Position::Absolute | Position::Fixed)
+    })
+}
+
+fn blocks_inside(
+    layout_thread: &LayoutThread,
+    node: ServoLayoutNode<'_>,
+    area: BoxAreaType,
+) -> Vec<Rect<Au, CSSPixel>> {
+    let mut rects = Vec::new();
+    for inside in inside_inline_element(node) {
+        inside.with_fragments(|fragments| {
+            if is_block_in_flow(fragments) {
+                let rect = |fragment: &Fragment| {
+                    fragment.cumulative_box_area_rect(area, layout_thread.into())
+                };
+                rects.extend(fragments.iter().filter_map(rect));
+            }
+        });
+    }
+    rects
+}
+
 pub(crate) fn process_box_area_request(
     layout_thread: &LayoutThread,
     stacking_context_tree: &StackingContextTree,
@@ -113,7 +177,13 @@ pub(crate) fn process_box_area_request(
             .peekable();
 
         rects.peek()?;
-        let rect_union = rects.fold(Rect::zero(), |unioned_rect, rect| rect.union(&unioned_rect));
+        let mut rect_union =
+            rects.fold(Rect::zero(), |unioned_rect, rect| rect.union(&unioned_rect));
+        // Aegis patch 101.
+        if inclusion.contains(BoxAreaInclusion::Inlines) {
+            let blocks = blocks_inside(layout_thread, node, area);
+            rect_union = blocks.iter().fold(rect_union, |all, block| block.union(&all));
+        }
 
         if !inclusion.contains(BoxAreaInclusion::Transforms) {
             return Some(rect_union);
@@ -139,9 +209,15 @@ pub(crate) fn process_box_areas_request(
     let transform =
         root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, &fragments);
 
-    let rects = fragments
+    // Aegis patch 101: they stand between the first piece and the last one.
+    let blocks = blocks_inside(layout_thread, node, area);
+    let mut rects: Vec<_> = fragments
         .into_iter()
-        .filter_map(move |fragment| fragment.cumulative_box_area_rect(area, layout_thread.into()));
+        .filter_map(|fragment| fragment.cumulative_box_area_rect(area, layout_thread.into()))
+        .collect();
+    let last = rects.len().saturating_sub(1).max(1).min(rects.len());
+    rects.splice(last..last, blocks);
+    let rects = rects.into_iter();
 
     let Some(transform) = transform else {
         return rects
