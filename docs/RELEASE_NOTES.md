@@ -1,6 +1,13 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.27.2:**
+
+- **Logos and icons from files of their own appear.** Many sites keep all their icons in one file. Aegis left them empty.
+- **Scripts can move parts of a page** with the browser's own animations (`Element.animate`). Rows of pictures and menus that need them stood still. In a tab that you do not see they rest, and when their part has left the page.
+- **Sites hear if you want less motion.** If you turn off "Animations" in the settings, or in Windows, pages can leave theirs out. Research (Tor) never tells them.
+- **New lists** against ads and trackers.
+
 **New in 0.27.1:**
 
 - **The sidebar opens smoothly.** The page gets its new width while everything moves. Before, its right side jumped when the sidebar was open already.
