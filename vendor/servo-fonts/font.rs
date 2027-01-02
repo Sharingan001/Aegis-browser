@@ -385,7 +385,17 @@ impl Font {
     }
 
     pub(crate) fn webrender_font_instance_flags(&self) -> FontInstanceFlags {
-        self.handle.webrender_font_instance_flags()
+        let mut flags = self.handle.webrender_font_instance_flags();
+        // Aegis patch 98: this is how the painter knows that it has to draw colors. It does that
+        // only for fonts of Windows (vendor/wr-glyph-rasterizer). Each letter is then a picture,
+        // which begins on a whole pixel.
+        if matches!(*self.identifier(), FontIdentifier::Local(_)) &&
+            self.has_color_bitmap_or_colr_table()
+        {
+            flags |= FontInstanceFlags::EMBEDDED_BITMAPS;
+            flags -= FontInstanceFlags::SUBPIXEL_POSITION;
+        }
+        flags
     }
 
     pub(crate) fn webrender_font_instance_platform_options(&self) -> FontInstancePlatformOptions {
@@ -841,11 +851,20 @@ impl FontGroup {
         let char_in_template =
             |template: FontTemplateRef| template.char_in_unicode_range(options.character);
 
-        if let Some(font) = self.find(
-            font_context,
-            &char_in_template,
-            &font_has_glyph_and_presentation,
-        ) {
+        // Aegis patch 98: a sign that is no emoji by itself, such as a heart, is still one if the
+        // page names a font of emojis before all others that have it. GitHub does.
+        let is_any_presentation_right = options.presentation_preference ==
+            EmojiPresentationPreference::Text &&
+            !next_codepoint.is_some_and(unicode_properties::emoji::is_text_presentation_selector);
+        let font_of_page_has_glyph = |font: &FontRef| {
+            if is_any_presentation_right {
+                font.has_glyph_for(options.character)
+            } else {
+                font_has_glyph_and_presentation(font)
+            }
+        };
+
+        if let Some(font) = self.find(font_context, &char_in_template, &font_of_page_has_glyph) {
             return font_or_synthesized_small_caps(font);
         }
 

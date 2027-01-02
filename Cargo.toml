@@ -151,3 +151,5 @@ servo-script = { path = "vendor/servo-script" }
 stylo = { path = "vendor/stylo" }
 # Draws with the graphics card also where that is one by Intel (D-059).
 surfman = { path = "vendor/surfman" }
+# Emojis have their colors (D-099).
+wr_glyph_rasterizer = { path = "vendor/wr-glyph-rasterizer" }

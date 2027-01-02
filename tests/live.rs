@@ -119,6 +119,8 @@ const SCENARIOS: &[Scenario] = &[
     }),
     ("pages_have_what_sites_expect", pages_have_what_sites_expect),
     ("icons_take_the_pages_colors", icons_take_the_pages_colors),
+    ("drawings_keep_their_shape", drawings_keep_their_shape),
+    ("emojis_have_colors", emojis_have_colors),
     ("long_texts_end_with_dots", long_texts_end_with_dots),
     ("animated_pictures_move", animated_pictures_move),
     (
@@ -2796,6 +2798,132 @@ fn icons_take_the_pages_colors(dir: &Path) {
             ${shape}/></g></svg>'></iframe>`; 0",
     );
     b.wait("the icon in the frame", |b| b.color() == "blue");
+}
+
+/// A drawing keeps its shape in a box of another one. The sign beside the names of channels on
+/// YouTube was an oval (patch 97, D-099).
+fn drawings_keep_their_shape(dir: &Path) {
+    // The upper half is red and the lower one blue.
+    let drawing = |more: &str| {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' {more}><path fill='#f00' d='M0 0h24v12H0z'/>\
+            <path fill='#00f' d='M0 12h24v12H0z'/></svg>"
+        )
+    };
+    let server = Server::start(move |path| {
+        let svg = |more| page("Content-Type: image/svg+xml\r\n", &drawing(more));
+        match path {
+            "/box.svg" => svg("viewBox='0 0 24 24'"),
+            "/sized.svg" => svg("width='24' height='24'"),
+            _ => page(
+                "",
+                &format!(
+                    "<title>start</title><style>body {{ margin: 0 }}
+                    svg, img, i {{ display: block; width: 40px; height: 80px }}</style>
+                    <div id=place></div><script>const drawing = more => `{}`</script>",
+                    drawing("${more}")
+                ),
+            ),
+        }
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    // At 10, 30, 50 and 70 pixels from the top: red, blue, or nothing.
+    for (content, expected) in [
+        ("${drawing(`viewBox='0 0 24 24'`)}", ".rb."),
+        (
+            "${drawing(`viewBox='0 0 24 24' width=24 height=24`)}",
+            ".rb.",
+        ),
+        (
+            "${drawing(`viewBox='0 0 24 24' preserveAspectRatio=none`)}",
+            "rrbb",
+        ),
+        (
+            "${drawing(`viewBox='0 0 24 24' preserveAspectRatio=xMidYMin`)}",
+            "rb..",
+        ),
+        (
+            "${drawing(`viewBox='0 0 24 24' preserveAspectRatio='xMidYMid slice'`)}",
+            "rrbb",
+        ),
+        ("<img src=/box.svg>", ".rb."),
+        ("<img src=/sized.svg>", "rrbb"),
+        (
+            "<i style='background: url(/box.svg) 0 0 / 40px 80px'></i>",
+            ".rb.",
+        ),
+    ] {
+        b.js(&format!("place.innerHTML = `{content}`; 0"));
+        b.wait(content, |b| {
+            let seen = b.see(|at| {
+                [10, 30, 50, 70]
+                    .map(|y| match at(20, y) {
+                        [255, 0, 0, _] => 'r',
+                        [0, 0, 255, _] => 'b',
+                        [255, 255, 255, _] => '.',
+                        _ => '?',
+                    })
+                    .iter()
+                    .collect::<String>()
+            });
+            seen == expected
+        });
+    }
+}
+
+/// Emojis were black and white (patch 98, D-099).
+fn emojis_have_colors(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<!doctype html><meta charset=utf-8><title>start</title><style>
+            body { margin: 0; font: 60px/80px Arial; color: #00f }
+            .first { font-family: 'Segoe UI Emoji', Arial }
+            </style><div id=place></div>",
+        )
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    // A heart is red in the font of emojis, and else has the color of the text.
+    for (content, expected) in [
+        ("<div>\u{2764}\u{fe0f}</div>", "red"),
+        ("<div>\u{2764}</div>", "blue"),
+        ("<div class=first>\u{2764}</div>", "red"),
+        ("<div class=first>\u{2764}\u{fe0e}</div>", "blue"),
+        (
+            "<div style='font-weight: bold'>\u{2764}\u{fe0f}</div>",
+            "red",
+        ),
+        (
+            "<div style='transform: scaleX(-1); width: 80px'>\u{2764}\u{fe0f}</div>",
+            "red",
+        ),
+        // Three more that are always emojis, without one pixel of the text's color.
+        ("<div>\u{1f600}\u{1f447}\u{1f525}</div>", "no blue"),
+    ] {
+        b.js(&format!("place.innerHTML = `{content}`; 0"));
+        b.wait(content, |b| {
+            b.see(move |at| {
+                let (mut red, mut blue, mut others) = (0, 0, 0);
+                for (x, y) in (0..240).flat_map(|x| (0..80).map(move |y| (x, y))) {
+                    match at(x, y) {
+                        [r, g, b, _] if r > 180 && g < 130 && b < 150 => red += 1,
+                        [r, g, b, _] if r < 60 && g < 60 && b > 200 => blue += 1,
+                        [255, 255, 255, _] => {}
+                        _ => others += 1,
+                    }
+                }
+                match expected {
+                    "red" => red > 500 && blue == 0,
+                    "blue" => blue > 500 && red == 0,
+                    _ => red + others > 3000 && blue == 0,
+                }
+            })
+        });
+    }
 }
 
 /// An animation in one color after the other, each for 200 ms.

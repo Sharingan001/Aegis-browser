@@ -303,6 +303,10 @@ features = [
     "union",
 ]
 
+# Aegis patch 97
+[dependencies.svgtypes]
+version = "0.16.2"
+
 [dependencies.tempfile]
 version = "3"
 

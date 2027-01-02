@@ -39,6 +39,7 @@ use uuid::Uuid;
 use webrender_api::ImageKey as WebRenderImageKey;
 use webrender_api::units::DeviceIntSize;
 
+use crate::drawing_fit::DrawingFit;
 use crate::image_cache::KeyCacheState::PipelineClosed;
 use crate::pictures::{self, Ready};
 
@@ -89,12 +90,24 @@ const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
 fn parse_svg_document_in_memory(
     bytes: &[u8],
     usvg_options: Arc<usvg::Options>,
-) -> Result<usvg::Tree, &'static str> {
-    usvg::Tree::from_data(bytes, &usvg_options)
-        .inspect_err(|error| {
-            warn!("Error when parsing SVG data: {error}");
-        })
-        .map_err(|_| "Not a valid SVG document")
+) -> Result<(usvg::Tree, Option<DrawingFit>), usvg::Error> {
+    // Aegis patch 97: as `usvg::Tree::from_data`, which reads the document for itself only.
+    let unpacked;
+    let bytes = if bytes.starts_with(&[0x1f, 0x8b]) {
+        unpacked = usvg::decompress_svgz(bytes)?;
+        &unpacked
+    } else {
+        bytes
+    };
+    let text = std::str::from_utf8(bytes).map_err(|_| usvg::Error::NotAnUtf8Str)?;
+    let options = usvg::roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let document = usvg::roxmltree::Document::parse_with_options(text, options)
+        .map_err(usvg::Error::ParsingFailed)?;
+    let tree = usvg::Tree::from_xmltree(&document, &usvg_options)?;
+    Ok((tree, DrawingFit::of(&document)))
 }
 
 fn decode_bytes_sync(
@@ -114,10 +127,14 @@ fn decode_bytes_sync(
 
     let image = if is_svg_document {
         parse_svg_document_in_memory(bytes, usvg_options)
+            .inspect_err(|error| {
+                warn!("Error when parsing SVG data: {error}");
+            })
             .ok()
-            .map(|svg_tree| {
+            .map(|(svg_tree, fit)| {
                 DecodedImage::Vector(VectorImageData {
                     svg_tree: Arc::new(svg_tree),
+                    fit,
                     cors_status: cors,
                 })
             })
@@ -256,6 +273,9 @@ impl CompletedLoad {
 struct VectorImageData {
     #[conditional_malloc_size_of]
     svg_tree: Arc<usvg::Tree>,
+    /// Aegis patch 97.
+    #[ignore_malloc_size_of = "Has nothing on the heap"]
+    fit: Option<DrawingFit>,
     cors_status: CorsStatus,
 }
 
@@ -1177,10 +1197,23 @@ impl ImageCache for ImageCacheImpl {
 
         let store = self.store.clone();
         self.thread_pool.spawn(move || {
-            let transform = tiny_skia::Transform::from_scale(
+            let mut transform = tiny_skia::Transform::from_scale(
                 tinyskia_requested_size.width() as f32 / natural_size.width() as f32,
                 tinyskia_requested_size.height() as f32 / natural_size.height() as f32,
             );
+            // Aegis patch 97: in the size that was asked for. The picture has fewer pixels if that
+            // is very large, and is stretched to it again.
+            let wanted =
+                tiny_skia::Size::from_wh(requested_size.width as f32, requested_size.height as f32)
+                    .unwrap_or_else(|| tinyskia_requested_size.to_size());
+            if let Some(fit) = vector_image.fit {
+                transform = fit
+                    .transform(vector_image.svg_tree.size(), wanted)
+                    .post_scale(
+                        tinyskia_requested_size.width() as f32 / wanted.width(),
+                        tinyskia_requested_size.height() as f32 / wanted.height(),
+                    );
+            }
             let mut pixmap = tiny_skia::Pixmap::new(
                 tinyskia_requested_size.width(),
                 tinyskia_requested_size.height(),
