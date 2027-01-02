@@ -2968,3 +2968,17 @@ Alternative: end every animation at once. Then endless rows of pictures would fl
 - No animation follows scrolling (`ScrollTimeline`).
 - Parts inside an icon (`<svg>`) do not move, and only show the end, as with CSS animations (D-060): each step would be a new picture. The icon as a whole moves.
 - Other pseudo-elements than `::before` and `::after` are accepted, but nothing moves.
+
+## D-103 - 2027-01-02 - Animations rest when their element has left the page
+
+**Found** while the changes of D-101 and D-102 were tested and read together. An animation that never ends went on after its element had left the page: the page asked for picture after picture for ever, and neither the element nor what is in it could leave the memory. Sites that add and remove pictures all the time would have collected them.
+
+**Now** such an animation moves from the list of the page to the element itself, with the next picture. Then it costs nothing, and goes when the element goes. If the element comes into a page again, the animation is where it would be by then. The same holds for paused ones and for ends that stay. One that ends by itself still goes on until then, because scripts wait for that. Part of patch 104.
+
+**Alternative:** to cancel them. Pages take elements out and put them in again, and would find them standing still.
+
+**Known:** `getAnimations` of an element that is in no page names none.
+
+**Test:** `animations_rest_without_a_page` (live; seen to fail without the change).
+
+**Together,** D-101 and D-102 pass all tests, and 18 popular sites look as before or better.

@@ -99,6 +99,9 @@ pub(crate) struct AnimationManager {
     /// Aegis patch 104: whether one of them was done since the last picture.
     may_have_covered: Cell<bool>,
 
+    /// Aegis patch 104: whether an element with such animations left the page.
+    may_be_gone: Cell<bool>,
+
     /// Aegis patch 104: events of animations by scripts, for the next picture.
     playback_events: DomRefCell<Vec<PlaybackEvent>>,
 
@@ -128,6 +131,7 @@ impl AnimationManager {
             scripted: Default::default(),
             scripted_needs_ticks: Default::default(),
             may_have_covered: Default::default(),
+            may_be_gone: Default::default(),
             playback_events: Default::default(),
             said_present: Default::default(),
         }
@@ -155,6 +159,11 @@ impl AnimationManager {
     /// Aegis patch 104: an animation by a script is done, so it may cover others.
     pub(crate) fn look_for_covered(&self) {
         self.may_have_covered.set(true);
+    }
+
+    /// Aegis patch 104: the element of an animation by a script may be in no page any more.
+    pub(crate) fn look_for_gone(&self) {
+        self.may_be_gone.set(true);
     }
 
     /// Aegis patch 104: all animations by scripts that `getAnimations` can name, the oldest first.
@@ -199,6 +208,13 @@ impl AnimationManager {
         for animation in &all {
             if animation.needs_ticks() {
                 animation.tick(cx);
+            }
+        }
+        if self.may_be_gone.replace(false) {
+            for animation in &all {
+                if animation.rest_if_gone(cx) {
+                    self.may_be_gone.set(true);
+                }
             }
         }
         if self.may_have_covered.replace(false) {
@@ -346,6 +362,7 @@ impl AnimationManager {
                 set.cancel_all_animations();
                 // Aegis patch 104: those by scripts go on, but the element starts anew.
                 set.scripted.forget_styles();
+                self.may_be_gone.set(true);
             }
         }
 

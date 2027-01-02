@@ -15,6 +15,7 @@ use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use uuid::Uuid;
 
+use crate::dom::animation::Animation;
 use crate::dom::bindings::root::{Dom, MutNullableDom};
 use crate::dom::bindings::trace::HashMapTracedValues;
 use crate::dom::closewatcher::internalclosewatcher::InternalCloseWatcher;
@@ -101,6 +102,9 @@ pub(crate) struct ElementRareData {
     /// > This one selection must be shared by all the content of the document (though not by nested documents),
     /// > including any editing hosts in the document.
     pub(crate) contenteditable_selection_range: MutNullableDom<Range>,
+
+    /// Aegis patch 104: animations by scripts that go on if this element comes into a page again.
+    pub(crate) resting_animations: Vec<Dom<Animation>>,
 
     /// Aegis patch 46: how big this element was as a container for `@container`. An axis that can
     /// depend on the content has no size.

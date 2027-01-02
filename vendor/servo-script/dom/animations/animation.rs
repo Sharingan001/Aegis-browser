@@ -105,6 +105,8 @@ pub(crate) struct Animation {
     replace_state: Cell<AnimationReplaceState>,
     /// Whether the document keeps this animation alive.
     is_kept: Cell<bool>,
+    /// Whether its element left the page, and keeps it alive instead (D-103).
+    is_resting: Cell<bool>,
 
     /// Both promises are only made when a page asks for them. `waiting` and `is_finished` say
     /// whether they are kept already.
@@ -157,6 +159,7 @@ impl Animation {
             waiting: Cell::new(Waiting::Nothing),
             replace_state: Cell::new(AnimationReplaceState::Active),
             is_kept: Default::default(),
+            is_resting: Default::default(),
             ready: Default::default(),
             finished: Default::default(),
             is_finished: Default::default(),
@@ -270,7 +273,8 @@ impl Animation {
     /// Whether the time of the animation has to be looked at with each picture: it goes on by
     /// itself, and nobody has seen it reach its end.
     pub(crate) fn needs_ticks(&self) -> bool {
-        self.timeline.get().is_some() &&
+        !self.is_resting.get() &&
+            self.timeline.get().is_some() &&
             (self.waiting.get() != Waiting::Nothing ||
                 self.start_time.get().is_some() && self.hold_time.get().is_none())
     }
@@ -306,6 +310,12 @@ impl Animation {
     /// an animation ends with this.
     fn show(&self, cx: &mut JSContext) {
         let window = self.window();
+        if self.is_resting.replace(false) {
+            if let Some(element) = self.target() {
+                element.forget_resting_animation(self);
+            }
+            window.Document().animation_manager().look_for_gone();
+        }
         let moment = self.moment();
         let is_relevant = moment.as_ref().is_some_and(|m| self.is_relevant(m));
         let document = window.Document();
@@ -368,6 +378,36 @@ impl Animation {
                 ScriptedAnimation::new(self.number, effect.scripted_keyframes(), new.progress);
             self.put_into_style(cx, &element, new, animation);
         }
+    }
+
+    /// An animation that never ends would hold its element in the memory for ever, and ask for
+    /// picture after picture, also after the element left the page. So from then on the element has
+    /// it, and nobody else. One that ends by itself still has to say so. Returns whether to look
+    /// again with the next picture.
+    pub(crate) fn rest_if_gone(&self, cx: &mut JSContext) -> bool {
+        let gone = self.target().filter(|element| !element.is_connected());
+        let Some(element) = gone.filter(|_| self.is_kept.get()) else {
+            return false;
+        };
+        let ends = self.plays_backwards() || self.effect_end().is_finite();
+        if self.waiting.get() != Waiting::Nothing || (self.needs_ticks() && ends) {
+            return true;
+        }
+        drop(self.take_from_style(cx));
+        self.is_kept.set(false);
+        self.window()
+            .Document()
+            .animation_manager()
+            .keep(self, false);
+        self.is_resting.set(true);
+        element.keep_resting_animation(self);
+        false
+    }
+
+    /// The element is in a page again. The time went on meanwhile.
+    pub(crate) fn wake(&self, cx: &mut JSContext) {
+        self.is_resting.set(false);
+        self.update_finished_state(cx, false, false);
     }
 
     fn put_into_style(

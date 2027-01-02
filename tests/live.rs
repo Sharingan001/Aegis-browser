@@ -121,6 +121,10 @@ const SCENARIOS: &[Scenario] = &[
     ("icons_take_the_pages_colors", icons_take_the_pages_colors),
     ("drawings_keep_their_shape", drawings_keep_their_shape),
     ("emojis_have_colors", emojis_have_colors),
+    (
+        "animations_rest_without_a_page",
+        animations_rest_without_a_page,
+    ),
     ("polygons_cut_boxes", polygons_cut_boxes),
     ("scripts_move_elements", scripts_move_elements),
     (
@@ -4952,6 +4956,42 @@ fn hidden_pages_do_not_animate(dir: &Path) {
         await new Promise(r => setTimeout(r, 200)); log += document.timeline.currentTime === then",
         "true",
     )]);
+}
+
+/// An endless animation cost power and memory for ever after its element had left the page (D-103).
+fn animations_rest_without_a_page(dir: &Path) {
+    let mut m = Mover::start(dir);
+    // The time of the page stands still when nothing asks for pictures.
+    m.b.js("var on = document.createElement('div'), all;
+        const endless = {duration: 1000, iterations: Infinity};
+        const wait = ms => new Promise(r => setTimeout(r, ms));
+        const rests = async () => { await wait(150); const then = document.timeline.currentTime;
+            await wait(200); log += document.timeline.currentTime === then ? 'rests ' : 'moves ' };
+        const number = () => document.getAnimations().length; 0");
+    m.logs(&[
+        (
+            "document.body.append(on);
+            all = Array.from({length: 20}, () => on.animate({opacity: [0, 1]}, endless));
+            await all[0].ready; await rests(); on.remove(); await rests(); log += number()",
+            "moves rests 0",
+        ),
+        // It goes on where it would be by now, and can be used in between.
+        (
+            "document.body.append(on); await rests(); log += number() + all[3].playState;
+            log += all[3].currentTime > 600; on.remove(); await rests(); all[3].cancel(); all[4].pause();
+            await rests(); document.body.append(on); await all[5].ready; log += number() + all[4].playState;
+            for (const a of all) a.cancel(); on.remove()",
+            "moves 20runningtruerests rests 19paused",
+        ),
+        // Moving an element to another place is no end, and what ends by itself still says so.
+        (
+            "document.body.append(on); const a = on.animate({opacity: [0, 1]}, endless); await a.ready;
+            document.body.prepend(on); await rests(); log += a.playState + number(); a.cancel();
+            const b = on.animate({opacity: [0, 1]}, {duration: 120, fill: 'forwards'}); on.remove();
+            await b.finished; log += b.playState; await rests(); log += number()",
+            "moves running1finishedrests 0",
+        ),
+    ]);
 }
 
 /// Pages hear whether the user wants less motion, at once and not in Research (patch 105, D-102).

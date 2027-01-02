@@ -380,6 +380,37 @@ impl Element {
         )
     }
 
+    /// Aegis patch 104.
+    pub(crate) fn keep_resting_animation(&self, animation: &Animation) {
+        let mut rare_data = self.rare_data_mut();
+        let rare_data = rare_data.get_or_insert_default();
+        rare_data.resting_animations.push(Dom::from_ref(animation));
+    }
+
+    /// Aegis patch 104.
+    pub(crate) fn forget_resting_animation(&self, animation: &Animation) {
+        if let Some(rare_data) = self.rare_data_mut().as_mut() {
+            rare_data
+                .resting_animations
+                .retain(|resting| &**resting != animation);
+        }
+    }
+
+    /// Aegis patch 104: this element is in a page again.
+    fn wake_animations(&self, cx: &mut JSContext) {
+        let resting: Vec<_> = match self.rare_data_mut().as_mut() {
+            Some(rare_data) if !rare_data.resting_animations.is_empty() => rare_data
+                .resting_animations
+                .drain(..)
+                .map(|animation| animation.as_rooted())
+                .collect(),
+            _ => return,
+        };
+        for animation in resting {
+            animation.wake(cx);
+        }
+    }
+
     pub(crate) fn rare_data(&self) -> Ref<'_, Option<Box<ElementRareData>>> {
         self.rare_data.borrow()
     }
@@ -5623,6 +5654,7 @@ impl VirtualMethods for Element {
         // Aegis patch 34.
         self.moved_for_has(cx.no_gc(), context.parent);
 
+        self.wake_animations(cx);
         self.register_current_id_and_name_attribute(cx);
     }
 
