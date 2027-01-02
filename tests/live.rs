@@ -160,6 +160,7 @@ const SCENARIOS: &[Scenario] = &[
     ),
     ("text_runs_in_columns", text_runs_in_columns),
     ("shared_icons_are_drawn", shared_icons_are_drawn),
+    ("icons_come_from_files", icons_come_from_files),
     (
         "styles_can_ask_what_is_inside",
         styles_can_ask_what_is_inside,
@@ -1013,8 +1014,12 @@ impl Browser {
 
     /// What is on the screen at the same place now, also if the page is not ready.
     fn color_now(&self) -> &'static str {
+        self.color_at_now(20)
+    }
+
+    fn color_at_now(&self, x: u32) -> &'static str {
         let all = DeviceIntRect::from_size(DeviceIntSize::new(800, 600));
-        color(self.context.read_to_image(all).unwrap().get_pixel(20, 20).0)
+        color(self.context.read_to_image(all).unwrap().get_pixel(x, 20).0)
     }
 
     /// The audit log as `event site detail` lines, after checking its seals.
@@ -4318,6 +4323,138 @@ fn shared_icons_are_drawn(dir: &Path) {
         b.js("String(document.createElementNS('http://www.w3.org/2000/svg', 'script') instanceof SVGScriptElement)"),
         text("true")
     );
+}
+
+/// Icons in a file of their own, `icons.svg#name`, as the logo of a popular site (patch 103, D-101).
+fn icons_come_from_files(dir: &Path) {
+    const ICONS: &str = "<?xml version='1.0'?><!DOCTYPE svg><svg xmlns='http://www.w3.org/2000/svg'
+        xmlns:xlink='http://www.w3.org/1999/xlink' onload='parent.ran = ran = 1'>
+        <script>parent.ran = ran = 1</script><script href='/spy.js'/>
+        <style>@import '/spy.css'; .part { fill: #00f } .late { fill: #f00 !important }</style>
+        <image id='spy' href='/spy.png' width='40' height='40'/>
+        <image href='/spy.png' width='40' height='40'/>
+        <linearGradient id='paint'><stop stop-color='#00f'/></linearGradient>
+        <symbol id='page' viewBox='0 0 40 40'><path fill='currentColor' d='M0 0h40v40H0z'/></symbol>
+        <symbol id='class' viewBox='0 0 40 40'><path class='part' d='M0 0h40v40H0z'/></symbol>
+        <symbol id='important' viewBox='0 0 40 40'><path class='part late' style='fill: #00f' d='M0 0h40v40H0z'/></symbol>
+        <symbol id='paints' viewBox='0 0 40 40'><path style='fill: url(&quot;#paint&quot;)' d='M0 0h40v40H0z'/></symbol>
+        <symbol id='nested' viewBox='0 0 40 40'><use xlink:href='#page'/><script>parent.ran = ran = 1</script></symbol>
+        <symbol id='outside' viewBox='0 0 40 40'><use href='/other.svg#page'/><image href='/spy.png' width='40' height='40'/></symbol>
+        <symbol id='a &amp; b' viewBox='0 0 40 40'><path fill='currentColor' d='M0 0h40v40H0z'/></symbol>
+        </svg>";
+    let server = Server::start(|path| {
+        let answer = |status: &str, kind: &str, body: &str| {
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes()
+        };
+        let drawing = "image/svg+xml; charset=utf-8";
+        match path {
+            "/icons.svg" | "/other.svg" => answer("200 OK", drawing, ICONS),
+            "/late.svg" => {
+                thread::sleep(Duration::from_secs(2));
+                answer("200 OK", "text/xml", ICONS)
+            }
+            "/missing.svg" => answer("404 Not Found", drawing, ICONS),
+            "/kind.svg" => answer("200 OK", "text/plain", ICONS),
+            "/broken.svg" => answer("200 OK", drawing, &ICONS.replace("</svg>", "")),
+            _ if path.starts_with("/moved.svg?") => {
+                let port = &path["/moved.svg?".len()..];
+                let status = format!("302 Found\r\nLocation: http://other.test:{port}/icons.svg");
+                answer(&status, drawing, "")
+            }
+            _ => page(
+                if path == "/strict" {
+                    "Content-Security-Policy: img-src 'none'\r\n"
+                } else {
+                    ""
+                },
+                "<!doctype html><title>start</title><style>
+                body { margin: 0; color: #f00 }
+                svg { float: left; width: 40px; height: 40px; fill: #0f0 }
+                .part { fill: #f00 }
+                </style><div id=place></div>
+                <svg style='position: absolute; width: 0; height: 0'><linearGradient id=paint>
+                <stop stop-color=red /></linearGradient><symbol id=page viewBox='0 0 40 40'>
+                <path fill=#00f d='M0 0h40v40H0z'/></symbol></svg><script>
+                const show = (...all) => place.innerHTML = all.map(address =>
+                    `<svg viewBox='0 0 40 40'><use href='${address}'/></svg>`).join('');
+                </script>",
+            ),
+        }
+    });
+    let mut b = Browser::start("standard", dir);
+    b.engine.navigate(&b.tab, server.url("plain.test", "/"));
+    b.wait_title("start");
+    let old = "place.innerHTML = `<svg><use xlink:href='icons.svg#page'/></svg>`";
+    for (step, expected) in [
+        ("show('/icons.svg#page')", "red"),
+        // The color of the page, also if it changes.
+        ("place.style.color = '#00f'", "blue"),
+        ("place.style.color = ''", "red"),
+        // The styles and the ids of the file count in it, and not those of the page.
+        ("show('icons.svg#class')", "blue"),
+        ("show('icons.svg#important')", "red"),
+        ("show('icons.svg#paints')", "blue"),
+        ("show('icons.svg#nested')", "red"),
+        // A part of this page that is named with the address of the page.
+        ("show('/#page')", "blue"),
+        ("show('icons.svg#a%20&amp;%20b')", "red"),
+        ("show('#page')", "blue"),
+        (old, "red"),
+    ] {
+        b.js(&format!("{step}; 0"));
+        b.wait(step, |b| b.color() == expected);
+    }
+    // All of them took the file once.
+    let asked = |server: &Server, path: &str| {
+        let line = format!("GET {path} ");
+        let requests = server.requests();
+        requests.iter().filter(|r| r.starts_with(&line)).count()
+    };
+    assert_eq!(asked(&server, "/icons.svg"), 1);
+
+    // An icon whose file needs long comes later, and the rest of the page does not wait for it.
+    b.js("show('late.svg#page', 'icons.svg#page'); 0");
+    let two = |b: &mut Browser| b.see(|at| [at(20, 20), at(60, 20)].map(color));
+    b.wait("the icon beside it", |b| b.color_at_now(60) == "red");
+    assert_eq!(b.color_at_now(20), "another color");
+    b.wait("the late icon", |b| two(b) == ["red", "red"]);
+
+    // These stay empty. The last one shows that the others had their time.
+    let other = server.url("other.test", "/icons.svg#page");
+    let moved = format!("/moved.svg?{}", server.port);
+    b.js(&format!(
+        "show('{other}', '{moved}#page', 'missing.svg#page', 'kind.svg#page', 'broken.svg#page',
+            'icons.svg#nobody', 'icons.svg', 'icons.svg#spy', 'icons.svg#outside',
+            'data:image/svg+xml,<svg/>#page', 'icons.svg#page'); 0"
+    ));
+    b.settle();
+    let seen = b.see(|at| (0..11).map(|n| at(n * 40 + 20, 20)).collect::<Vec<_>>());
+    assert_eq!(seen[..10], [[255; 4]; 10]);
+    assert_eq!(color(seen[10]), "red");
+    for path in [&*moved, "/missing.svg", "/kind.svg", "/broken.svg"] {
+        assert_eq!(asked(&server, path), 1, "{path}");
+    }
+    for path in ["/spy.js", "/spy.css", "/spy.png", "/other.svg"] {
+        assert_eq!(asked(&server, path), 0, "{path}");
+    }
+    assert_eq!(asked(&server, "/icons.svg"), 1);
+    assert_eq!(b.js("typeof ran"), text("undefined"));
+
+    // What the page forbids for its pictures holds for these files too.
+    b.engine
+        .navigate(&b.tab, server.url("strict.test", "/strict"));
+    b.wait("the strict page", |b| {
+        b.tab.url().is_some_and(|url| url.path() == "/strict")
+            && b.js("typeof show") == text("function")
+    });
+    b.js("show('icons.svg#page'); 0");
+    b.settle();
+    assert_eq!(b.pixel(), [255; 4]);
+    assert_eq!(asked(&server, "/icons.svg"), 1);
 }
 
 /// Arrows that a site cuts out of a square were squares, as on IMDb (patch 102, D-100).

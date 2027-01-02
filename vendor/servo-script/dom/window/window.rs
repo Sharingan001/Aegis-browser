@@ -4180,7 +4180,7 @@ impl Window {
     }
 
     /// Aegis patch 24: a drawing is kept as a picture, so its colors do not change with the page.
-    fn redraw_restyled_drawings(&self, cx: &mut JSContext) {
+    pub(crate) fn redraw_restyled_drawings(&self, cx: &mut JSContext) {
         rooted_vec!(let mut restyled);
         self.drawings.for_each(|drawing| {
             if drawing.is_restyled(cx.no_gc()) {

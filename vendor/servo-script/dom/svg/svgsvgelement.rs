@@ -14,6 +14,7 @@ use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use layout_api::SVGElementData;
 use net_traits::image_cache::{PendingImageId, RasterizationResult};
+use percent_encoding::percent_decode_str;
 use servo_url::ServoUrl;
 use style::attr::{AttrValue, parse_double};
 use style::color::AbsoluteColor;
@@ -49,6 +50,7 @@ use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{
     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
+use crate::dom::svg::icon_file::IconFile;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 
 /// Aegis patch 24: what a drawing takes from the styles of the page. The last value is the usual
@@ -137,7 +139,13 @@ pub(crate) struct SVGSVGElement {
     /// Aegis patch 35: the ids that this drawing refers to and that the page does not have yet.
     #[no_trace]
     missing_parts: AtomicRefCell<Vec<Atom>>,
+    /// Aegis patch 103: the files that this drawing takes icons from and that are not there yet.
+    #[no_trace]
+    missing_files: AtomicRefCell<Vec<ServoUrl>>,
 }
+
+/// Aegis patch 103: a file with icons, and the ids in it that a drawing needs.
+type UsedFiles = Vec<(Rc<IconFile>, Vec<String>)>;
 
 impl SVGSVGElement {
     fn new_inherited(
@@ -154,6 +162,7 @@ impl SVGSVGElement {
             picture_size: Default::default(),
             drawn_styles: Default::default(),
             missing_parts: Default::default(),
+            missing_files: Default::default(),
         }
     }
 
@@ -207,12 +216,18 @@ impl SVGSVGElement {
 
         self.write_page_styles(cx, self.upcast(), &cloned_node, &styles);
         self.write_page_size(cx, &cloned_node, &styles);
-        self.add_shared_parts(cx, &cloned_node);
+        let used_files = self.add_shared_parts(cx, &cloned_node);
 
-        let xml_source: String = cloned_node
+        let mut xml_source: String = cloned_node
             .xml_serialize(TraversalScope::IncludeNode)
             .map_err(|_| ())?
             .into();
+        // Aegis patch 103: as text, so that nothing of a file becomes a part of the page.
+        for (file, ids) in used_files {
+            if let Some(end) = xml_source.rfind("</") {
+                xml_source.insert_str(end, &file.parts(&ids));
+            }
+        }
         let base64_encoded_source = base64::engine::general_purpose::STANDARD.encode(xml_source);
         // The id makes the address different from that of an equal drawing. They would share one
         // picture, which is deleted for all of them when one changes or leaves the page.
@@ -344,6 +359,16 @@ impl SVGSVGElement {
         {
             return true;
         }
+        // Aegis patch 103.
+        let files = document.icon_files().borrow();
+        if self
+            .missing_files
+            .borrow()
+            .iter()
+            .any(|url| files.get(url).is_some_and(Option::is_some))
+        {
+            return true;
+        }
         let is_restyled = {
             let drawn = self.drawn_styles.borrow();
             let size = |styles: &PartStyles| styles.first()?.as_deref().map(page_size);
@@ -430,31 +455,17 @@ impl SVGSVGElement {
     /// copy of the drawing. Before, only a direct `href` counted, not the older `xlink:href`, nor
     /// a part that uses a further one, or that comes into the page later.
     ///
-    /// shortcut: a part in another file (`icons.svg#name`) stays empty, and a later change of a
-    /// shared part does not show. Load the file, or watch the part, when a site needs it.
-    fn add_shared_parts(&self, cx: &mut JSContext, copy: &Node) {
-        let references = |root: &Node| -> Vec<String> {
-            root.traverse_preorder(ShadowIncluding::No)
-                .filter_map(DomRoot::downcast::<Element>)
-                .filter(|element| element.local_name() == &local_name!("use"))
-                .filter_map(|element| {
-                    let href = |namespace| {
-                        element.with_attribute(&namespace, &local_name!("href"), |attr| {
-                            attr.value().to_string()
-                        })
-                    };
-                    href(ns!()).or_else(|| href(ns!(xlink)))
-                })
-                .collect()
-        };
+    /// Aegis patch 103: returns what it takes from files (`icons.svg#name`).
+    ///
+    /// shortcut: a later change of a shared part does not show. Watch the part when a site needs it.
+    fn add_shared_parts(&self, cx: &mut JSContext, copy: &Node) -> UsedFiles {
+        self.missing_files.borrow_mut().clear();
         let document = self.owner_document();
+        let mut used_files = Vec::new();
         let mut missing = Vec::new();
-        let mut waiting = references(copy);
+        let mut waiting = self.references(cx, copy, &mut used_files);
         let mut known = Vec::new();
-        while let Some(reference) = waiting.pop() {
-            let Some(id) = reference.strip_prefix('#').map(Atom::from) else {
-                continue;
-            };
+        while let Some(id) = waiting.pop() {
             if known.contains(&id) {
                 continue;
             }
@@ -476,11 +487,71 @@ impl SVGSVGElement {
                 Node::clone(cx, part, None, CloneChildrenFlag::CloneChildren, None);
             let styles = Self::part_styles(part, cx.no_gc());
             self.write_page_styles(cx, part, &part_copy, &styles);
-            waiting.extend(references(&part_copy));
+            waiting.extend(self.references(cx, &part_copy, &mut used_files));
             let _ = copy.AppendChild(cx, &part_copy);
         }
         *self.missing_parts.borrow_mut() = missing;
+        used_files
     }
+
+    /// Aegis patches 35 and 103: the ids in this page that `root`, a copy, takes parts from. What
+    /// is in a file goes into `used_files`, and the copy then names it as a part of the drawing.
+    fn references(
+        &self,
+        cx: &mut JSContext,
+        root: &Node,
+        used_files: &mut UsedFiles,
+    ) -> Vec<Atom> {
+        let document = self.owner_document();
+        let uses: Vec<DomRoot<Element>> = root
+            .traverse_preorder(ShadowIncluding::No)
+            .filter_map(DomRoot::downcast::<Element>)
+            .filter(|element| element.local_name() == &local_name!("use"))
+            .collect();
+        let mut ids = Vec::new();
+        for element in uses {
+            let href = |namespace| {
+                element.with_attribute(&namespace, &local_name!("href"), |attr| {
+                    attr.value().to_string()
+                })
+            };
+            let Some(reference) = href(ns!()).or_else(|| href(ns!(xlink))) else {
+                continue;
+            };
+            if let Some(id) = reference.strip_prefix('#') {
+                ids.push(Atom::from(id));
+                continue;
+            }
+            let Ok(mut url) = document.encoding_parse_a_url(&reference) else {
+                continue;
+            };
+            let Some(id) = url
+                .fragment()
+                .map(|id| percent_decode_str(id).decode_utf8_lossy().into_owned())
+            else {
+                continue;
+            };
+            url.set_fragment(None);
+            let address = if url.is_equal_excluding_fragments(&document.url()) {
+                // The page with its full address.
+                ids.push(Atom::from(&*id));
+                format!("#{id}")
+            } else if let Some(file) = document.icon_file(&url) {
+                let address = file.address(&id);
+                match used_files.iter_mut().find(|(used, _)| Rc::ptr_eq(used, &file)) {
+                    Some((_, ids)) => ids.push(id),
+                    None => used_files.push((file, vec![id])),
+                }
+                address
+            } else {
+                self.missing_files.borrow_mut().push(url);
+                continue;
+            };
+            element.set_attribute(cx, &local_name!("href"), AttrValue::String(address));
+        }
+        ids
+    }
+
     /// Aegis patch 20. Without a kept picture there is nothing to renew.
     pub(crate) fn contents_changed(&self, no_gc: &NoGC) {
         if self.cached_serialized_data_url.borrow().is_some() {

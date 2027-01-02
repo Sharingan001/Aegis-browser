@@ -2913,3 +2913,23 @@ Alternative: a new width in each picture, as some browsers do. A large page need
 
 - Icons that come from a file of their own (`<use href="icons.svg#name">`) stay empty. This was a known limit of patch 35, and a popular site has its logo that way.
 - `Element.animate` is missing. Some sites move their rows of pictures with it, and these stand still.
+
+## D-101 - 2027-01-02 - Icons from a file of their own
+
+**Asked by the owner:** to draw icons such as `<use href="/images/icons.svg#name">`. They stayed empty (a limit of patch 35, seen again in D-100).
+
+**What happens now (patch 103, `vendor/servo-script/dom/svg/icon_file.rs`):** the first drawing of a page that names such a file loads it, once for the whole page. Until it is there, the icon is empty and the page goes on. Then the waiting icons are drawn.
+
+- **Loading:** as a picture of the page, so the ad blocker, the rules of the page (`img-src`), the relay and the sandbox hold as for every other picture. Only from the same origin as the page, also after a redirect, as in other browsers. The answer has to be a success and of the kind SVG or XML.
+- **Nothing in the file runs or loads.** It never becomes a page or a part of one. It is read with the two libraries that read each SVG picture already (`roxmltree`, `simplecss`), so no new code comes into Aegis. What is kept is one text with only what can be drawn: no scripts, no events, no addresses of other files. Pictures that are inside the file itself (`data:`) stay.
+- **Styles:** the style sheet of the file is written into its parts, so it does not change drawings of the page, and the classes of the page do not change the icons. `currentColor`, `fill` and the like come from where the icon is used, and follow the page.
+- **Names:** the ids of the file get a prefix. So a part of the page with the same id is not mixed up with it, and colors, masks and further parts come from the file.
+- **Memory:** one text for each file and page. A drawing gets only the parts that it needs.
+
+If the file is missing, is broken, has another kind or origin, or has no part with that name, the icon stays empty, without an error for the page.
+
+**Alternatives:** a hidden page for the file, as browsers with a full tree for it do. It would need more memory, and each kind of element would have to be kept from loading something. Putting the parts into the page would have mixed up the names and the styles.
+
+**Limits:** styles in the file that use variables (`var(--color)`), `@media` or newer selectors do not count, as in every SVG picture in Aegis. A file that failed is not asked for again until the page is loaded anew. An address without a name (`icons.svg`) draws nothing. Parts that the file takes from a third file stay empty.
+
+**Tests:** `icons_come_from_files` (live). By hand: Cricbuzz, whose logo, arrows and icons come from one such file.

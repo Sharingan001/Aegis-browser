@@ -313,6 +313,10 @@ version = "1.12"
 [dependencies.resvg]
 version = "0.50.0"
 
+# Aegis patch 103: reads files with icons, as `usvg` does.
+[dependencies.roxmltree]
+version = "0.21"
+
 [dependencies.rustc-hash]
 version = "2.1.2"
 
@@ -380,6 +384,10 @@ version = "=0.9.0"
 
 [dependencies.servo_arc]
 version = "0.6.0"
+
+# Aegis patch 103.
+[dependencies.simplecss]
+version = "0.2"
 
 [dependencies.smallvec]
 version = "1.15"

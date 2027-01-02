@@ -15,3 +15,6 @@ in two parts; the layout finds the place of one element on its own; kinds of ele
 Aegis patch 94 (D-096): an element points to its registry of custom elements itself.
 
 Aegis patch 99 (D-099): `event_loop/tidy.rs`, a page that rests gives memory back.
+
+Aegis patch 103 (D-101): `dom/svg/icon_file.rs`, icons that lie in a file of their own (`<use href="icons.svg#name">`).
+`svgsvgelement.rs` puts them into the drawing. It reads the file with `roxmltree` and `simplecss`, which `usvg` uses too.

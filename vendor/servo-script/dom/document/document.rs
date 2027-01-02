@@ -216,6 +216,7 @@ use crate::dom::selection::Selection;
 use crate::dom::servoparser::ServoParser;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::storageevent::StorageEvent;
+use crate::dom::svg::icon_file::IconFiles;
 use crate::dom::text::Text;
 use crate::dom::textevent::TextEvent;
 use crate::dom::touchevent::TouchEvent as DomTouchEvent;
@@ -745,6 +746,11 @@ pub(crate) struct Document {
     favicon: RefCell<Option<Image>>,
     /// Whether an explicit `<link rel="icon">` was ever found in this [`Document`].
     ever_had_favicon_link: Cell<bool>,
+
+    /// Aegis patch 103.
+    #[no_trace]
+    #[ignore_malloc_size_of = "Shared with the drawings while they are made"]
+    icon_files: RefCell<IconFiles>,
 
     /// All websockets created that are associated with this document.
     websockets: DOMTracker<WebSocket>,
@@ -4539,6 +4545,7 @@ impl Document {
             creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
             favicon: RefCell::new(None),
             ever_had_favicon_link: Cell::new(false),
+            icon_files: Default::default(),
             websockets: DOMTracker::new(),
             active_media_elements: Default::default(),
             details_name_groups: Default::default(),
@@ -5676,6 +5683,11 @@ impl Document {
     pub(crate) fn set_favicon(&self, favicon: Image) {
         *self.favicon.borrow_mut() = Some(favicon);
         self.notify_embedder_favicon();
+    }
+
+    /// Aegis patch 103.
+    pub(crate) fn icon_files(&self) -> &RefCell<IconFiles> {
+        &self.icon_files
     }
 
     pub(crate) fn favicon(&self) -> Option<Image> {
