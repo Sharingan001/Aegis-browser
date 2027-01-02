@@ -1,9 +1,9 @@
 [Adblock Plus 1.1]
-! Version: 202612311654
+! Version: 202701020732
 ! Title: EasyPrivacy
-! Last modified: 31 Dec 2026 16:54 UTC
+! Last modified: 02 Jan 2027 07:32 UTC
 ! Expires: 4 days (update frequency)
-! Commit: afedf896de26e62e0fe18d7e96daecd009b86f37
+! Commit: a7203f6cea783212fd6a3a34f2f8c98e2400ae04
 ! *** easylist:template_header.txt ***
 ! 
 ! Please report any unblocked adverts or problems
@@ -23,6 +23,8 @@
 &event_name=view_item_list&
 &EventType=DataDealImpression&
 &EventType=Impression&
+&gtm=*&cx=
+&gtm=*&gcd=
 &gtm=*&tag_exp=
 &hitType=pageview&
 &http_referer=$script,xmlhttprequest,domain=~biletomat.pl|~facebook.com|~jobscore.com
@@ -7114,6 +7116,7 @@ omni.soundestlink.com$image
 ||billtable.com^
 ||binarycrest.com^
 ||binarykite.com^
+||binaryshine.com^
 ||binspiredtees.com^
 ||biocatalysts.net^
 ||biologylog.com^
@@ -7244,6 +7247,7 @@ omni.soundestlink.com$image
 ||calmstudent.com^
 ||calvarycards.com^
 ||calypsocapsule.com^
+||camelean.com^
 ||camelsfestival.com^
 ||camelspark.com^
 ||campcounselor.net^
@@ -7363,6 +7367,7 @@ omni.soundestlink.com$image
 ||clovehall.com^
 ||cloverkeys.com^
 ||clumsycar.com^
+||clustershy.com^
 ||clutchcourses.com^
 ||coachingalerts.com^
 ||coachingprep.com^
@@ -7451,6 +7456,7 @@ omni.soundestlink.com$image
 ||couponbright.com^
 ||couponrail.com^
 ||courageousbaby.com^
+||coursecolors.com^
 ||coverlayer.com^
 ||cowbelltime.com^
 ||cowboyskid.com^
@@ -7597,6 +7603,7 @@ omni.soundestlink.com$image
 ||discjockeys.net^
 ||discopond.com^
 ||discreetfield.com^
+||discreetmath.com^
 ||discreetquarter.com^
 ||discusfishinfo.com^
 ||dispeldesign.com^
@@ -7761,6 +7768,7 @@ omni.soundestlink.com$image
 ||fabulousbooking.com^
 ||facilitatebreakfast.com^
 ||fadedsnow.com^
+||faileveryday.com^
 ||fairfeeling.com^
 ||fairiesbranch.com^
 ||fairygaze.com^
@@ -7852,6 +7860,7 @@ omni.soundestlink.com$image
 ||flameuncle.com^
 ||flashtexting.com^
 ||flatpebble.com^
+||flauntsocial.com^
 ||fleathecat.com^
 ||flightark.com^
 ||flimsycircle.com^
@@ -7906,6 +7915,7 @@ omni.soundestlink.com$image
 ||fourlevelsgame.com^
 ||fourpawsahead.com^
 ||foxlagoon.com^
+||foxstacks.net^
 ||frailfruit.com^
 ||framebanana.com^
 ||franksfloral.com^
@@ -7923,6 +7933,7 @@ omni.soundestlink.com$image
 ||friendlylook.com^
 ||friskyfever.com^
 ||frogator.com^
+||fromscratchmag.com^
 ||fronttoad.com^
 ||frozekitchen.com^
 ||frugalfiestas.com^
@@ -7934,6 +7945,7 @@ omni.soundestlink.com$image
 ||fullpeek.com^
 ||fullrestore.net^
 ||fumblingform.com^
+||funbabyshower.com^
 ||functionalcrown.com^
 ||functionalfeather.com^
 ||fundguidebook.com^
@@ -7960,6 +7972,7 @@ omni.soundestlink.com$image
 ||gaslessgrapes.com^
 ||gaudyairplane.com^
 ||gearbubbles.com^
+||gearhero.net^
 ||geckohost.net^
 ||geekactive.com^
 ||geekbackyard.com^
@@ -7983,6 +7996,7 @@ omni.soundestlink.com$image
 ||gistbecause.com^
 ||gitcrumbs.com^
 ||givevacation.com^
+||gladiatordab.com^
 ||gladysway.com^
 ||glamhawk.com^
 ||glasscoyote.com^
@@ -8052,6 +8066,7 @@ omni.soundestlink.com$image
 ||guildalpha.com^
 ||guiltlessbasketball.com^
 ||gulliblegrip.com^
+||guruinsiders.com^
 ||gustocooking.com^
 ||gustygrandmother.com^
 ||haikusoap.com^
@@ -8076,6 +8091,7 @@ omni.soundestlink.com$image
 ||harborcub.com^
 ||hardsixhockey.net^
 ||harmonywing.com^
+||haverooms.com^
 ||hayweb.net^
 ||hazmatworkshop.com^
 ||headbandeau.com^
@@ -8138,6 +8154,7 @@ omni.soundestlink.com$image
 ||hostwaves.com^
 ||hotelcloset.com^
 ||houseahoy.com^
+||houseinto.com^
 ||housewheels.com^
 ||howdoesthislook.com^
 ||howglam.com^
@@ -8193,6 +8210,7 @@ omni.soundestlink.com$image
 ||insidepsych.net^
 ||insidercorp.net^
 ||inspirebees.com^
+||instassociate.com^
 ||insulatech.com^
 ||intelligentscissors.com^
 ||intentlens.com^
@@ -8258,6 +8276,7 @@ omni.soundestlink.com$image
 ||kartbarriersystem.com^
 ||keenquill.com^
 ||kernellife.com^
+||keyclubs.com^
 ||keymono.net^
 ||kidpowers.com^
 ||kidrobotgames.com^
@@ -8400,6 +8419,7 @@ omni.soundestlink.com$image
 ||manateemotors.com^
 ||mandalafairy.com^
 ||mangamad.com^
+||mangopinion.com^
 ||manilazoo.com^
 ||mansempire.com^
 ||mansionroar.com^
@@ -8787,6 +8807,7 @@ omni.soundestlink.com$image
 ||poisedfuel.com^
 ||poisedpig.com^
 ||poisonoussnakes.com^
+||poketrials.com^
 ||polishedcrescent.com^
 ||polishedfolly.com^
 ||politeplanes.com^
@@ -8945,6 +8966,7 @@ omni.soundestlink.com$image
 ||recipediner.com^
 ||recipepile.net^
 ||recipepin.com^
+||recklesscoffee.com^
 ||reconditeprison.com^
 ||reconditerespect.com^
 ||recyclehits.com^
@@ -9042,6 +9064,7 @@ omni.soundestlink.com$image
 ||rubymoonwinery.com^
 ||rubyswinehouse.com^
 ||ruralrobin.com^
+||rushkit.net^
 ||rusticfrench.com^
 ||rusticprice.com^
 ||ruthlessdegree.com^
@@ -9250,6 +9273,8 @@ omni.soundestlink.com$image
 ||slopesoap.com^
 ||smallershops.com^
 ||smartbuildnow.com^
+||smartlifecafe.com^
+||smashingants.com^
 ||smashquartz.com^
 ||smashshoe.com^
 ||smashsurprise.com^
@@ -9324,6 +9349,7 @@ omni.soundestlink.com$image
 ||specialreview.net^
 ||specialscissors.com^
 ||specialtypin.com^
+||specialyeti.com^
 ||speciesjewelry.com^
 ||spectacularstamp.com^
 ||speedhelper.com^
@@ -9423,6 +9449,7 @@ omni.soundestlink.com$image
 ||stockerator.com^
 ||stockingsleet.com^
 ||stockingsneeze.com^
+||stockspairs.com^
 ||stocktheme.com^
 ||stomachscience.com^
 ||stonepole.com^
@@ -9765,6 +9792,7 @@ omni.soundestlink.com$image
 ||viowrel.com^
 ||viralfoodie.net^
 ||virtualvincent.com^
+||visitthefix.com^
 ||vistacool.net^
 ||visualcommservices.com^
 ||vividcache.com^
@@ -13125,6 +13153,7 @@ $third-party,xmlhttprequest,domain=opensubtitles.org
 ||paypalobjects.com^*/pixel.gif
 ||pbd.yahoo.com/data/analytics
 ||pbjs-stream.bydata.com^
+||pbjs.mobkoi.com/pixeliframe?
 ||pbs.yahoo.com/setuid
 ||pc161021.com/scripts/noui/eventlogger.js
 ||pc161021.com/scripts/noui/StatProvider.js
@@ -13264,6 +13293,7 @@ $third-party,xmlhttprequest,domain=opensubtitles.org
 ||prod.empathy.co/public/visit
 ||prod.ew.srp.navigacloud.com^
 ||prod.fennec.atp.fox^
+||prod.pyxis.atp.fox^
 ||prod.tahoe-analytics.publishers.advertising.a2z.com^
 ||propps.com/v1/referrer/
 ||propsid.b-cdn.net^
@@ -13718,6 +13748,7 @@ $third-party,xmlhttprequest,domain=opensubtitles.org
 ||storage.syncmedia.io/libs/sm_capture_
 ||stormgate.production.raptive.com^
 ||stream-log.dditscdn.com^
+||stream.sociofyme.com^
 ||streamads.com/view?
 ||streamate.icfcdn.com/dist/getPerformanceMetrics.$script
 ||streamoptim.com/log.js
@@ -14464,6 +14495,7 @@ $third-party,xmlhttprequest,domain=opensubtitles.org
 ||d2oh4tlt9mrke9.cloudfront.net^
 ||d2pozfvrp52dk4.cloudfront.net^
 ||d2pt12ct4kmq21.cloudfront.net^
+||d2q7q67367cbre.cloudfront.net^
 ||d2r1yp2w7bby2u.cloudfront.net^
 ||d2rnkf2kqy5m6h.cloudfront.net^
 ||d2t77mnxyo7adj.cloudfront.net^
@@ -16392,7 +16424,6 @@ $third-party,xmlhttprequest,domain=opensubtitles.org
 ||chartkidmatt.com/page_view
 ||chase.com/apps/services/clientBeacon.html
 ||chat.deepseek.com/api/v0/telemetry
-||chat.deepseek.com/static/fp.min.js
 ||chat.groq.com/global_stats
 ||chatfuel.com/cf-analytics/
 ||chatgpt.com/awe/api/v2/rum^$ping,xmlhttprequest
@@ -17140,6 +17171,7 @@ $third-party,xmlhttprequest,domain=opensubtitles.org
 ||lg.com/m5vgrhz/
 ||lg.com/t54xgrj/
 ||lgforbes.akamaized.net/rtblog.php?
+||libertycity.net/js/2fa/fp.min.js
 ||libhunt.com/api/ahoy/event
 ||librato-collector.genius.com^
 ||lightstep.medium.systems^*/reports
@@ -17693,7 +17725,7 @@ $third-party,xmlhttprequest,domain=opensubtitles.org
 ||run.app/events$domain=imgur.com|worldstar.com|worldstarhiphop.com
 ||rv.modanisa.com^$script
 ||rvo-cohesion.healthline.com^
-||s-cdn.anthropic.com/s.js
+||s-cdn.anthropic.com^
 ||s.dreamhost.com/67ead4DfmU/
 ||s.gofile.io^
 ||s.infogram.com^
@@ -18869,8 +18901,8 @@ $csp=child-src 'none'; frame-src *; worker-src 'none',domain=thepiratebay.org|vi
 ! https://github.com/AdguardTeam/AdguardFilters/issues/218663
 ||d21y75miwcfqoq.cloudfront.net/436f3341$image,redirect=nooptext
 ! GPC
-accuweather.com,acmemarkets.com,aiskillsnavigator.microsoft.com,boston.com,capezio.com,chime.com,costco.com,crunchyroll.com,deezer.com,delta.com,dnb.co.uk,dnb.com,dollargeneral.com,engadget.com,espn.com,eventbrite.com,filson.com,flyfrontier.com,formula1.com,geizhals.de,gizmodo.com,gladiatorgarageworks.com,harborfreight.com,hopwtr.com,jdsports.com,kkrt.com,lenscrafters.com,livewithkellyandmark.com,madewell.com,mail.yahoo.com,mazdausa.com,michaels.com,milesplit.live,monsterenergy.com,newyorker.com,norton.com,pandora.com,payment.nba.com,porsche.com,qobuz.com,rivals.com,soundcloud.com,spotify.com,subway.com,techcrunch.com,ticketmaster.*,tidal.com,tirerack.com,twitter.com,uber.com,ubereats.com,usaa.com,vimeo.com,visible.com,weather.com,wunderground.com,www.yahoo.com,x.com##+js(set, Navigator.prototype.globalPrivacyControl, false)
-accuweather.com,acmemarkets.com,aiskillsnavigator.microsoft.com,boston.com,capezio.com,chime.com,costco.com,crunchyroll.com,deezer.com,delta.com,dnb.co.uk,dnb.com,dollargeneral.com,engadget.com,espn.com,eventbrite.com,filson.com,flyfrontier.com,formula1.com,geizhals.de,gizmodo.com,gladiatorgarageworks.com,harborfreight.com,hopwtr.com,jdsports.com,kkrt.com,lenscrafters.com,livewithkellyandmark.com,madewell.com,mail.yahoo.com,mazdausa.com,michaels.com,milesplit.live,monsterenergy.com,newyorker.com,norton.com,pandora.com,payment.nba.com,porsche.com,qobuz.com,rivals.com,soundcloud.com,spotify.com,subway.com,techcrunch.com,ticketmaster.*,tidal.com,tirerack.com,twitter.com,uber.com,ubereats.com,usaa.com,vimeo.com,visible.com,weather.com,wunderground.com,www.yahoo.com,x.com##+js(set, navigator.globalPrivacyControl, false)
+accuweather.com,acmemarkets.com,aiskillsnavigator.microsoft.com,boston.com,capezio.com,chime.com,costco.com,crunchyroll.com,deezer.com,delta.com,dnb.co.uk,dnb.com,dollargeneral.com,engadget.com,espn.com,eventbrite.com,filson.com,flyfrontier.com,formula1.com,geizhals.de,gizmodo.com,gladiatorgarageworks.com,harborfreight.com,hopwtr.com,jdsports.com,kkrt.com,kotaku.com,lenscrafters.com,livewithkellyandmark.com,madewell.com,mail.yahoo.com,mazdausa.com,michaels.com,milesplit.live,monsterenergy.com,newyorker.com,norton.com,pandora.com,payment.nba.com,porsche.com,qobuz.com,rivals.com,soundcloud.com,spotify.com,subway.com,techcrunch.com,ticketmaster.*,tidal.com,tirerack.com,twitter.com,uber.com,ubereats.com,usaa.com,vimeo.com,visible.com,weather.com,wunderground.com,www.yahoo.com,x.com##+js(set, Navigator.prototype.globalPrivacyControl, false)
+accuweather.com,acmemarkets.com,aiskillsnavigator.microsoft.com,boston.com,capezio.com,chime.com,costco.com,crunchyroll.com,deezer.com,delta.com,dnb.co.uk,dnb.com,dollargeneral.com,engadget.com,espn.com,eventbrite.com,filson.com,flyfrontier.com,formula1.com,geizhals.de,gizmodo.com,gladiatorgarageworks.com,harborfreight.com,hopwtr.com,jdsports.com,kkrt.com,kotaku.com,lenscrafters.com,livewithkellyandmark.com,madewell.com,mail.yahoo.com,mazdausa.com,michaels.com,milesplit.live,monsterenergy.com,newyorker.com,norton.com,pandora.com,payment.nba.com,porsche.com,qobuz.com,rivals.com,soundcloud.com,spotify.com,subway.com,techcrunch.com,ticketmaster.*,tidal.com,tirerack.com,twitter.com,uber.com,ubereats.com,usaa.com,vimeo.com,visible.com,weather.com,wunderground.com,www.yahoo.com,x.com##+js(set, navigator.globalPrivacyControl, false)
 ! Clear GPC storage item
 madewell.com##+js(cookie-remover, dns_cookie)
 visible.com##+js(set-local-storage-item, browser-ids, $remove$)
@@ -55766,6 +55798,7 @@ ekitan.com##+js(set, initHomesTracking, noopFunc)
 ||sncf-connect.com/bff/api/v1/t/events
 ||sofoot.com/home/stats
 ||space-blogs.net/include/counter/
+||sst.gocar.be^
 ||sstm.sport2000.fr^
 ||sta.wawacity.
 ||sta.zone-telechargement.

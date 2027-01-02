@@ -1,6 +1,15 @@
 **Nobody outside the project has reviewed its security yet.** Do not use it for real banking or
 hostile pages until then.
 
+**New in 0.27.0:**
+
+- **Long pages scroll better.** What is far away costs nothing any more. On a film page of YouTube, more pictures arrive while you scroll (about 86 a second instead of 74 on our computer), and the longest pauses are mostly shorter.
+- **Films need less of the processor.** The graphics card decodes them if it can, and Aegis no longer draws the whole page again for each picture. A film in Full HD with 60 pictures a second took half of what it took before. Other browsers still need less.
+- **Pages that you neither see nor hear save energy.** After two seconds, Windows runs them in its "Efficiency mode".
+- **Less memory on large pages.** About a tenth less for all of Aegis on a long YouTube page. Much of the rest is what the page itself keeps.
+- **The camera was tried with a real one,** and it works. Only one so far, so please tell us if yours does not.
+- **New lists** against ads and trackers.
+
 **New in 0.26.0:**
 
 - **The camera, for photos and QR codes.** A page has to ask, and then Aegis asks you. The camera is on only while you see that page, and the sign "Camera is on" in the toolbar shows it and turns it off. It goes off by itself in another tab

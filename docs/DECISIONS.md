@@ -2807,7 +2807,8 @@ size for each large texture, and there were 158 MB of them. An empty window has 
 | Process of the window on YouTube, ten seconds after scrolling, three times side by side | 329, 326, 319 MB | 266, 247, 244 MB |
 | The same, all processes | 991, 1,100, 1,047 MB | 857, 962, 980 MB |
 | Textures in the recording | 158 MB | 85 MB |
-| `tests/smooth.ps1`, a page that never ends, all processes | 325 MB | 275 MB |
+
+On the page of `tests/smooth.ps1` that never ends, nothing changed: 312 to 386 MB in both versions. One run of each had shown 325 and 275 MB at first, which was chance (corrected on 2027-01-02).
 
 Scrolling is as smooth as before: 90 to 101 pictures a second on YouTube in two runs each, 90 to 99 before. The longest pause was 0.87 and 0.95 seconds, 0.80 before, which two runs cannot tell apart from chance.
 
