@@ -44,7 +44,7 @@ use crate::ledger::{Change, Finding as Sign, Level, Site};
 use crate::linkguard::level;
 use crate::palette::{Action, Scope};
 use crate::profile::{Kept, LastTab, Profile};
-use crate::settings::{Background, Motion, Settings, Startup};
+use crate::settings::{Background, Settings, Startup};
 use crate::system::{animations, now, transparency};
 use crate::theme::{self, icon};
 use crate::update::{self, Turn, Update};
@@ -1049,19 +1049,10 @@ impl Browser {
         for tab in &self.tabs {
             self.engine().show_theme(&tab.view);
         }
+        self.engine().show_motion();
         // Nobody sees what moves in a minimized window, and it would cost power.
-        self.moving = !self.minimized
-            && match settings.motion {
-                Motion::System => animations(),
-                Motion::On => true,
-                Motion::Off => false,
-            };
-        self.glass = glass::works()
-            && match settings.glass {
-                Motion::System => transparency(),
-                Motion::On => true,
-                Motion::Off => false,
-            };
+        self.moving = !self.minimized && settings.motion.is_on(animations());
+        self.glass = glass::works() && settings.glass.is_on(transparency());
         // Aegis's own pages and lists go as far as those of sites.
         let step = wheel::points_each_step();
         let ctx = &self.egui.egui_ctx;

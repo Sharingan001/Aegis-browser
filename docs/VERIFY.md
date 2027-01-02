@@ -140,3 +140,4 @@ version was removed (D-029).
 | Sites that scan QR codes or take photos, such as banks and WhatsApp Web | Only pages of our own were tried (D-092) | 7 |
 | Whether Gmail still asks to sign in on every visit | Only its user can see that (D-079) | 7 |
 | A real film with Dolby Digital sound, and Dolby Atmos for Headphones in Windows | The tests make their own sound (D-078) | 7 |
+| Animations by scripts on real sites, and libraries such as Motion, GSAP and anime.js with their own files | Pages of our own use what these libraries use (D-102) | 7 |

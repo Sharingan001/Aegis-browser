@@ -5,15 +5,19 @@
 // https://drafts.csswg.org/web-animations-1/#keyframeeffect
 [Exposed=Window, Pref="dom_web_animations_enabled"]
 interface KeyframeEffect : AnimationEffect {
+  // Aegis patch 104: errors, and everything that was missing.
+  [Throws]
   constructor(Element?       target,
               object?        keyframes,
               optional (unrestricted double or KeyframeEffectOptions) options = {});
-//   constructor(KeyframeEffect source);
-//   attribute Element?           target;
-//   attribute CSSOMString?       pseudoElement;
-//   attribute CompositeOperation composite;
+  [Throws]
+  constructor(KeyframeEffect source);
+   attribute Element?           target;
+   [SetterThrows]
+   attribute CSSOMString?       pseudoElement;
+   attribute CompositeOperation composite;
    [Throws] sequence<object> getKeyframes();
-   undefined        setKeyframes(object? keyframes);
+   [Throws] undefined        setKeyframes(object? keyframes);
 };
 
 // https://drafts.csswg.org/web-animations-1/#dictdef-keyframeeffectoptions

@@ -46,7 +46,7 @@ use crate::preset::{Preset, Surface};
 use crate::profile::{Profile, stale_sites};
 use crate::relay::{self, Exit, Place, Route};
 use crate::settings::Settings;
-use crate::system::now;
+use crate::system::{animations, now};
 use crate::update::{self, Turn, Update};
 use crate::xray::{self, Finding};
 
@@ -422,25 +422,33 @@ pub struct Engine {
     pub updates: update::Source,
     /// Whether the user still wants what waits in [`Engine::look_for_updates`].
     updates_wanted: Arc<AtomicBool>,
+    /// What pages heard last about motion.
+    less_motion: Cell<bool>,
     /// Where the newest block lists are. The tests put their own server here.
     pub lists: String,
 }
 
 /// Runs in every page before its own scripts, with the rights of the page. YouTube compares
 /// values with `document.all`, which the engine does not have, and then takes a missing value for
-/// a dangerous one and hides its search results (D-051). X asks again and again which animations
-/// run, to wait for their end, and each time stopped with an error (D-100).
-// shortcut: always null, a real list needs an engine patch if a site reads its entries. No animation is
-// ever named, until the engine has `Element.animate`.
-const STAND_INS: &str = "Object.defineProperty(Document.prototype, 'all', {configurable: true, enumerable: true, get() { return null }});
-    for (const { prototype } of [Document, ShadowRoot, Element])
-        Object.defineProperty(prototype, 'getAnimations', {configurable: true, writable: true, value: function getAnimations() { return [] }})";
+/// a dangerous one and hides its search results (D-051).
+// shortcut: always null, a real list needs an engine patch if a site reads its entries.
+const STAND_INS: &str = "Object.defineProperty(Document.prototype, 'all', {configurable: true, enumerable: true, get() { return null }})";
 
 /// The engine hides everything inside an `<svg>` from its styles, so icons did not know the colors
 /// of the page. Patch 24 passes them on (D-060). Without movements: each step would be a new picture.
 const DRAWINGS: &str = "svg > * { display: inline }
     svg :is(title, desc, metadata, style, script) { display: none }
     svg * { animation: none !important; transition: none !important }";
+
+/// What pages are told about motion. The engine has no preference for it, and nothing uses this one
+/// (patch 105).
+const LESS_MOTION: &str = "dom_testbinding_preference_value_falsy";
+
+/// Whether pages hear that the user wants less motion. In Research nothing may tell people apart
+/// that they did not choose.
+fn wants_less_motion(preset: &Preset, settings: &Settings) -> bool {
+    !preset.uses_tor() && !settings.motion.is_on(animations())
+}
 
 fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences {
     let mut prefs = Preferences {
@@ -498,6 +506,12 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     prefs.layout_css_writing_mode_enabled = true;
     prefs.layout_css_container_queries_enabled = true;
     prefs.layout_css_columns_enabled = true;
+    // Patch 104 finishes it (D-102).
+    prefs.dom_web_animations_enabled = true;
+    prefs.set_value(
+        LESS_MOTION,
+        PrefValue::Bool(wants_less_motion(preset, settings)),
+    );
     if preset.surface >= Surface::S3 || settings.plain_scripts {
         prefs.js_disable_jit = true;
         prefs.js_wasm_enabled = false;
@@ -505,10 +519,8 @@ fn preferences(preset: &Preset, settings: &Settings, proxy: &str) -> Preferences
     prefs.fonts_default_size = settings.page_text.into();
     prefs.fonts_default_monospace_size = u64::from(settings.page_text) * 13 / 16;
     prefs.network_http_cache_disabled = !settings.cache;
-    let wanted = |name: &str| settings.experiments.iter().any(|e| e == name);
-    let tries = |name| preset.may_experiment() && wanted(name);
-    prefs.dom_web_animations_enabled = tries("animations");
-    prefs.mathml_core_enabled = tries("mathml");
+    let wants_formulas = settings.experiments.iter().any(|e| e == "mathml");
+    prefs.mathml_core_enabled = preset.may_experiment() && wants_formulas;
     prefs
 }
 
@@ -1651,6 +1663,7 @@ impl Engine {
         })?;
         let settings = &config.profile.settings;
         let https_only = preset.https_only() || settings.https_only;
+        let less_motion = wants_less_motion(preset, settings);
         let mut prefs = preferences(preset, settings, &exit.pages);
         // Makes the pictures that pages read from a canvas differ in each window (D-055).
         prefs.dom_webgpu_wgpu_backend = cell::random_number().map_err(std::io::Error::other)?;
@@ -1762,6 +1775,7 @@ impl Engine {
             downloads: HashMap::new(),
             updates: update::Source::default(),
             updates_wanted: Arc::default(),
+            less_motion: Cell::new(less_motion),
             lists: blocker::AUTHORS.into(),
         };
         engine.listen_for_answers();
@@ -2443,6 +2457,7 @@ impl Engine {
         self.listen_for_answers();
         self.save_cookies();
         self.watch_films();
+        self.show_motion();
         saved.map_err(|e| format!("Could not save the settings: {e}"))
     }
 
@@ -2706,6 +2721,15 @@ impl Engine {
     /// Takes over whether Windows is dark, for tabs that open later too.
     pub fn set_system_dark(&self, dark: bool) {
         self.rules.system_dark.set(dark);
+    }
+
+    /// Tells all pages whether the user wants less motion now.
+    pub fn show_motion(&self) {
+        let less = self.with_profile(|p| wants_less_motion(self.rules.preset, &p.settings));
+        if self.less_motion.replace(less) != less {
+            self.servo
+                .set_preference(LESS_MOTION, PrefValue::Bool(less));
+        }
     }
 
     /// Tells an open page which colors the user wants now.

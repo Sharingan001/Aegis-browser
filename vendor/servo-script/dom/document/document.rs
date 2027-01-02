@@ -96,6 +96,7 @@ use url::{Host, Position};
 
 use crate::css::stylesheet_loader::StylesheetContextId;
 use crate::css::stylesheet_set::StylesheetSetRef;
+use crate::dom::animation::Animation;
 use crate::dom::animationtimeline::AnimationTimeline;
 use crate::dom::attr::Attr;
 use crate::dom::beforeunloadevent::BeforeUnloadEvent;
@@ -5391,6 +5392,8 @@ impl Document {
         self.animation_manager
             .update_for_new_timeline_value(&self.window, current_timeline_value);
         self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
+        // Aegis patch 104.
+        self.animation_manager.update_scripted(cx, &self.window);
 
         // > 3. Perform a microtask checkpoint.
         self.window().perform_a_microtask_checkpoint(cx);
@@ -7566,6 +7569,12 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
             &self.node,
             self.overlay_handler().fullscreen_element(),
         )
+    }
+
+    /// Aegis patch 104.
+    /// <https://drafts.csswg.org/web-animations-1/#dom-documentorshadowroot-getanimations>
+    fn GetAnimations(&self) -> Vec<DomRoot<Animation>> {
+        DocumentOrShadowRoot::animations_in(self, &self.node)
     }
 
     /// <https://fullscreen.spec.whatwg.org/#dom-document-exitfullscreen>

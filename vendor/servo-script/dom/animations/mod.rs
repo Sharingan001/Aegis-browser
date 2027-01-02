@@ -4,6 +4,10 @@
 
 pub(crate) mod animation;
 pub(crate) mod animationeffect;
+/// Aegis patch 104.
+pub(crate) mod animationplaybackevent;
 pub(crate) mod animationtimeline;
 pub(crate) mod documenttimeline;
 pub(crate) mod keyframeeffect;
+/// Aegis patch 104.
+pub(crate) mod timing;

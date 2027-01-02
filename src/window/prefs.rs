@@ -1008,7 +1008,7 @@ impl View<'_> {
         }
         rows.choice(
             "Animations",
-            "Off also stops smooth scrolling.",
+            "Off also stops smooth scrolling and tells pages that you want less motion.",
             &mut new.motion,
             &usual.motion,
             |ui, value| {

@@ -4,6 +4,7 @@
 
 use cssparser::Parser;
 use dom_struct::dom_struct;
+use js::context::JSContext;
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::AnimationEffectBinding::{
     AnimationEffectMethods, ComputedEffectTiming, EffectTiming, FillMode, OptionalEffectTiming,
@@ -23,7 +24,10 @@ use style_traits::{ParsingMode, ToCss};
 
 use crate::css::css::parser_context_for_document;
 use crate::dom::Window;
+use crate::dom::animation::Animation;
+use crate::dom::animations::timing::{Phase, Timing};
 use crate::dom::bindings::codegen::UnionTypes::UnrestrictedDoubleOrString;
+use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 
 /// <https://drafts.csswg.org/web-animations-1/#animationeffect>
 #[dom_struct]
@@ -34,6 +38,9 @@ pub(crate) struct AnimationEffect {
     window: Dom<Window>,
 
     specified_timing_properties: DomRefCell<SpecifiedTimingProperties>,
+
+    /// Aegis patch 104: the animation that plays this effect.
+    animation: MutNullableDom<Animation>,
 }
 
 #[derive(Clone, JSTraceable, MallocSizeOf)]
@@ -83,7 +90,53 @@ impl AnimationEffect {
                 playback_direction: PlaybackDirection::Normal,
                 easing_function: TimingFunction::Keyword(TimingKeyword::Linear),
             }),
+            animation: Default::default(),
         }
+    }
+
+    /// Aegis patch 104.
+    pub(crate) fn animation(&self) -> Option<DomRoot<Animation>> {
+        self.animation.get()
+    }
+
+    /// Aegis patch 104: only [`Animation`] calls this.
+    pub(crate) fn set_animation(&self, animation: Option<&Animation>) {
+        self.animation.set(animation);
+    }
+
+    /// Aegis patch 104: the same times as another effect.
+    pub(crate) fn copy_timing(&self, other: &Self) {
+        *self.specified_timing_properties.borrow_mut() =
+            other.specified_timing_properties.borrow().clone();
+    }
+
+    /// Aegis patch 104: the times to calculate with.
+    pub(crate) fn timing(&self) -> Timing {
+        let specified = self.specified_timing_properties.borrow();
+        Timing {
+            delay: *specified.start_delay,
+            end_delay: *specified.end_delay,
+            fill: specified.fill_mode,
+            iteration_start: *specified.iteration_start,
+            iterations: specified.iteration_count,
+            duration: specified.iteration_duration.computed_value(),
+            direction: specified.playback_direction,
+            easing: specified.easing_function.to_computed_value_without_context(),
+        }
+    }
+
+    /// Aegis patch 104: takes over all times that a constructor was given.
+    pub(crate) fn set_timing(&self, timing: EffectTiming) -> Fallible<()> {
+        self.update_the_timing_properties(&OptionalEffectTiming {
+            delay: Some(timing.delay),
+            direction: Some(timing.direction),
+            duration: Some(timing.duration),
+            easing: Some(timing.easing),
+            endDelay: Some(timing.endDelay),
+            fill: Some(timing.fill),
+            iterationStart: Some(timing.iterationStart),
+            iterations: Some(timing.iterations),
+        })
     }
 
     pub(crate) fn window(&self) -> &Window {
@@ -163,7 +216,10 @@ impl AnimationEffect {
                     ParsingMode::DEFAULT,
                     &urlextradata,
                 );
-                TimingFunction::parse(&parser_context, &mut parser).map_err(|_| ())
+                // Aegis patch 104: all of it, and not only its start.
+                parser
+                    .parse_entirely(|parser| TimingFunction::parse(&parser_context, parser))
+                    .map_err(|_| ())
             })
             .transpose()
         else {
@@ -260,6 +316,15 @@ impl AnimationEffectMethods<crate::DomTypeHolder> for AnimationEffect {
             specified_timing_properties.fill_mode
         };
 
+        // Aegis patch 104.
+        let timing = self.timing();
+        let animation = self.animation.get();
+        let local_time = animation.as_ref().and_then(|a| a.current_time());
+        let moment = timing.at(
+            local_time,
+            animation.is_some_and(|animation| animation.plays_backwards()),
+        );
+
         ComputedEffectTiming {
             parent: EffectTiming {
                 delay: specified_timing_properties.start_delay,
@@ -274,20 +339,28 @@ impl AnimationEffectMethods<crate::DomTypeHolder> for AnimationEffect {
                 iterationStart: specified_timing_properties.iteration_start,
                 iterations: specified_timing_properties.iteration_count,
             },
-            // FIXME: These are just placeholder values
-            endTime: None,
-            activeDuration: None,
-            localTime: None,
-            progress: None,
-            currentIteration: None,
+            endTime: Some(timing.end_time()),
+            activeDuration: Some(timing.active_duration()),
+            localTime: Some(
+                local_time
+                    .filter(|_| moment.phase != Phase::Idle)
+                    .and_then(Finite::new),
+            ),
+            progress: Some(moment.progress.and_then(Finite::new)),
+            currentIteration: Some(moment.iteration),
         }
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animationeffect-updatetiming>
-    fn UpdateTiming(&self, timing: &OptionalEffectTiming) -> Fallible<()> {
+    fn UpdateTiming(&self, cx: &mut JSContext, timing: &OptionalEffectTiming) -> Fallible<()> {
         // > Updates the specified timing properties of this animation effect by performing the procedure
         // > to update the timing properties of an animation effect passing the timing parameter as input.
-        self.update_the_timing_properties(timing)
+        self.update_the_timing_properties(timing)?;
+        // Aegis patch 104.
+        if let Some(animation) = self.animation.get() {
+            animation.effect_changed(cx);
+        }
+        Ok(())
     }
 }
 

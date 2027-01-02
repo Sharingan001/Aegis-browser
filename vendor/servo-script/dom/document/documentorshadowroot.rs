@@ -23,6 +23,7 @@ use webrender_api::units::LayoutPoint;
 
 use crate::css::stylesheet_set::StylesheetSetRef;
 use crate::dom::Document;
+use crate::dom::animation::Animation;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::GetRootNodeOptions;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::Node_Binding::NodeMethods;
 use crate::dom::bindings::inheritance::Castable;
@@ -456,6 +457,22 @@ impl DocumentOrShadowRoot {
         rooted_vec!(let mut incoming_stylesheets <- adopted_stylesheets.iter().cloned());
         incoming_stylesheets.remove(index as usize);
         Self::set_adopted_stylesheets(adopted_stylesheets, &incoming_stylesheets, owner)
+    }
+
+    /// Aegis patch 104: the animations by scripts of all elements in a document or shadow root.
+    /// <https://drafts.csswg.org/web-animations-1/#dom-documentorshadowroot-getanimations>
+    pub(crate) fn animations_in(document: &Document, root: &Node) -> Vec<DomRoot<Animation>> {
+        let mut animations = document.animation_manager().scripted();
+        animations.retain(|animation| {
+            animation.target().is_some_and(|element| {
+                let node = element.upcast::<Node>();
+                match node.containing_shadow_root() {
+                    Some(shadow_root) => shadow_root.upcast::<Node>() == root,
+                    None => root.is::<Document>() && node.is_connected(),
+                }
+            })
+        });
+        animations
     }
 
     /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenelement>

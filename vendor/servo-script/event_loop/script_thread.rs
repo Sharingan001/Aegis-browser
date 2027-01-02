@@ -1998,7 +1998,14 @@ impl ScriptThread {
                 for (name, value) in updates {
                     current_preferences.set_value(&name, value);
                 }
+                let wanted_less_motion = pref!(dom_testbinding_preference_value_falsy);
                 prefs::set(current_preferences);
+                // Aegis patch 105: open pages hear at once that the user wants less motion.
+                if pref!(dom_testbinding_preference_value_falsy) != wanted_less_motion {
+                    for (_, document) in self.documents.borrow().iter() {
+                        document.window().refresh_theme();
+                    }
+                }
             },
             ScriptThreadMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
                 if let Some(document) = self.documents.borrow().find_document(pipeline_id) {

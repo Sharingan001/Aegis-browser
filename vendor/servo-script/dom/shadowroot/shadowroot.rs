@@ -24,6 +24,7 @@ use stylo_atoms::Atom;
 
 use crate::conversions::Convert;
 use crate::css::stylesheet_set::StylesheetSetRef;
+use crate::dom::animation::Animation;
 use crate::dom::bindings::codegen::Bindings::ElementBinding::GetHTMLOptions;
 use crate::dom::bindings::codegen::Bindings::HTMLSlotElementBinding::HTMLSlotElement_Binding::HTMLSlotElementMethods;
 use crate::dom::bindings::codegen::Bindings::SanitizerBinding::{
@@ -630,6 +631,12 @@ impl ShadowRootMethods<crate::DomTypeHolder> for ShadowRoot {
         }
 
         result
+    }
+
+    /// Aegis patch 104.
+    /// <https://drafts.csswg.org/web-animations-1/#dom-documentorshadowroot-getanimations>
+    fn GetAnimations(&self) -> Vec<DomRoot<Animation>> {
+        DocumentOrShadowRoot::animations_in(&self.document, self.upcast())
     }
 
     /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenelement>

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use cssparser::ToCss;
 use embedder_traits::{AnimationState as AnimationsPresentState, UntrustedNodeAddress};
-use js::context::NoGC;
+use js::context::{JSContext, NoGC};
 use layout_api::AnimatingImages;
 use libc::c_void;
 use paint_api::ImageUpdate;
@@ -30,11 +30,13 @@ use style::animation::{
     KeyframesIterationState, Transition,
 };
 use style::dom::OpaqueNode;
+use style::properties::PropertyDeclarationIdSet;
 use style::selector_parser::PseudoElement;
 use stylo_atoms::Atom;
 use timers::TimerId;
 
 use crate::dom::NodeFlags;
+use crate::dom::animation::Animation as ScriptAnimation;
 use crate::dom::animationevent::AnimationEvent;
 use crate::dom::bindings::codegen::Bindings::AnimationEventBinding::AnimationEventInit;
 use crate::dom::bindings::codegen::Bindings::EventBinding::EventInit;
@@ -47,6 +49,7 @@ use crate::dom::bindings::trace::NoTrace;
 use crate::dom::event::Event;
 use crate::dom::node::{Node, NodeDamage, NodeTraits, from_untrusted_node_address};
 use crate::dom::transitionevent::TransitionEvent;
+use crate::dom::types::AnimationPlaybackEvent;
 use crate::dom::window::Window;
 use crate::event_loop::script_thread::with_script_thread;
 
@@ -85,6 +88,30 @@ pub(crate) struct AnimationManager {
     /// The [`TimerId`] of the currently scheduled animated image update callback.
     #[no_trace]
     image_callback_timer_id: Cell<Option<TimerId>>,
+
+    /// Aegis patch 104: the animations by scripts that change something or will do so, and those
+    /// that wait for the next picture. This keeps them alive, as pages rarely do.
+    scripted: DomRefCell<Vec<Dom<ScriptAnimation>>>,
+
+    /// Aegis patch 104: whether one of these has to be looked at with each picture.
+    scripted_needs_ticks: Cell<bool>,
+
+    /// Aegis patch 104: whether one of them was done since the last picture.
+    may_have_covered: Cell<bool>,
+
+    /// Aegis patch 104: events of animations by scripts, for the next picture.
+    playback_events: DomRefCell<Vec<PlaybackEvent>>,
+
+    /// Aegis patch 104: whether the painter was told that something moves.
+    said_present: Cell<bool>,
+}
+
+/// Aegis patch 104: an event that waits, and whose it is.
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct PlaybackEvent {
+    animation: Dom<ScriptAnimation>,
+    event: Dom<AnimationPlaybackEvent>,
 }
 
 impl AnimationManager {
@@ -98,7 +125,130 @@ impl AnimationManager {
             pending_events: Default::default(),
             timeline_value_at_last_dirty: Cell::new(0.0),
             image_callback_timer_id: Default::default(),
+            scripted: Default::default(),
+            scripted_needs_ticks: Default::default(),
+            may_have_covered: Default::default(),
+            playback_events: Default::default(),
+            said_present: Default::default(),
         }
+    }
+
+    /// Aegis patch 104: takes an animation by a script into the list, or out of it. Only called
+    /// when that changes.
+    pub(crate) fn keep(&self, animation: &ScriptAnimation, is_kept: bool) {
+        let mut scripted = self.scripted.borrow_mut();
+        if is_kept {
+            scripted.push(Dom::from_ref(animation));
+        } else if let Some(place) = scripted.iter().position(|other| &**other == animation) {
+            scripted.remove(place);
+        }
+    }
+
+    /// Aegis patch 104: an animation by a script moves. Whether the last one rests is found out
+    /// with the next picture.
+    pub(crate) fn want_ticks(&self, window: &Window) {
+        if !self.scripted_needs_ticks.replace(true) {
+            self.handle_animation_presence_or_pending_events_change(window);
+        }
+    }
+
+    /// Aegis patch 104: an animation by a script is done, so it may cover others.
+    pub(crate) fn look_for_covered(&self) {
+        self.may_have_covered.set(true);
+    }
+
+    /// Aegis patch 104: all animations by scripts that `getAnimations` can name, the oldest first.
+    pub(crate) fn scripted(&self) -> Vec<DomRoot<ScriptAnimation>> {
+        let mut all: Vec<_> = self
+            .scripted
+            .borrow()
+            .iter()
+            .filter(|animation| animation.is_listed())
+            .map(|animation| DomRoot::from_ref(&**animation))
+            .collect();
+        all.sort_by_key(|animation| animation.number());
+        all
+    }
+
+    /// Aegis patch 104: sends an event with the next picture.
+    pub(crate) fn queue_playback_event(
+        &self,
+        window: &Window,
+        animation: &ScriptAnimation,
+        event: &AnimationPlaybackEvent,
+    ) {
+        self.playback_events.borrow_mut().push(PlaybackEvent {
+            animation: Dom::from_ref(animation),
+            event: Dom::from_ref(event),
+        });
+        self.handle_animation_presence_or_pending_events_change(window);
+    }
+
+    /// Aegis patch 104: moves all animations by scripts on.
+    pub(crate) fn update_scripted(&self, cx: &mut JSContext, window: &Window) {
+        if self.scripted.borrow().is_empty() && !self.scripted_needs_ticks.get() {
+            return;
+        }
+        // Pages can hear of each step, and then change the list.
+        let all: Vec<_> = self
+            .scripted
+            .borrow()
+            .iter()
+            .map(|animation| DomRoot::from_ref(&**animation))
+            .collect();
+        for animation in &all {
+            if animation.needs_ticks() {
+                animation.tick(cx);
+            }
+        }
+        if self.may_have_covered.replace(false) {
+            self.remove_covered(cx, all);
+        }
+        let needs_ticks = self.scripted.borrow().iter().any(|a| a.needs_ticks());
+        if self.scripted_needs_ticks.replace(needs_ticks) != needs_ticks {
+            self.handle_animation_presence_or_pending_events_change(window);
+        }
+    }
+
+    /// Aegis patch 104: pages that leave the end of each animation in place would collect them
+    /// without limit. <https://drafts.csswg.org/web-animations-1/#remove-replaced-animations>
+    fn remove_covered(&self, cx: &mut JSContext, mut all: Vec<DomRoot<ScriptAnimation>>) {
+        all.sort_by_key(|animation| std::cmp::Reverse(animation.number()));
+        let done = all.iter().filter_map(|animation| {
+            let effect = animation.replaceable_effect()?;
+            Some((animation, effect.style_key()?, effect))
+        });
+        let done: Vec<_> = done.collect();
+        if done.len() < 2 {
+            return;
+        }
+        let mut covered: FxHashMap<AnimationSetKey, PropertyDeclarationIdSet> = Default::default();
+        for (animation, key, effect) in done {
+            let own = effect.changed_properties();
+            let above = covered.entry(key).or_default();
+            if own.iter().all(|property| above.contains(property)) {
+                animation.remove_as_covered(cx);
+            }
+            for property in own.iter() {
+                above.insert(property);
+            }
+        }
+    }
+
+    /// Aegis patch 104: sends the events of animations by scripts.
+    fn send_playback_events(&self, window: &Window, cx: &mut JSContext) {
+        let events = std::mem::take(&mut *self.playback_events.safe_borrow_mut(cx.no_gc()));
+        let events: Vec<_> = events
+            .iter()
+            .map(|e| (DomRoot::from_ref(&*e.animation), DomRoot::from_ref(&*e.event)))
+            .collect();
+        if events.is_empty() {
+            return;
+        }
+        for (animation, event) in events {
+            event.upcast::<Event>().fire(cx, animation.upcast());
+        }
+        self.handle_animation_presence_or_pending_events_change(window);
     }
 
     pub(crate) fn animating_images(&self) -> Arc<RwLock<AnimatingImages>> {
@@ -115,6 +265,10 @@ impl AnimationManager {
         self.rooted_animation_nodes.borrow_mut().clear();
         self.rooted_image_nodes.borrow_mut().clear();
         self.pending_events.borrow_mut().clear();
+        // Aegis patch 104.
+        self.scripted.borrow_mut().clear();
+        self.scripted_needs_ticks.set(false);
+        self.playback_events.borrow_mut().clear();
     }
 
     // Mark all animations dirty, if they haven't been marked dirty since the
@@ -134,8 +288,10 @@ impl AnimationManager {
         let sets = self.sets.sets.read();
         let rooted_nodes = self.rooted_animation_nodes.borrow();
         for node in sets
-            .keys()
-            .filter_map(|key| rooted_nodes.get(&NoTrace(key.node)))
+            .iter()
+            // Aegis patch 104: those by scripts say themselves when something changes.
+            .filter(|(_, set)| !set.animations.is_empty() || !set.transitions.is_empty())
+            .filter_map(|(key, _)| rooted_nodes.get(&NoTrace(key.node)))
         {
             node.dirty(no_gc, NodeDamage::Style);
         }
@@ -188,6 +344,8 @@ impl AnimationManager {
         for key in animation_keys {
             if let Some(set) = animations.get_mut(&key) {
                 set.cancel_all_animations();
+                // Aegis patch 104: those by scripts go on, but the element starts anew.
+                set.scripted.forget_styles();
             }
         }
 
@@ -339,11 +497,18 @@ impl AnimationManager {
 
     fn handle_animation_presence_or_pending_events_change(&self, window: &Window) {
         let has_running_animations = self.has_running_animations.get();
-        let has_pending_events = !self.pending_events.borrow().is_empty();
+        let has_pending_events = !self.pending_events.borrow().is_empty() ||
+            !self.playback_events.borrow().is_empty();
 
         // Do not send the AnimationCallbacksAbsent state until all pending
         // animation events are delivered.
-        let state = match has_running_animations || has_pending_events {
+        // Aegis patch 104: those by scripts count as well, and the same is not said twice.
+        let is_present =
+            has_running_animations || has_pending_events || self.scripted_needs_ticks.get();
+        if self.said_present.replace(is_present) == is_present {
+            return;
+        }
+        let state = match is_present {
             true => AnimationsPresentState::AnimationsPresent,
             false => AnimationsPresentState::NoAnimationsPresent,
         };
@@ -358,7 +523,11 @@ impl AnimationManager {
             .read()
             .values()
             .map(|state| state.running_animation_and_transition_count())
-            .sum()
+            .sum::<usize>() +
+            // Aegis patch 104.
+            usize::from(
+                self.scripted_needs_ticks.get() || !self.playback_events.borrow().is_empty(),
+            )
     }
 
     /// Walk through the list of pending animations and start all of the ones that
@@ -626,7 +795,7 @@ impl AnimationManager {
         // triggers adding new events by forcing a layout.
         let events = std::mem::take(&mut *self.pending_events.safe_borrow_mut(cx.no_gc()));
         if events.is_empty() {
-            return;
+            return self.send_playback_events(window, cx);
         }
 
         // > 6. Perform a stable sort of the animation events in events to dispatch as follows:
@@ -708,6 +877,8 @@ impl AnimationManager {
         if self.pending_events.borrow().is_empty() {
             self.handle_animation_presence_or_pending_events_change(window);
         }
+        // Aegis patch 104.
+        self.send_playback_events(window, cx);
     }
 }
 

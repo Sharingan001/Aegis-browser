@@ -23,6 +23,8 @@ use crate::properties::longhands::display::computed_value::T as Display;
 #[cfg(feature = "servo")]
 use crate::rule_tree::RuleCascadeFlags;
 use crate::rule_tree::{CascadeLevel, CascadeOrigin, StrongRuleNode};
+#[cfg(feature = "servo")]
+use crate::scripted::Surroundings;
 use crate::selector_parser::{PseudoElement, RestyleDamage};
 use crate::shared_lock::Locked;
 use crate::style_resolver::StyleResolverForElement;
@@ -710,6 +712,66 @@ trait PrivateMatchMethods: TElement {
             .set(&pseudo_element, new_style.0);
     }
 
+    /// Aegis patch 104: the style without animations by scripts and without transitions.
+    #[cfg(feature = "servo")]
+    fn style_without_scripts(
+        &self,
+        context: &mut StyleContext<Self>,
+        style: &Arc<ComputedValues>,
+        set: &crate::animation::ElementAnimationSet,
+        surroundings: &Surroundings,
+    ) -> Arc<ComputedValues> {
+        use crate::dom::TDocument;
+
+        let shared = context.shared;
+        let mut rules = shared
+            .stylist
+            .rule_tree()
+            .remove_animation_rules(style.rules());
+        let by_styles = set
+            .get_value_map_for_css_animations(shared.current_time_for_animations)
+            .filter(|map| !map.is_empty());
+        if let Some(map) = by_styles {
+            let block = PropertyDeclarationBlock::from_animation_value_map(&map);
+            let block = Arc::new(self.as_node().owner_doc().shared_lock().wrap(block));
+            Self::replace_single_rule_node(
+                shared,
+                CascadeLevel::new(CascadeOrigin::Animations),
+                LayerOrder::root(),
+                Some(block.borrow_arc()),
+                &mut rules,
+            );
+        }
+        if rules == *style.rules() {
+            return style.clone();
+        }
+        // The declarations of the `style` attribute can change without another rule.
+        if let Some(old) = &set.scripted.base
+            && self.style_attribute().is_none()
+            && *old.rules() == rules
+            && set
+                .scripted
+                .surroundings
+                .as_ref()
+                .is_some_and(|old| old.is(surroundings))
+        {
+            return old.clone();
+        }
+        StyleResolverForElement::new(
+            *self,
+            context,
+            RuleInclusion::All,
+            PseudoElementResolution::IfApplicable,
+        )
+        .cascade_style_and_visited_with_default_parents(CascadeInputs {
+            rules: Some(rules),
+            visited_rules: style.visited_rules().cloned(),
+            flags: style.flags.for_cascade_inputs(),
+            included_cascade_flags: RuleCascadeFlags::empty(),
+        })
+        .0
+    }
+
     #[cfg(feature = "servo")]
     fn process_animations_for_style(
         &self,
@@ -756,6 +818,17 @@ trait PrivateMatchMethods: TElement {
             .remove(&key)
             .unwrap_or_default();
 
+        // Aegis patch 104: what the element looks like without the animations by scripts. It is the
+        // same style if nothing changed, and one cascade if something did.
+        let without_scripts = (!animation_set.scripted.all.is_empty()
+            || animation_set.scripted.base.is_some())
+        .then(|| {
+            let surroundings = Surroundings::of(*self, shared_context);
+            let style =
+                self.style_without_scripts(context, new_values, &animation_set, &surroundings);
+            (style, surroundings)
+        });
+
         // Starting animations is expensive, because we have to recalculate the style
         // for all the keyframes. We only want to do this if we think that there's a
         // chance that the animations really changed.
@@ -770,17 +843,42 @@ trait PrivateMatchMethods: TElement {
             animation_set.update_animations_for_new_style::<Self>(
                 *self,
                 &shared_context,
-                &new_values,
+                without_scripts
+                    .as_ref()
+                    .map_or(new_values, |(style, _)| style),
                 &mut resolver,
             );
         }
 
+        // Aegis patch 104: a transition starts from what the styles said, as in other browsers. What
+        // an animation by a script shows would start one when it ends.
+        let old_base = animation_set.scripted.base.clone();
         animation_set.update_transitions_for_new_style(
             might_need_transitions_update,
             &shared_context,
-            old_values.as_ref(),
-            after_change_style.as_ref().unwrap_or(new_values),
+            old_base.as_ref().or(old_values.as_ref()),
+            without_scripts
+                .as_ref()
+                .map(|(style, _)| style)
+                .or(after_change_style.as_ref())
+                .unwrap_or(new_values),
         );
+
+        if let Some((style, surroundings)) = without_scripts {
+            let mut resolver = StyleResolverForElement::new(
+                *self,
+                context,
+                RuleInclusion::All,
+                PseudoElementResolution::IfApplicable,
+            );
+            animation_set.dirty |= animation_set.scripted.update(
+                *self,
+                shared_context,
+                style,
+                surroundings,
+                &mut resolver,
+            );
+        }
 
         // This should change the computed values in the style, so we don't need
         // to mark this set as dirty.

@@ -84,9 +84,10 @@ use crate::css::stylesheet_loader::StylesheetOwner;
 use crate::dom::accessors::AttrStrRef;
 use crate::dom::activation::Activatable;
 use crate::dom::animation::Animation;
-use crate::dom::animations::keyframeeffect::KeyframeEffect;
+use crate::dom::animations::keyframeeffect::{KeyframeEffect, TargetPseudoElement};
 use crate::dom::attr::{Attr, is_relevant_attribute};
 use crate::dom::bindings::cell::AtomicSafeBorrowMut;
+use crate::dom::bindings::codegen::Bindings::AnimatableBinding::GetAnimationsOptions;
 use crate::dom::bindings::codegen::Bindings::AttrBinding::AttrMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::ElementBinding::{
@@ -5280,25 +5281,34 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         cx: &mut JSContext,
         keyframes: *mut JSObject,
         options: UnrestrictedDoubleOrKeyframeAnimationOptions,
-    ) -> DomRoot<Animation> {
+    ) -> Fallible<DomRoot<Animation>> {
         let window = self.owner_window();
-
-        // Step 1. Let target be the object on which this method was called.
-        let target = self;
 
         // Step 3. If options is a KeyframeAnimationOptions object, let timeline be the timeline member of
         // options or, if timeline member of options is missing, the default document timeline of the node document
         // of the element on which this method was called.
-        let timeline = match &options {
-            UnrestrictedDoubleOrKeyframeAnimationOptions::KeyframeAnimationOptions(opts) => opts
-                .timeline
-                .as_ref()
-                .and_then(|inner| inner.as_ref().map(Dom::as_rooted)),
-            _ => None,
+        let (timeline, id, options) = match options {
+            UnrestrictedDoubleOrKeyframeAnimationOptions::UnrestrictedDouble(value) => (
+                None,
+                None,
+                UnrestrictedDoubleOrKeyframeEffectOptions::UnrestrictedDouble(value),
+            ),
+            UnrestrictedDoubleOrKeyframeAnimationOptions::KeyframeAnimationOptions(options) => {
+                let timeline = options
+                    .timeline
+                    .as_ref()
+                    .map(|timeline| timeline.as_ref().map(Dom::as_rooted));
+                let options = options.into_inner();
+                (
+                    timeline,
+                    Some(options.id),
+                    UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent),
+                )
+            },
         };
         let timeline = timeline.unwrap_or_else(|| {
             let document = self.owner_document();
-            DomRoot::upcast(document.Timeline())
+            Some(DomRoot::upcast(document.Timeline()))
         });
 
         // Step 2. Construct a new KeyframeEffect object effect in the relevant Realm
@@ -5308,37 +5318,58 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         //
         // If the above procedure causes an exception to be thrown, propagate the exception and
         // abort this procedure.
-        let parent_options = match options {
-            UnrestrictedDoubleOrKeyframeAnimationOptions::UnrestrictedDouble(value) => {
-                UnrestrictedDoubleOrKeyframeEffectOptions::UnrestrictedDouble(value)
-            },
-            UnrestrictedDoubleOrKeyframeAnimationOptions::KeyframeAnimationOptions(options) => {
-                UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(
-                    options.into_inner().parent,
-                )
-            },
-        };
-        let effect =
-            KeyframeEffect::Constructor(cx, &window, None, Some(target), keyframes, parent_options);
+        let effect = KeyframeEffect::create(cx, &window, None, Some(self), keyframes, options)?;
 
         // Step 4. Construct a new Animation object, animation, in the relevant Realm of target by using
         // the same procedure as the Animation() constructor, passing effect and timeline as arguments of
         // the same name.
-        let animation = Animation::Constructor(
+        let animation = Animation::new(
             cx,
             &window,
             None,
             Some(effect.upcast()),
-            Some(Some(&timeline)),
+            timeline.as_deref(),
         );
 
-        // TODO: Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
+        // Aegis patch 104: the steps from here on.
+        // Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
         // to animation’s id attribute.
+        if let Some(id) = id {
+            animation.set_id(id);
+        }
 
-        // TODO: Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
+        // Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
+        animation.play(cx, true)?;
 
         // Step 7. Return animation.
-        animation
+        Ok(animation)
+    }
+
+    /// Aegis patch 104: only the animations by scripts.
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-getanimations>
+    fn GetAnimations(&self, options: &GetAnimationsOptions) -> Fallible<Vec<DomRoot<Animation>>> {
+        let pseudo_element = options
+            .pseudoElement
+            .clone()
+            .map(|name| TargetPseudoElement::parse(&self.owner_window(), name))
+            .transpose()?;
+        let document = self.owner_document();
+        let mut animations = document.animation_manager().scripted();
+        animations.retain(|animation| {
+            let Some(effect) = animation.keyframe_effect() else {
+                return false;
+            };
+            let is_own = effect.target().is_some_and(|target| {
+                &*target == self ||
+                    options.subtree &&
+                        self.upcast::<Node>()
+                            .is_inclusive_ancestor_of(target.upcast::<Node>())
+            });
+            is_own &&
+                (options.subtree && pseudo_element.is_none() ||
+                    effect.has_same_pseudo_element(pseudo_element.as_ref()))
+        });
+        Ok(animations)
     }
 }
 

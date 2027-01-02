@@ -25,7 +25,7 @@ use aegis::engine::{Config, Engine, Event, Warning};
 use aegis::handoff::{self, Outcome, Refusal};
 use aegis::ledger::{Change, Level};
 use aegis::profile::Profile;
-use aegis::settings::{Settings, Theme};
+use aegis::settings::{Motion, Settings, Theme};
 use aegis::system::now;
 use aegis::update::{Source, Turn, Update};
 use aegis::window::check_controls;
@@ -122,6 +122,18 @@ const SCENARIOS: &[Scenario] = &[
     ("drawings_keep_their_shape", drawings_keep_their_shape),
     ("emojis_have_colors", emojis_have_colors),
     ("polygons_cut_boxes", polygons_cut_boxes),
+    ("scripts_move_elements", scripts_move_elements),
+    (
+        "animations_keep_to_their_times",
+        animations_keep_to_their_times,
+    ),
+    ("animations_can_be_played", animations_can_be_played),
+    (
+        "animations_can_be_found_and_kept",
+        animations_can_be_found_and_kept,
+    ),
+    ("hidden_pages_do_not_animate", hidden_pages_do_not_animate),
+    ("pages_hear_of_less_motion", pages_hear_of_less_motion),
     (
         "inline_elements_are_as_large_as_their_blocks",
         inline_elements_are_as_large_as_their_blocks,
@@ -4524,6 +4536,448 @@ fn polygons_cut_boxes(dir: &Path) {
     let none = "[document, document.body, document.body.attachShadow({mode: 'open'})]
         .map(at => at.getAnimations().length).join()";
     assert_eq!(b.js(none), text("0,0,0"));
+}
+
+/// A page for animations by scripts, and how it answers questions about them (D-102).
+struct Mover {
+    b: Browser,
+    _server: Server,
+}
+
+impl Mover {
+    fn start(dir: &Path) -> Self {
+        let server = Server::start(|_| {
+            page(
+                "",
+                "<!doctype html><title>ready</title><style>
+                html { background: white } body { margin: 0 }
+                #box { position: absolute; left: 10px; top: 10px; width: 20px; height: 20px; background: red }
+                #gone { display: none }
+                #pseudo::before { content: 'x'; opacity: 0.5 }
+                </style><div id=box></div><div id=other></div><div id=gone></div><div id=pseudo></div><div id=drawing></div>
+                <script>
+                const box = document.getElementById('box');
+                const round = x => String(+(+x).toFixed(3));
+                const style = (name, of = box) => getComputedStyle(of)[name];
+                // What the opacity is at each of these times.
+                const at = (times, options, frames = {opacity: [0, 1]}) => {
+                    const a = box.animate(frames, options);
+                    a.pause();
+                    const seen = times.map(t => (a.currentTime = t, round(style('opacity'))));
+                    a.cancel();
+                    return seen.join(' ');
+                };
+                // The same for where the box is.
+                const way = (frames, times, options = 100) => {
+                    const a = box.animate(frames, options);
+                    a.pause();
+                    const seen = times.map(t => (a.currentTime = t, round(new DOMMatrix(style('transform')).e)));
+                    a.cancel();
+                    return seen.join(' ');
+                };
+                const error = f => { try { f(); return 'none' } catch (e) { return e.name } };
+                var log = '';
+                // Waits for what comes later, and for the events of the next picture.
+                const later = async f => {
+                    log = '';
+                    try { await f() } catch (e) { log += ' failed: ' + e }
+                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    for (const a of document.getAnimations()) a.cancel();
+                    log += ' end';
+                };
+                </script>",
+            )
+        });
+        let mut b = Browser::start("standard", dir);
+        b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+        b.wait_title("ready");
+        Self { b, _server: server }
+    }
+
+    #[track_caller]
+    fn says(&mut self, cases: &[(&str, &str)]) {
+        for (script, expected) in cases {
+            let said = self.b.js(&format!("String({script})"));
+            assert_eq!(said, text(expected), "{script}");
+        }
+    }
+
+    /// For scripts that wait. Each writes what happens into `log`.
+    #[track_caller]
+    fn logs(&mut self, cases: &[(&str, &str)]) {
+        for (script, expected) in cases {
+            self.b.js(&format!("later(async () => {{ {script} }}); 0"));
+            let begin = Instant::now();
+            let mut said = self.b.js("log");
+            while !matches!(&said, JSValue::String(log) if log.ends_with(" end"))
+                && begin.elapsed() < Duration::from_secs(10)
+            {
+                self.b.turn();
+                said = self.b.js("log");
+            }
+            assert_eq!(said, text(&format!("{expected} end")), "{script}");
+        }
+    }
+}
+
+/// `Element.animate` with each way to write keyframes, and the values between them (patch 104, D-102).
+fn scripts_move_elements(dir: &Path) {
+    let mut m = Mover::start(dir);
+    m.says(&[
+        // A list, an object of lists, and one that only says where it goes.
+        ("at([0, 25, 100], 100, [{opacity: 0}, {opacity: 1}])", "0 0.25 1"),
+        ("at([0, 25], 100)", "0 0.25"),
+        ("at([0, 50], 100, {opacity: 0})", "1 0.5"),
+        ("at([0, 50], 100, [{opacity: 0}])", "1 0.5"),
+        ("at([0, 50], 100, {opacity: [0]})", "1 0.5"),
+        // Places that are given, and those between them.
+        (
+            "way([{transform: 'none'}, {transform: 'translateX(10px)', offset: 0.2},
+                {transform: 'translateX(50px)'}, {transform: 'translateX(100px)'}], [10, 20, 60, 80])",
+            "5 10 50 75",
+        ),
+        (
+            "way({transform: ['none', 'translateX(10px)', 'translateX(100px)'], offset: [0, 0.1]}, [5, 10, 55])",
+            "5 10 55",
+        ),
+        (
+            "JSON.stringify(new KeyframeEffect(box, {left: ['1px', '2px', '3px'], opacity: [0, 1],
+                easing: ['ease-in', 'linear'], marginTop: '1px'}, 1).getKeyframes())",
+            r#"[{"composite":"auto","computedOffset":0,"easing":"ease-in","offset":null,"left":"1px","opacity":"0"},{"composite":"auto","computedOffset":0.5,"easing":"linear","offset":null,"left":"2px"},{"composite":"auto","computedOffset":1,"easing":"ease-in","offset":null,"left":"3px","opacity":"1","marginTop":"1px"}]"#,
+        ),
+        // Each keyframe says how to go on.
+        (
+            "at([25, 75], 100, [{opacity: 0, easing: 'steps(2)'}, {opacity: 0.5}, {opacity: 1}])",
+            "0.25 0.75",
+        ),
+        ("at([50], 100, {opacity: [0, 1], easing: 'cubic-bezier(0, 1, 0, 1)'}) > 0.9", "true"),
+        // Over what is there, and over another animation.
+        (
+            "way({transform: ['translateX(10px)', 'translateX(20px)'], composite: 'add'}, [50])",
+            "15",
+        ),
+        (
+            "(box.style.transform = 'translateX(100px)',
+                way({transform: ['translateX(10px)', 'translateX(20px)']}, [50], {duration: 100, composite: 'add'}))",
+            "115",
+        ),
+        ("way([{transform: 'translateX(0)'}], [50])", "50"),
+        ("(box.style.transform = '', error(() => box.animate(null)))", "none"),
+        (
+            "(a => { a.pause(); const b = box.animate({opacity: [0.1, 0.1]}, {duration: 9, composite: 'add'});
+                b.pause(); const sum = round(style('opacity')); a.cancel(); b.cancel(); return sum })(
+                box.animate({opacity: [0.2, 0.2]}, 9))",
+            "0.3",
+        ),
+        // Sizes that depend on others, variables, short names, and what is no value.
+        (
+            "(box.style.fontSize = '10px', box.style.setProperty('--far', '40px'), (a => {
+                a.pause(); a.currentTime = 50; const before = style('width') + style('height');
+                box.style.fontSize = '20px'; box.style.setProperty('--far', '80px');
+                const after = style('width') + style('height'); a.cancel(); box.style.cssText = '';
+                return before + ' ' + after })(box.animate({width: ['0', '2em'], height: ['0', 'var(--far)']}, 100)))",
+            "10px20px 20px40px",
+        ),
+        (
+            "(a => { a.pause(); const seen = style('marginLeft') + style('marginTop'); a.cancel(); return seen })(
+                box.animate([{marginLeft: '3px', margin: '5px', nothing: 1, color: 'no color'}, {margin: '5px'}], 9))",
+            "3px5px",
+        ),
+        (
+            "(a => { a.pause(); a.currentTime = 60; const seen = style('visibility'); a.cancel(); return seen })(
+                box.animate({visibility: ['visible', 'hidden'], easing: 'step-end'}, 100))",
+            "visible",
+        ),
+        (
+            "(a => { a.pause(); const seen = style('opacity') + getComputedStyle(pseudo, '::before').opacity;
+                a.cancel(); return seen + getComputedStyle(pseudo, '::before').opacity })(
+                pseudo.animate({opacity: [0.25, 1]}, {duration: 9, pseudoElement: '::before'}))",
+            "10.250.5",
+        ),
+        // What the page says with `!important` stays.
+        (
+            "(box.style.setProperty('opacity', '0.7', 'important'), at([50], 100))",
+            "0.7",
+        ),
+        ("box.style.cssText = ''", ""),
+        // Libraries try such things to learn what the browser can do.
+        ("error(() => box.animate({opacity: 0}, {easing: 'linear(0, 1)'}).cancel())", "none"),
+        ("error(() => box.animate({opacity: 0}, {easing: 'odd'}))", "TypeError"),
+        ("error(() => box.animate({opacity: 0}, {easing: 'ease odd'}))", "TypeError"),
+        ("error(() => box.animate({opacity: [0, 1], easing: 'odd'}, 1))", "TypeError"),
+        ("error(() => box.animate([{opacity: 0, easing: 'odd'}], 1))", "TypeError"),
+        ("error(() => box.animate({opacity: 0}, -1))", "TypeError"),
+        ("error(() => box.animate({opacity: 0}, {iterations: -1}))", "TypeError"),
+        ("error(() => box.animate([{offset: 0.5}, {offset: 0.2}], 1))", "TypeError"),
+        ("error(() => box.animate([{offset: 2}], 1))", "TypeError"),
+        ("error(() => box.animate([1], 1))", "TypeError"),
+        ("error(() => box.animate({}, {pseudoElement: 'before'}))", "SyntaxError"),
+        ("document.getAnimations().length", "0"),
+    ]);
+
+    // It is also drawn.
+    m.b.js("box.animate({transform: ['none', 'translateX(60px)']}, {duration: 100, fill: 'forwards'}); 0");
+    m.b.wait("the box at its new place", |b| {
+        b.see(|at| (at(20, 20), at(80, 20))) == ([255, 255, 255, 255], [255, 0, 0, 255])
+    });
+}
+
+/// Duration, delay, curve, repetition, direction and what stays (patch 104, D-102).
+fn animations_keep_to_their_times(dir: &Path) {
+    let mut m = Mover::start(dir);
+    m.says(&[
+        // Without `fill`, the box is as before outside.
+        ("at([-1, 0, 50, 99, 100], {duration: 100})", "1 0 0.5 0.99 1"),
+        ("at([0, 49, 50, 100], {duration: 100, delay: 50})", "1 1 0 0.5"),
+        ("at([0, 50], {duration: 100, delay: -50})", "0.5 1"),
+        ("at([0], {duration: 100, delay: 50, fill: 'backwards'})", "0"),
+        ("at([0, 200], {duration: 100, delay: 50, fill: 'both'}, {opacity: [0.2, 0.4]})", "0.2 0.4"),
+        ("at([0, 200], {duration: 100, delay: 50, fill: 'forwards'}, {opacity: [0.2, 0.4]})", "1 0.4"),
+        ("at([0, 200], {duration: 100, delay: 50, fill: 'none'}, {opacity: [0.2, 0.4]})", "1 1"),
+        ("at([25, 75], {duration: 100, easing: 'steps(2)'})", "0 0.5"),
+        ("at([50], {duration: 100, easing: 'ease-in'})", "0.315"),
+        ("at([50, 150, 249, 250], {duration: 100, iterations: 2.5, fill: 'forwards'})", "0.5 0.5 0.49 0.5"),
+        ("at([1e9 + 50], {duration: 100, iterations: Infinity})", "0.5"),
+        ("at([0, 25], {duration: 100, iterationStart: 0.5})", "0.5 0.75"),
+        ("at([25], {duration: 100, direction: 'reverse'})", "0.75"),
+        ("at([25, 125, 225], {duration: 100, iterations: 3, direction: 'alternate'})", "0.25 0.75 0.25"),
+        ("at([25, 125, 225], {duration: 100, iterations: 3, direction: 'alternate-reverse'})", "0.75 0.25 0.75"),
+        ("at([0], {duration: 0, fill: 'forwards'}, {opacity: [0, 0.4]})", "0.4"),
+        // The page can ask for all of it, and change it.
+        (
+            "(a => { a.pause(); a.currentTime = 150; const t = a.effect.getComputedTiming(); a.cancel();
+                return [t.duration, t.activeDuration, t.endTime, t.localTime, round(t.progress), t.currentIteration, t.fill] })(
+                box.animate({}, {duration: 100, iterations: 2, delay: 10, endDelay: 5}))",
+            "100,200,215,150,0.4,1,none",
+        ),
+        ("JSON.stringify(new KeyframeEffect(null, null).getTiming())",
+            r#"{"delay":0,"direction":"normal","duration":"auto","easing":"linear","endDelay":0,"fill":"auto","iterationStart":0,"iterations":1}"#),
+        (
+            "(a => { a.pause(); a.currentTime = 50; a.effect.updateTiming({duration: 200, direction: 'reverse'});
+                const seen = round(style('opacity')); a.effect.setKeyframes({opacity: [0, 0.4]});
+                const next = round(style('opacity')); a.effect.target = other;
+                const moved = style('opacity') + round(style('opacity', other)); a.cancel();
+                return [seen, next, moved] })(box.animate({opacity: [0, 1]}, 100))",
+            "0.75,0.3,10.3",
+        ),
+    ]);
+}
+
+/// Play, pause, seek, reverse, cancel and finish, with their promises and events (patch 104, D-102).
+fn animations_can_be_played(dir: &Path) {
+    let mut m = Mover::start(dir);
+    m.logs(&[
+        (
+            "const a = box.animate({opacity: [0, 1]}, {duration: 60, id: 'name'});
+            log += [a.playState, a.pending, a.currentTime, a.startTime, a.playbackRate, a.id, a instanceof Animation];
+            a.onfinish = e => log += ' event ' + [e.type, e.currentTime, e.timelineTime >= 60, e.target === a, e instanceof AnimationPlaybackEvent];
+            log += ' ready ' + (await a.ready === a) + a.pending + (a.startTime > 0);
+            log += ' finished ' + (await a.finished === a) + a.playState + a.currentTime + style('opacity');",
+            "running,true,0,,1,name,true ready truefalsetrue finished truefinished601 event finish,60,true,true,true",
+        ),
+        // `await` is enough also if it is over already, and a second run has its own end.
+        (
+            "const a = box.animate({opacity: [0, 1]}, 20); await a.finished; await a.finished;
+            const old = a.finished; a.play(); log += [a.playState, a.currentTime, a.finished === old]; await a.finished; log += ' again'",
+            "running,0,false again",
+        ),
+        (
+            "const a = box.animate({opacity: [0, 1]}, 40); await a.ready; a.pause();
+            log += [a.playState, a.pending]; await a.ready; const time = a.currentTime;
+            log += [a.pending, a.startTime, time < 40]; await new Promise(r => setTimeout(r, 80));
+            log += [a.currentTime === time, a.playState]; a.play(); await a.finished; log += ' done'",
+            "paused,truefalse,,truetrue,paused done",
+        ),
+        (
+            "const a = box.animate({opacity: [0, 1]}, 1000); a.oncancel = e => log += ' event ' + [e.type, e.currentTime];
+            a.addEventListener('finish', () => log += ' wrong'); a.finished.catch(e => log += ' ' + e.name);
+            await a.ready; a.cancel(); log += [a.playState, a.currentTime, a.startTime, style('opacity')]; await 0",
+            "idle,,,1 AbortError event cancel,",
+        ),
+        // Nobody listens to this promise, and that is no error.
+        (
+            "onunhandledrejection = () => log += 'wrong'; const a = box.animate({opacity: [0, 1]}, 1000); a.finished; a.ready;
+            a.cancel(); await new Promise(r => setTimeout(r, 30)); onunhandledrejection = null",
+            "",
+        ),
+        (
+            "const a = box.animate({opacity: [0, 1]}, {duration: 1000, fill: 'forwards'}); a.onfinish = () => log += ' event';
+            a.finish(); log += [a.playState, a.currentTime, style('opacity'), a.pending]; await a.finished; log += ' promise'",
+            "finished,1000,1,false promise event",
+        ),
+        (
+            "const a = box.animate({opacity: [0, 1]}, 50); await a.finished; a.reverse();
+            log += [a.playbackRate, a.playState, a.currentTime]; await a.ready; log += ' ' + a.playbackRate; await a.finished; log += ' ' + a.currentTime",
+            "1,running,50 -1 0",
+        ),
+        (
+            "const a = box.animate({opacity: [0, 1]}, 1000); a.playbackRate = 20; await a.ready; const begin = performance.now();
+            await a.finished; log += performance.now() - begin < 500; a.playbackRate = 1; a.updatePlaybackRate(2); log += a.playbackRate",
+            "true2",
+        ),
+        (
+            "const a = box.animate({opacity: [0, 1]}, 1000); await a.ready; a.updatePlaybackRate(3); log += a.playbackRate;
+            await a.ready; log += a.playbackRate; a.startTime = document.timeline.currentTime - 100; log += Math.round(a.currentTime);
+            a.currentTime = 999; log += a.playState; a.currentTime = 2000; log += a.playState",
+            "13300runningfinished",
+        ),
+        // Libraries take the effect away to save memory, and make animations by hand.
+        (
+            "const a = box.animate({opacity: [0, 0]}, {duration: 10, fill: 'forwards'}); await a.finished; log += style('opacity');
+            a.effect = null; log += style('opacity') + a.effect; const b = new Animation(new KeyframeEffect(box, {opacity: [0.5, 0.5]}, 30));
+            log += b.playState + style('opacity'); b.play(); log += style('opacity'); await b.finished; log += b.playState",
+            "01nullidle10.5finished",
+        ),
+        // Also where nothing is shown.
+        (
+            "await gone.animate({opacity: [0, 1]}, 30).finished; log += 'hidden'; const lone = document.createElement('p');
+            await lone.animate({opacity: [0, 1]}, 30).finished; log += ' alone';
+            const a = box.animate({opacity: [0, 0.5]}, 60); box.remove(); await a.finished; document.body.prepend(box); log += style('opacity')",
+            "hidden alone1",
+        ),
+        // A drawing is a picture, so only the end is shown in it.
+        (
+            "drawing.innerHTML = '<svg><path id=line /></svg>'; const a = line.animate({opacity: [0, 0.5]}, {duration: 60, fill: 'forwards'});
+            await a.ready; log += style('opacity', line); await a.finished; log += ' ' + style('opacity', line)",
+            "1 0.5",
+        ),
+        // The end of an animation starts no transition, and its steps do not either.
+        (
+            "box.style.transition = 'opacity 0.2s'; style('opacity'); ontransitionrun = () => log += ' transition';
+            const a = box.animate({opacity: [0, 0.5]}, 60); await a.finished; log += style('opacity');
+            await new Promise(r => setTimeout(r, 50)); log += style('opacity');
+            box.style.opacity = 0.9; style('opacity'); await new Promise(r => setTimeout(r, 50)); box.style.cssText = ''; ontransitionrun = null",
+            "11 transition",
+        ),
+    ]);
+    m.says(&[
+        ("error(() => box.animate({}, {duration: 1, iterations: Infinity}).finish())", "InvalidStateError"),
+        (
+            "error(() => { const a = new Animation(new KeyframeEffect(box, {}, {duration: 1, iterations: Infinity})); a.playbackRate = -1; a.play() })",
+            "InvalidStateError",
+        ),
+        ("error(() => { box.animate({}, 1).currentTime = null })", "TypeError"),
+        ("box.animate({}, {duration: 1, timeline: null}).currentTime", "0"),
+    ]);
+}
+
+/// `getAnimations`, `commitStyles`, and animations that others cover (patch 104, D-102).
+fn animations_can_be_found_and_kept(dir: &Path) {
+    let mut m = Mover::start(dir);
+    m.b.js(
+        "box.innerHTML = '<i></i>'; other.attachShadow({mode: 'open'}).innerHTML = '<b></b>';
+        var ids = list => list.map(a => a.id).join();
+        for (const [id, on] of [['box', box], ['inner', box.firstChild], ['shadow', other.shadowRoot.firstChild]])
+            on.animate({opacity: [0, 1]}, {duration: 1e6, id});
+        pseudo.animate({opacity: [0, 1]}, {duration: 1e6, id: 'pseudo', pseudoElement: '::before'}); 0",
+    );
+    m.says(&[
+        ("ids(document.getAnimations())", "box,inner,pseudo"),
+        ("ids(other.shadowRoot.getAnimations())", "shadow"),
+        ("ids(box.getAnimations())", "box"),
+        ("ids(box.getAnimations({subtree: true}))", "box,inner"),
+        ("ids(pseudo.getAnimations())", ""),
+        ("ids(pseudo.getAnimations({subtree: true}))", "pseudo"),
+        ("ids(pseudo.getAnimations({pseudoElement: '::before'}))", "pseudo"),
+        ("box.getAnimations()[0] === box.getAnimations()[0]", "true"),
+        ("(box.getAnimations()[0].cancel(), ids(box.getAnimations()))", ""),
+        ("(box.firstChild.getAnimations()[0].finish(), ids(document.getAnimations()))", "pseudo"),
+        // Ends that stay are still there.
+        (
+            "(box.animate({opacity: 0.5}, {duration: 1, fill: 'forwards', id: 'stays'}).finish(), ids(box.getAnimations()))",
+            "stays",
+        ),
+        ("box.getAnimations().forEach(a => a.cancel())", "undefined"),
+    ]);
+    m.logs(&[
+        (
+            "const a = box.animate({transform: 'translateX(9px)', opacity: [0, 0.25], marginTop: '2px'}, {duration: 10, fill: 'forwards'});
+            await a.finished; a.commitStyles(); a.cancel(); log += box.getAttribute('style') + style('opacity'); box.style.cssText = ''",
+            "opacity: 0.25; transform: translateX(9px); margin-top: 2px;0.25",
+        ),
+        (
+            "const a = box.animate({opacity: [0, 1]}, 1000); a.pause(); a.currentTime = 400; a.commitStyles(); a.cancel();
+            log += round(box.style.opacity); box.style.cssText = ''",
+            "0.4",
+        ),
+        // The last of three stays. The others can still be written down.
+        (
+            "const all = [0.1, 0.2, 0.3].map(opacity => box.animate({opacity}, {duration: 10, fill: 'forwards'}));
+            const kept = box.animate({opacity: 0.4}, {duration: 10, fill: 'forwards'}); kept.persist(); all.push(box.animate({opacity: 0.5}, {duration: 10, fill: 'forwards'}));
+            all[0].onremove = e => log += e.type + ' '; await Promise.all(all.map(a => a.finished));
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            log += all.map(a => a.replaceState) + kept.replaceState + box.getAnimations().length + style('opacity');
+            all[0].commitStyles(); log += box.style.opacity + style('opacity'); box.style.cssText = ''",
+            "remove removed,removed,removed,activepersisted20.50.10.5",
+        ),
+    ]);
+    m.says(&[
+        (
+            "error(() => gone.animate({opacity: 0}, 1).commitStyles())",
+            "InvalidStateError",
+        ),
+        (
+            "error(() => pseudo.animate({opacity: 0}, {pseudoElement: '::before'}).commitStyles())",
+            "NoModificationAllowedError",
+        ),
+    ]);
+}
+
+/// Nothing moves in a page that nobody sees, and it goes on afterwards (patch 104, D-102).
+fn hidden_pages_do_not_animate(dir: &Path) {
+    let mut m = Mover::start(dir);
+    m.b.js("var steps = 0, moves = box.animate({opacity: [0, 1]}, {duration: 1000, iterations: Infinity}); 0");
+    m.b.wait("it moves", |b| {
+        b.js("String(moves.currentTime > 50)") == text("true")
+    });
+    m.b.tab.hide();
+    let time = "String(moves.currentTime)";
+    let mut times = Vec::new();
+    for _ in 0..2 {
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_millis(500) {
+            m.b.turn();
+        }
+        times.push(m.b.js(time));
+    }
+    assert_eq!(times[0], times[1]);
+    m.b.tab.show();
+    m.b.wait("it moves again", |b| {
+        b.js("String(moves.currentTime > 600)") == text("true")
+    });
+    // One that stands still asks for no pictures, so the page rests.
+    m.logs(&[(
+        "const a = box.animate({opacity: [0, 1]}, 1e6); await a.ready; a.pause(); await a.ready; moves.cancel();
+        await new Promise(r => setTimeout(r, 100)); const then = document.timeline.currentTime;
+        await new Promise(r => setTimeout(r, 200)); log += document.timeline.currentTime === then",
+        "true",
+    )]);
+}
+
+/// Pages hear whether the user wants less motion, at once and not in Research (patch 105, D-102).
+fn pages_hear_of_less_motion(dir: &Path) {
+    let server = Server::start(|_| {
+        page(
+            "",
+            "<title>ready</title><style>@media (prefers-reduced-motion) { html { color: red } }</style>
+            <script>var heard = '', query = matchMedia('(prefers-reduced-motion: reduce)');
+            query.onchange = e => heard += e.matches</script>",
+        )
+    });
+    let mut b = Browser::start_set("standard", dir, |s| s.motion = Motion::Off);
+    b.engine.navigate(&b.tab, server.url("127.0.0.1", "/"));
+    b.wait_title("ready");
+    let says = "query.matches + getComputedStyle(document.documentElement).color + heard";
+    assert_eq!(b.js(says), text("truergb(255, 0, 0)"));
+    for (motion, expected) in [
+        (Motion::On, "falsergb(0, 0, 0)false"),
+        (Motion::Off, "truergb(255, 0, 0)falsetrue"),
+    ] {
+        let mut settings = b.engine.with_profile(|p| p.settings.clone());
+        settings.motion = motion;
+        b.engine.set_settings(settings).unwrap();
+        b.wait("the page to hear it", |b| b.js(says) == text(expected));
+    }
 }
 
 /// Scripts ask an inline element where it is, also if there is a block in it. They got the size 0, as
@@ -9423,12 +9877,12 @@ fn sites_do_not_share_the_cache(dir: &Path) {
 fn engine_choices(id: &str, dir: &Path) {
     let mut b = Browser::start_set(id, dir, |s| {
         s.page_text = 20;
-        s.experiments = vec!["animations".into()];
+        s.experiments = vec!["mathml".into()];
     });
     let size = b.js("getComputedStyle(document.documentElement).fontSize");
     assert_eq!(size, JSValue::String("20px".into()));
-    let animates = b.js("'animate' in Element.prototype");
-    assert_eq!(animates, JSValue::Boolean(id != "banking"));
+    let has_formulas = b.js("'MathMLElement' in window");
+    assert_eq!(has_formulas, JSValue::Boolean(id != "banking"));
 }
 
 fn reading_list(id: &str, dir: &Path) {

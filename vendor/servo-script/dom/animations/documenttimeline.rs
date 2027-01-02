@@ -7,6 +7,7 @@ use js::context::JSContext;
 use js::gc::HandleObject;
 use num_traits::ToPrimitive;
 use script_bindings::codegen::GenericBindings::DocumentTimelineBinding::DocumentTimelineOptions;
+use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::reflector::{reflect_dom_object, reflect_dom_object_with_proto};
 use script_bindings::root::DomRoot;
 use servo_base::cross_process_instant::CrossProcessInstant;
@@ -14,6 +15,7 @@ use servo_config::pref;
 use time::Duration;
 
 use crate::dom::bindings::codegen::Bindings::DocumentTimelineBinding::DocumentTimelineMethods;
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::types::{AnimationTimeline, Window};
 
 /// <https://drafts.csswg.org/web-animations-1/#the-documenttimeline-interface>
@@ -73,6 +75,13 @@ impl DocumentTimeline {
             CrossProcessInstant::now() - window.navigation_start() - self.origin_offset;
         self.animation_timeline
             .set_current_time(duration_since_time_origin);
+    }
+
+    /// Aegis patch 104: the time in milliseconds. Only the timeline of the document itself is moved
+    /// on with each picture, and all others go with it.
+    pub(crate) fn time(&self) -> f64 {
+        let document = self.global().as_window().Document();
+        (document.current_animation_timeline_value() - self.origin_offset.as_seconds_f64()) * 1000.
     }
 
     /// Increments the current value of the timeline by a specific number of seconds.

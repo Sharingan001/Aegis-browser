@@ -455,6 +455,8 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - Pages load pictures about three screens in advance (D-078). Who does not scroll has loaded them for nothing.
 - Tabs have no mute button.
 - Icons drawn inside a page do not move, and blink when a script changes their shape (D-060).
+- **Animations by scripts** (D-102): `getAnimations` does not name CSS animations and transitions, none follows scrolling, and of the pseudo-elements only
+  `::before` and `::after` move. In a hidden page they stand still, so what waits for their end waits until the page is shown.
 - Texts in blocks that can be scrolled are cut without "…" (D-061).
 - Boxes that a page cuts out with an SVG `<mask>` of its own are shown whole (D-062).
 - **Columns** (D-070): a title across all columns must be directly in the box with the columns, columns in columns are not cut, and
@@ -473,6 +475,7 @@ Windows ones; the roadmap in Part 13 numbers them differently.
 - Pages with much script open more slowly than in other browsers. On a fast screen a page that moves something draws more pictures than
   before 0.16.0, which needs more battery (D-067).
 - With `overflow: hidden` on the body, a page can begin a little too low (D-069).
+- Pages see whether you want less motion ("Animations" in the settings, which follows Windows at first), except in Research (D-102).
 - Pages see whether Windows is dark, except in Research, unless you choose dark or light for pages in the settings (D-063).
   Google's front page stays light, because its server knows only browsers of the Chromium family as dark.
 - A download is recognized by its address (`.zip`, `.pdf` and so on). Files served

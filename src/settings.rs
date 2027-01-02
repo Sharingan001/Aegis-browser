@@ -100,6 +100,17 @@ pub enum Motion {
     Off,
 }
 
+impl Motion {
+    /// `windows` is what Windows says.
+    pub fn is_on(self, windows: bool) -> bool {
+        match self {
+            Self::System => windows,
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Startup {
@@ -157,18 +168,11 @@ pub const FONTS: [(&str, &str, &str); 6] = [
 const SEGOE: &str = "Segoe UI";
 
 /// Parts of the engine that Servo has not finished. Name, title, and what to expect.
-pub const EXPERIMENTS: [(&str, &str, &str); 2] = [
-    (
-        "animations",
-        "Animations by scripts",
-        "Lets scripts animate a page with element.animate. The engine cannot pause or await them.",
-    ),
-    (
-        "mathml",
-        "Formulas",
-        "Shows MathML formulas. Only simple ones look right.",
-    ),
-];
+pub const EXPERIMENTS: [(&str, &str, &str); 1] = [(
+    "mathml",
+    "Formulas",
+    "Shows MathML formulas. Only simple ones look right.",
+)];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -625,7 +629,7 @@ mod tests {
             assert_eq!(again.unwrap().repaired(), read);
         }
         let odd =
-            read(r#"{"font": "../x", "experiments": ["mathml", "columns"], "page_text": 900}"#);
+            read(r#"{"font": "../x", "experiments": ["mathml", "animations"], "page_text": 900}"#);
         assert_eq!(odd.font, FONTS[0].0);
         assert_eq!(odd.experiments, ["mathml"]);
         assert_eq!(odd.page_text, 32);

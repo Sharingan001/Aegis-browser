@@ -5,11 +5,13 @@
 use std::cell::Cell;
 
 use dom_struct::dom_struct;
+use script_bindings::inheritance::Castable;
 use script_bindings::num::Finite;
 use script_bindings::reflector::Reflector;
 use time::Duration;
 
 use crate::dom::bindings::codegen::Bindings::AnimationTimelineBinding::AnimationTimelineMethods;
+use crate::dom::types::DocumentTimeline;
 
 /// <https://drafts.csswg.org/web-animations-1/#animationtimeline>
 #[dom_struct]
@@ -47,6 +49,10 @@ impl AnimationTimeline {
 impl AnimationTimelineMethods<crate::DomTypeHolder> for AnimationTimeline {
     /// <https://drafts.csswg.org/web-animations-1/#dom-animationtimeline-currenttime>
     fn GetCurrentTime(&self) -> Option<Finite<f64>> {
+        // Aegis patch 104: those that a page made stood still.
+        if let Some(timeline) = self.downcast::<DocumentTimeline>() {
+            return Finite::new(timeline.time());
+        }
         Finite::new(self.current_time.get().as_seconds_f64() * 1000.0)
     }
 }

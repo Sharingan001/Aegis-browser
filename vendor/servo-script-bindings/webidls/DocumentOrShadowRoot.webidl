@@ -23,6 +23,13 @@ partial interface mixin DocumentOrShadowRoot {
   attribute ObservableArray<CSSStyleSheet> adoptedStyleSheets;
 };
 
+// Aegis patch 104.
+// https://drafts.csswg.org/web-animations-1/#extensions-to-the-documentorshadowroot-interface-mixin
+partial interface mixin DocumentOrShadowRoot {
+  [Pref="dom_web_animations_enabled"]
+  sequence<Animation> getAnimations();
+};
+
 // https://fullscreen.spec.whatwg.org/#api
 partial interface mixin DocumentOrShadowRoot {
   [LegacyLenientSetter] readonly attribute Element? fullscreenElement;

@@ -2933,3 +2933,38 @@ If the file is missing, is broken, has another kind or origin, or has no part wi
 **Limits:** styles in the file that use variables (`var(--color)`), `@media` or newer selectors do not count, as in every SVG picture in Aegis. A file that failed is not asked for again until the page is loaded anew. An address without a name (`icons.svg`) draws nothing. Parts that the file takes from a third file stay empty.
 
 **Tests:** `icons_come_from_files` (live). By hand: Cricbuzz, whose logo, arrows and icons come from one such file.
+
+## D-102 - 2027-01-02 - Animations by scripts
+
+**Asked by the owner:** a working `Element.animate()`. Some sites move rows of pictures and menus with it, and these stood still.
+
+**The way.** Libraries use their own way as long as `animate` is missing, and the browser's as soon as it exists. So half of it would break pages that work today. Three ways were possible:
+
+| Way | For it | Against it |
+|---|---|---|
+| A script in each page that imitates it with `requestAnimationFrame` and the `style` attribute | No change of the engine | Pages see and overwrite its values. `!important`, pseudo-elements, several animations over each other, and everything that reads the `style` attribute go wrong. Runs in the page's own space |
+| One `Animation` of Servo's CSS animations for each call | Little new code | They know only forward time, whole states and one name for each. No seeking, no other speed, nothing added to what is below, and they end when the style no longer names them |
+| **Chosen: the standard's own model beside the CSS animations** | Everything that the standard has in its first level. CSS animations stay as they are | The most code |
+
+**How it works (patch 104).** When something is where is decided in the page's script thread (`dom/animations/animation.rs` and `timing.rs`), in the order of the standard's procedures. It hands over one number for each animation and picture, and `vendor/stylo/servo/scripted.rs` turns that into values, over those of CSS animations and transitions. So the style system needs no time, and the script thread no styles. An element is only styled again when its number changed: an animation with ten steps costs ten styles, and a paused one nothing.
+
+- **What is there:** keyframes as a list and as an object, with places, curves, and ways to add; duration, delay, end, curve, repetition, direction, fill; `play`, `pause`, `cancel`, `finish`, `reverse`, `updatePlaybackRate`, `persist`, `commitStyles`; `currentTime`, `startTime`, `playbackRate`, `playState`, `replaceState`, `pending`, `ready`, `finished`, `id`; the events `finish`, `cancel` and `remove`; `new Animation`, `new KeyframeEffect` with everything they have; `::before` and `::after`; variables. `getAnimations` of elements, documents and shadow roots replaces the stand-in of D-100.
+- **Transitions start from what the page's styles say**, and not from what an animation by a script shows, as in Chrome. Otherwise an element with `transition: all` would glide back after each animation.
+- **Ends that stay** (`fill: forwards`) are removed when later ones cover them, as the standard asks, so that pages do not collect them without limit.
+- **Hidden pages rest.** Time stands still there, as for CSS animations, and so `finished` comes when the page is shown again. Other browsers let it come about once a second.
+
+**Less motion (patch 105).** The engine told every page that the user has no wish. Now pages hear the setting "Animations", and "As Windows" passes on what Windows says, at once in open pages (`prefers-reduced-motion`). As in every other browser, `animate` itself goes on, because many pages wait for its end: the page decides what to leave out. In Research (Tor) pages always hear "no wish", because the answer tells people apart.
+Alternative: end every animation at once. Then endless rows of pictures would flicker.
+
+**The switch "Animations by scripts"** in the experiments is gone. It is on for everybody, also in Banking and Research: it gives a page nothing that it could not do with its scripts before.
+
+**Tests:** `scripts_move_elements`, `animations_keep_to_their_times`, `animations_can_be_played`, `animations_can_be_found_and_kept`, `hidden_pages_do_not_animate`, `pages_hear_of_less_motion`.
+
+**Speed:** 200 boxes that move and fade came to about 60 pictures a second in two runs, the same as with CSS animations, on the author's computer without the window.
+
+**Known limits:**
+
+- `getAnimations` does not name CSS animations and transitions. Whoever waits for these with it goes on at once, as before.
+- No animation follows scrolling (`ScrollTimeline`).
+- Parts inside an icon (`<svg>`) do not move, and only show the end, as with CSS animations (D-060): each step would be a new picture. The icon as a whole moves.
+- Other pseudo-elements than `::before` and `::after` are accepted, but nothing moves.

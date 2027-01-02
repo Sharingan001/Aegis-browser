@@ -23,6 +23,7 @@ use crate::properties::{
     PropertyDeclarationIdSet,
 };
 use crate::rule_tree::{CascadeLevel, CascadeOrigin, RuleCascadeFlags};
+use crate::scripted::ScriptedAnimations;
 use crate::selector_parser::PseudoElement;
 use crate::shared_lock::{Locked, SharedRwLock};
 use crate::style_resolver::StyleResolverForElement;
@@ -133,7 +134,7 @@ pub enum KeyframesIterationState {
 /// which may be spread across multiple keyframe declarations into a single
 /// instance per `start_percentage`.
 #[derive(Debug)]
-struct IntermediateComputedKeyframe {
+pub(super) struct IntermediateComputedKeyframe {
     declarations: PropertyDeclarationBlock,
     timing_function: Option<TimingFunction>,
     composition: Option<AnimationComposition>,
@@ -141,6 +142,14 @@ struct IntermediateComputedKeyframe {
 }
 
 impl IntermediateComputedKeyframe {
+    /// Aegis patch 104: only to resolve the style with these declarations.
+    pub(super) fn with_declarations(declarations: PropertyDeclarationBlock) -> Self {
+        Self {
+            declarations,
+            ..Self::new(0.)
+        }
+    }
+
     fn new(start_percentage: f64) -> Self {
         IntermediateComputedKeyframe {
             declarations: PropertyDeclarationBlock::new(),
@@ -227,7 +236,7 @@ impl IntermediateComputedKeyframe {
         }
     }
 
-    fn resolve_style<E>(
+    pub(super) fn resolve_style<E>(
         self,
         element: E,
         context: &SharedStyleContext,
@@ -1187,6 +1196,9 @@ pub struct ElementAnimationSet {
     /// Whether or not this ElementAnimationSet has had animations or transitions
     /// which have been added, removed, or had their state changed.
     pub dirty: bool,
+
+    /// Aegis patch 104: the animations by scripts. They go over all others.
+    pub scripted: ScriptedAnimations,
 }
 
 impl ElementAnimationSet {
@@ -1217,7 +1229,8 @@ impl ElementAnimationSet {
     ) {
         let now = context.current_time_for_animations;
         let mutable_style = Arc::make_mut(style);
-        if let Some(map) = self.get_value_map_for_active_animations(now) {
+        // Aegis patch 104: without those by scripts. They are no change of the page's styles.
+        if let Some(map) = self.get_value_map_for_css_animations(now) {
             for value in map.values() {
                 value.set_in_style_for_servo(mutable_style, context);
             }
@@ -1241,7 +1254,7 @@ impl ElementAnimationSet {
     /// Whether this `ElementAnimationSet` is empty, which means it doesn't
     /// hold any animations in any state.
     pub fn is_empty(&self) -> bool {
-        self.animations.is_empty() && self.transitions.is_empty()
+        self.animations.is_empty() && self.transitions.is_empty() && self.scripted.all.is_empty()
     }
 
     /// Whether or not this state needs animation ticks for its transitions
@@ -1585,6 +1598,12 @@ impl ElementAnimationSet {
                     {
                         continue;
                     }
+                    // Aegis patch 104: the cascade has transitions above all animations, but those by
+                    // scripts go over them.
+                    let property = transition.property_animation.property_id();
+                    if self.scripted.change(property) {
+                        continue;
+                    }
                 },
             }
 
@@ -1598,6 +1617,18 @@ impl ElementAnimationSet {
     /// Generate a `AnimationValueMap` for this `ElementAnimationSet`'s
     /// active animations at the given time value.
     pub fn get_value_map_for_active_animations(&self, now: f64) -> Option<AnimationValueMap> {
+        // Aegis patch 104: those by scripts over those by styles.
+        let map = self.get_value_map_for_css_animations(now);
+        if !self.scripted.have_an_effect() {
+            return map;
+        }
+        let mut map = map.unwrap_or_default();
+        self.scripted.add_to(&mut map);
+        Some(map)
+    }
+
+    /// Aegis patch 104: the same without those by scripts.
+    pub fn get_value_map_for_css_animations(&self, now: f64) -> Option<AnimationValueMap> {
         if !self.has_active_animation() {
             return None;
         }
@@ -1680,7 +1711,11 @@ impl DocumentAnimationSet {
         self.sets
             .read()
             .get(key)
-            .is_some_and(|set| set.has_active_animation() || set.has_active_transition())
+            .is_some_and(|set| {
+                set.has_active_animation()
+                    || set.has_active_transition()
+                    || !set.scripted.all.is_empty()
+            })
     }
 
     /// Return a locked PropertyDeclarationBlock with animation values for the given

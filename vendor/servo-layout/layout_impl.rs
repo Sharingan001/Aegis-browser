@@ -336,11 +336,13 @@ impl Layout for LayoutThread {
     fn set_theme(&mut self, theme: Theme) -> bool {
         let theme: PrefersColorScheme = theme.into();
         let device = self.stylist.device_mut();
-        if theme == device.color_scheme() {
+        let motion = reduced_motion();
+        if theme == device.color_scheme() && motion == device.reduced_motion() {
             return false;
         }
 
         device.set_color_scheme(theme);
+        device.set_reduced_motion(motion);
         self.device_has_changed = true;
         true
     }
@@ -942,6 +944,16 @@ impl Layout for LayoutThread {
     }
 }
 
+/// Aegis patch 105: what a page hears about motion. Nothing else uses this preference, so Aegis puts
+/// the setting of the user there (D-102).
+fn reduced_motion() -> PrefersReducedMotion {
+    if pref!(dom_testbinding_preference_value_falsy) {
+        PrefersReducedMotion::Reduce
+    } else {
+        PrefersReducedMotion::NoPreference
+    }
+}
+
 impl LayoutThread {
     fn new(config: LayoutConfig) -> LayoutThread {
         // Aegis patches 26, 27, 28, 34, 37 and 39: this layout can do them, so pages may ask for them.
@@ -983,7 +995,7 @@ impl LayoutThread {
                 all_pointer_capabilities: PointerCapabilities::default(),
                 // TODO: Obtain these from the embedder via a delegate or preferences.
                 prefers_contrast: PrefersContrast::NoPreference,
-                prefers_reduced_motion: PrefersReducedMotion::NoPreference,
+                prefers_reduced_motion: reduced_motion(),
                 prefers_reduced_transparency: PrefersReducedTransparency::NoPreference,
             },
         );

@@ -106,7 +106,7 @@ signed in, and only the top of each page was looked at.
 | 8 | "Performing security verification" was still there after 16 seconds | Stack Overflow | A check against automated programs. Aegis does not get around such checks | Open |
 | 9 | Empty gray places where ads were | The Guardian, BBC | The blocker stops requests, not places | Fixed in 0.10.0 |
 | 10 | Page still empty after 16 seconds, once in 18 loads with the final build | YouTube search | Unknown. It did not happen again, with or without resizing the window | Open, watch |
-| 11 | Some small animations missing, 31 script errors | Reddit | `element.animate` is off: the engine cannot play, stop or wait for one | Wait for Servo |
+| 11 | Some small animations missing, 31 script errors | Reddit | `element.animate` is off: the engine cannot play, stop or wait for one | Built on 2027-01-02 (D-102). Not tried on Reddit yet |
 
 ### Order of work
 
